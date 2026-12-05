@@ -42,7 +42,20 @@ These are explicit requirements, not optional cleanup:
 
 Do not simply delete files by name. First trace imports, workspace membership, build scripts, lockfile references, CI workflows, docs, API callers, and shared code. Move/reuse shared logic in the Worker where required, then remove the alternate runtime. Regenerate the pnpm lockfile with pnpm and verify the complete workspace.
 
-## Current verified state — 2026-11-30 (latest audit snapshot)
+## Current verified state — 2026-12-05 (PR #169 audit follow-ups)
+
+- **Default branch:** `main` @ `81c8d2b` (merge of PR #168). No production deploy was run from this work.
+- **Draft PR:** [#169](https://github.com/shomratofficial007-spec/Badboy007/pull/169) `fix/pr-11-20-audit-followups`, commits `fbf4db2` and `56b8f20` plus this docs/CI follow-up. Not merged and not deployed; merge requires explicit Owner approval and every required check to pass.
+- **OpenRouter fallback:** `recursive/flint-v1.0:free` was retired from the live catalog after the 2026-11-30 snapshot. The fallback now uses the live `recursive/flint-v1.1:free`, v1.0 is kept in `RETIRED_OPENROUTER_MODEL_IDS`, and an opt-in live-catalog test (`CHECK_OPENROUTER_CATALOG=1`) verifies every fallback ID against `https://openrouter.ai/api/v1/models` without making normal CI depend on the network.
+- **Worker TTS:** the Fish Audio fallback no longer receives an Edge-TTS voice name. `selectedVoice` is not a Fish Audio voice identifier; Fish accepts the request without `voice`.
+- **Web voice input:** browsers without `SpeechRecognition` (for example Firefox) now fall back to a bounded MediaRecorder capture that reuses `transcribeAudio`; Chrome/Edge/Safari keep the existing Web Speech path.
+- **Cleanup:** unused `BrowserSpeechRecognition` type declarations were removed from the chat screen.
+- **Local verification (this snapshot):** Worker `node:test` 273 pass / 0 fail / 1 skipped (the opt-in live-catalog test); live-catalog mode 5/5 pass; mobile `node:test` 412 pass; mobile and Worker TypeScript pass; ESLint on changed files passes; Expo web export passes.
+- **Not verified here:** real Android-device voice/STT/TTS QA, real Firefox/Safari microphone capture against the deployed Worker, and a live Fish Audio request (no provider key was used).
+- **APK release path:** `.github/workflows/android-apk-free.yml` now has a `workflow_dispatch`-only `publish-release` job. It never publishes automatically; the Owner must start the workflow with `publish_release=true` and a `vX.Y.Z` tag. The APK is a sideload build, not a Play-signed artifact.
+- **Policy trade-off still open:** `usesCleartextTraffic` and `SYSTEM_ALERT_WINDOW` remain because removing them would break private-LAN Local OmniRoute and the Jarvis floating assistant. Both are documented as Owner decisions, not silently changed.
+
+## Current verified state — 2026-11-30 (audit snapshot)
 
 This snapshot supersedes the earlier 2026-11-30 snapshot in this file. Check counts below are the latest unique check names/attempts observed for each exact PR head during this audit. GitHub reported zero check-run head-SHA mismatches for all five open PRs. Counts are not a merge approval.
 
