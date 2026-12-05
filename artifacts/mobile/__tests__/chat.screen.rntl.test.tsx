@@ -143,6 +143,7 @@ jest.mock('@/lib/assistant/api', () => ({
     size: 10,
   })),
   transcribeRecordedAudio: jest.fn(async () => ''),
+  transcribeAudio: jest.fn(async () => ''),
 }));
 
 jest.mock('@/lib/assistant/voice', () => ({

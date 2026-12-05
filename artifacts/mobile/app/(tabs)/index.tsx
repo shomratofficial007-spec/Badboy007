@@ -38,7 +38,7 @@ import { useAssistant } from '@/context/AssistantContext';
 import { useOwnerAuth } from '@/context/OwnerAuthContext';
 import { isOwnerLoginRequiredError } from '@/lib/assistant/ownerAuth';
 import { RecordingPresets, getRecordingPermissionsAsync, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder, useAudioRecorderState } from 'expo-audio';
-import { deleteAttachment, searchAgentMemory, streamAgenticReply, streamReply, transcribeRecordedAudio, uploadAgentAttachment, type AgenticAttachmentInput, type AgentRouteStatus, type AgentStageStatus } from '@/lib/assistant/api';
+import { deleteAttachment, searchAgentMemory, streamAgenticReply, streamReply, transcribeAudio, transcribeRecordedAudio, uploadAgentAttachment, type AgenticAttachmentInput, type AgentRouteStatus, type AgentStageStatus } from '@/lib/assistant/api';
 import {
   dictateOnce,
   getVoiceErrorMessage,
@@ -53,6 +53,7 @@ import {
   updateVoiceActivityWindow,
 } from '@/lib/assistant/voice';
 import type { ChatMessage } from '@/lib/assistant/types';
+import { blobToBase64, isBrowserRecordingSupported, resolveBrowserRecordingFormat, startBrowserRecording } from '@/lib/assistant/browserRecording';
 import { useColors } from '@/hooks/useColors';
 import { isNearLatestMessageList } from '@/lib/assistant/chatHistoryScroll';
 import { getResponsiveScale, shouldUseCompactLayout } from '@/lib/assistant/responsiveLayout';
@@ -93,25 +94,6 @@ const VOICE_RECORDING_OPTIONS = {
   },
   isMeteringEnabled: true,
 };
-
-type BrowserSpeechRecognitionResultEvent = {
-  resultIndex: number;
-  results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }>;
-};
-
-type BrowserSpeechRecognition = {
-  lang: string;
-  interimResults: boolean;
-  continuous: boolean;
-  maxAlternatives: number;
-  onresult: ((event: BrowserSpeechRecognitionResultEvent) => void) | null;
-  onerror: ((event: { error?: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-};
-
 
 function newMessage(role: ChatMessage['role'], content = ''): ChatMessage {
   return {
@@ -1076,7 +1058,37 @@ export default function ChatScreen() {
     }
 
     if (!isDictationAvailable()) {
-      setError('এই ডিভাইসে Speech Recognition সমর্থিত নয়।');
+      if (!isBrowserRecordingSupported()) {
+        setError('এই ব্রাউজারে ভয়েস ইনপুট সমর্থিত নয়। Chrome/Edge ব্যবহার করুন অথবা লেখা লিখুন।');
+        return;
+      }
+
+      // Firefox has MediaRecorder but no SpeechRecognition. Record a short clip
+      // and reuse the existing Worker transcription endpoint instead of
+      // dropping voice input on that browser.
+      setError(null);
+      setListening(true);
+      setWakeDetected(false);
+      const base = draft;
+      const recording = startBrowserRecording();
+      stopDictationRef.current = () => recording.stop();
+      void recording.result
+        .then(async ({ blob, mimeType }) => {
+          const transcript = await transcribeAudio(
+            await blobToBase64(blob),
+            resolveBrowserRecordingFormat(mimeType),
+            selectedLang,
+          );
+          const combined = base ? `${base} ${transcript}`.trim() : transcript.trim();
+          setDraft(combined.slice(0, 4000));
+        })
+        .catch((cause) => {
+          setError(cause instanceof Error ? cause.message : 'ভয়েস লেখা তৈরি করা যায়নি। আবার চেষ্টা করুন।');
+        })
+        .finally(() => {
+          setListening(false);
+          stopDictationRef.current = null;
+        });
       return;
     }
 

@@ -896,7 +896,9 @@ async function handleSpeechRequest(request: Request, env: Env): Promise<Response
           model: "fish-audio/s2.1-pro-free:free",
           input: cleanText,
           response_format: "mp3",
-          voice: selectedVoice,
+          // Fish Audio accepts requests without `voice`. `selectedVoice` is an
+          // Edge-TTS voice name, not a Fish Audio voice identifier, so sending
+          // it here makes the fallback fail for a valid request.
         }),
         signal: upstreamAbort.signal,
       });
