@@ -13,6 +13,19 @@ on:
       - "pnpm-workspace.yaml"
       - ".github/workflows/android-apk-free.yml"
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Create a GitHub Release with the built APK (Owner-only action)."
+        type: boolean
+        default: false
+      release_tag:
+        description: "Release tag to create, for example v1.0.0. Required when publish_release is true."
+        type: string
+        required: false
+      release_notes:
+        description: "Optional release notes."
+        type: string
+        required: false
   push:
     branches: [main]
     paths:
@@ -177,3 +190,64 @@ jobs:
           path: artifacts/mobile/android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
+
+  publish-release:
+    name: Publish release APK (Owner-triggered)
+    needs: build-apk
+    # Never publish automatically. This job runs only when the Owner starts the
+    # workflow manually with publish_release enabled.
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Validate release tag
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "${RELEASE_TAG}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+            echo "::error::release_tag must look like v1.0.0 (received '${RELEASE_TAG}')."
+            exit 1
+          fi
+
+      - name: Download release APK
+        uses: actions/download-artifact@v7
+        with:
+          name: badboy-ai-release-apk
+          path: release-assets
+
+      - name: Verify release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="release-assets/app-release.apk"
+          test -s "$APK"
+          echo "APK size: $(wc -c < "$APK") bytes"
+          echo "APK sha256: $(sha256sum "$APK" | awk '{print $1}')"
+
+      - name: Create or update GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="release-assets/app-release.apk"
+          SHA256="$(sha256sum "$APK" | awk '{print $1}')"
+          if [ -n "${RELEASE_NOTES:-}" ]; then
+            NOTES="${RELEASE_NOTES}"
+          else
+            NOTES="Badboy AI sideload APK for ${RELEASE_TAG}."
+          fi
+          NOTES="${NOTES}"$'\n\n'"SHA-256: \`${SHA256}\`"
+          if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "$APK" --repo "${GITHUB_REPOSITORY}" --clobber
+          else
+            gh release create "${RELEASE_TAG}" "$APK" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "Badboy AI ${RELEASE_TAG}" \
+              --notes "${NOTES}"
+          fi
