@@ -973,6 +973,10 @@ export default function ChatScreen() {
       }
       voiceSessionModeRef.current = null;
       voiceSessionActiveRef.current = false;
+      // Release a web MediaRecorder microphone on unmount; the 30s cap would
+      // otherwise keep it open after the screen is gone.
+      stopDictationRef.current?.();
+      stopDictationRef.current = null;
       if (!audioRecordingStartedRef.current) return;
       audioRecordingStartedRef.current = false;
         void audioRecorder
@@ -1058,6 +1062,13 @@ export default function ChatScreen() {
     }
 
     if (!isDictationAvailable()) {
+      // The MediaRecorder fallback is web-only. On a native device without a
+      // working SpeechRecognizer there is no browser microphone API to use, so
+      // keep the original native error instead of suggesting Chrome/Edge.
+      if (Platform.OS !== 'web') {
+        setError('এই ডিভাইসে Speech Recognition সমর্থিত নয়।');
+        return;
+      }
       if (!isBrowserRecordingSupported()) {
         setError('এই ব্রাউজারে ভয়েস ইনপুট সমর্থিত নয়। Chrome/Edge ব্যবহার করুন অথবা লেখা লিখুন।');
         return;
@@ -1074,11 +1085,20 @@ export default function ChatScreen() {
       stopDictationRef.current = () => recording.stop();
       void recording.result
         .then(async ({ blob, mimeType }) => {
+          // The Worker rejects payloads over 6,000,000 base64 characters, which
+          // is roughly 4.5 MB of audio. Fail fast instead of uploading a clip
+          // that is guaranteed to be rejected.
+          if (blob.size > 4_000_000) {
+            throw new Error('রেকর্ডিংটি অনেক বড় হয়েছে। ছোট করে আবার বলুন।');
+          }
           const transcript = await transcribeAudio(
             await blobToBase64(blob),
             resolveBrowserRecordingFormat(mimeType),
             selectedLang,
           );
+          if (!transcript.trim()) {
+            throw new Error('কথা শনাক্ত করা যায়নি। আবার চেষ্টা করুন।');
+          }
           const combined = base ? `${base} ${transcript}`.trim() : transcript.trim();
           setDraft(combined.slice(0, 4000));
         })
