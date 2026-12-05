@@ -115,6 +115,22 @@ test('browser recording enforces its hard duration cap', async () => {
   }
 });
 
+test('browser recording rejects when MediaRecorder is unavailable', async () => {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const originalRecorder = (globalThis as { MediaRecorder?: unknown }).MediaRecorder;
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) } },
+  });
+  (globalThis as { MediaRecorder?: unknown }).MediaRecorder = undefined;
+  try {
+    await assert.rejects(startBrowserRecording().result, /অডিও রেকর্ডিং সমর্থিত নয়/);
+  } finally {
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    (globalThis as { MediaRecorder?: unknown }).MediaRecorder = originalRecorder;
+  }
+});
+
 test('browser recording rejects empty audio and recorder errors', async () => {
   const emptyState = installMediaRecorderMock([]);
   try {
