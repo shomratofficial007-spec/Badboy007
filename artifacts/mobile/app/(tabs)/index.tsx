@@ -973,10 +973,6 @@ export default function ChatScreen() {
       }
       voiceSessionModeRef.current = null;
       voiceSessionActiveRef.current = false;
-      // Release a web MediaRecorder microphone on unmount; the 30s cap would
-      // otherwise keep it open after the screen is gone.
-      stopDictationRef.current?.();
-      stopDictationRef.current = null;
       if (!audioRecordingStartedRef.current) return;
       audioRecordingStartedRef.current = false;
         void audioRecorder
@@ -991,6 +987,15 @@ export default function ChatScreen() {
         .catch(() => undefined);
     };
   }, [audioRecorder]);
+
+  useEffect(() => {
+    // Release the web MediaRecorder microphone on unmount; the 30s cap would
+    // otherwise keep it open after the screen is gone.
+    return () => {
+      stopDictationRef.current?.();
+      stopDictationRef.current = null;
+    };
+  }, []);
 
   const toggleVoice = useCallback(async () => {
     if (!settings.voiceInputEnabled) {
