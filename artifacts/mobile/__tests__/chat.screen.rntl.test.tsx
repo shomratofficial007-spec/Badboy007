@@ -2,9 +2,14 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react-nativ
 import * as DocumentPicker from 'expo-document-picker';
 import * as ExpoAudio from 'expo-audio';
 import React from 'react';
-import { Alert, Share } from 'react-native';
+import { Alert, Platform, Share } from 'react-native';
 
-import { deleteAttachment, uploadAgentAttachment } from '@/lib/assistant/api';
+import { deleteAttachment, transcribeAudio, uploadAgentAttachment } from '@/lib/assistant/api';
+import {
+  blobToBase64,
+  isBrowserRecordingSupported,
+  startBrowserRecording,
+} from '@/lib/assistant/browserRecording';
 import type { ChatMessage } from '@/lib/assistant/types';
 import { getVoiceErrorMessage, stopSpeaking } from '@/lib/assistant/voice';
 import { shouldContinueVoiceConversation } from '@/lib/assistant/voiceConversation';
@@ -106,6 +111,17 @@ jest.mock('expo-audio', () => ({
 jest.mock('expo-document-picker', () => ({
   getDocumentAsync: jest.fn(async () => ({ canceled: true })),
 }));
+
+jest.mock('@/lib/assistant/browserRecording', () => {
+  const actual = jest.requireActual('@/lib/assistant/browserRecording');
+  return {
+    ...actual,
+    // Default to unsupported so existing tests keep their native path.
+    isBrowserRecordingSupported: jest.fn(() => false),
+    startBrowserRecording: jest.fn(),
+    blobToBase64: jest.fn(async () => ''),
+  };
+});
 
 jest.mock('expo-file-system/legacy', () => ({
   readAsStringAsync: jest.fn(async () => ''),
@@ -254,6 +270,10 @@ import ChatScreen from '@/app/(tabs)/index';
 describe('ChatScreen UI', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(isBrowserRecordingSupported).mockReturnValue(false);
+    jest.mocked(blobToBase64).mockResolvedValue('');
+    jest.mocked(transcribeAudio).mockResolvedValue('');
+    jest.mocked(startBrowserRecording).mockReset();
     mockAssistantState.lastExpertReviewDraft = '';
     mockAssistantState.settingsUpdates = [];
     mockStreamAgenticReply.mockImplementation(
@@ -477,6 +497,75 @@ describe('ChatScreen UI', () => {
       ).toBeOnTheScreen();
     });
     expect(alertSpy).toHaveBeenCalled();
+  });
+
+  it('transcribes a Firefox-style recording into the composer', async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = 'web';
+    try {
+      jest.mocked(isBrowserRecordingSupported).mockReturnValue(true);
+      jest.mocked(blobToBase64).mockResolvedValue('cmVjb3JkZWQ=');
+      jest.mocked(startBrowserRecording).mockReturnValue({
+        result: Promise.resolve({
+          blob: { size: 3 } as unknown as Blob,
+          mimeType: 'audio/webm',
+        }),
+        stop: jest.fn(),
+      });
+      jest.mocked(transcribeAudio).mockResolvedValue('হ্যালো বিশ্ব');
+
+      await render(
+        <AssistantMockProvider
+          initialSettings={{ voiceProcessingConsent: true, voiceInputEnabled: true }}
+        >
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+
+      await fireEvent.press(screen.getByLabelText('ভয়েস অন করুন'));
+
+      await waitFor(() =>
+        expect(screen.getByTestId('chat-input').props.value).toBe('হ্যালো বিশ্ব'),
+      );
+      expect(blobToBase64).toHaveBeenCalled();
+      expect(transcribeAudio).toHaveBeenCalledWith('cmVjb3JkZWQ=', 'webm', 'bn-BD');
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+    }
+  });
+
+  it('keeps the draft when a browser recording has no speech', async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = 'web';
+    try {
+      jest.mocked(isBrowserRecordingSupported).mockReturnValue(true);
+      jest.mocked(blobToBase64).mockResolvedValue('cmVjb3JkZWQ=');
+      jest.mocked(startBrowserRecording).mockReturnValue({
+        result: Promise.resolve({
+          blob: { size: 3 } as unknown as Blob,
+          mimeType: 'audio/webm',
+        }),
+        stop: jest.fn(),
+      });
+      jest.mocked(transcribeAudio).mockResolvedValue('   ');
+
+      await render(
+        <AssistantMockProvider
+          initialSettings={{ voiceProcessingConsent: true, voiceInputEnabled: true }}
+        >
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+
+      await fireEvent.press(screen.getByLabelText('ভয়েস অন করুন'));
+
+      await waitFor(() =>
+        expect(screen.getByText('কথা শনাক্ত করা যায়নি। আবার চেষ্টা করুন।')).toBeOnTheScreen(),
+      );
+      expect(screen.getByTestId('chat-input').props.value).toBe('');
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+    }
   });
 
   it('shows the welcome state before the first message', async () => {
