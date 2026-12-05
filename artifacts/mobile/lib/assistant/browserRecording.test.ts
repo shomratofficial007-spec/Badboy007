@@ -4,6 +4,7 @@ import {
   blobToBase64,
   isBrowserRecordingSupported,
   resolveBrowserRecordingFormat,
+  startBrowserRecording,
 } from './browserRecording';
 
 test('browser recording reports unsupported when MediaRecorder is missing', () => {
@@ -27,4 +28,112 @@ test('browser recording converts blobs to base64 in chunks', async () => {
   const blob = new Blob([bytes], { type: 'audio/webm' });
   const encoded = await blobToBase64(blob);
   assert.equal(encoded, Buffer.from(bytes).toString('base64'));
+});
+
+type RecorderOptions = { mimeType?: string };
+
+class FakeMediaRecorder {
+  static supported = true;
+  static chunks: Uint8Array[] = [];
+  static failOnStop = false;
+  static isTypeSupported = () => FakeMediaRecorder.supported;
+
+  state: 'inactive' | 'recording' = 'inactive';
+  mimeType: string;
+  ondataavailable: ((event: { data: Blob }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onstop: (() => void) | null = null;
+
+  constructor(_stream: unknown, options?: RecorderOptions) {
+    this.mimeType = options?.mimeType ?? 'audio/webm';
+  }
+
+  start() {
+    this.state = 'recording';
+  }
+
+  stop() {
+    if (this.state === 'inactive') return;
+    this.state = 'inactive';
+    if (FakeMediaRecorder.failOnStop) {
+      this.onerror?.();
+      return;
+    }
+    for (const chunk of FakeMediaRecorder.chunks) {
+      this.ondataavailable?.({ data: new Blob([chunk], { type: this.mimeType }) });
+    }
+    this.onstop?.();
+  }
+}
+
+function installMediaRecorderMock(chunks: number[][] = [[1, 2, 3]]) {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const originalRecorder = (globalThis as { MediaRecorder?: unknown }).MediaRecorder;
+  const stoppedTracks: string[] = [];
+  const stream = {
+    getTracks: () => [{ stop: () => stoppedTracks.push('track') }],
+  };
+  FakeMediaRecorder.chunks = chunks.map((chunk) => new Uint8Array(chunk));
+  FakeMediaRecorder.failOnStop = false;
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { mediaDevices: { getUserMedia: async () => stream } },
+  });
+  (globalThis as { MediaRecorder?: unknown }).MediaRecorder = FakeMediaRecorder;
+  return {
+    stoppedTracks,
+    restore: () => {
+      if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
+      (globalThis as { MediaRecorder?: unknown }).MediaRecorder = originalRecorder;
+    },
+  };
+}
+
+test('browser recording stops on request and releases the microphone', async () => {
+  const mockState = installMediaRecorderMock();
+  try {
+    const handle = startBrowserRecording();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    handle.stop();
+    const recording = await handle.result;
+    assert.equal(recording.mimeType, 'audio/webm;codecs=opus');
+    assert.equal(recording.blob.size, 3);
+    assert.deepEqual(mockState.stoppedTracks, ['track']);
+  } finally {
+    mockState.restore();
+  }
+});
+
+test('browser recording enforces its hard duration cap', async () => {
+  const mockState = installMediaRecorderMock();
+  try {
+    const recording = await startBrowserRecording(5).result;
+    assert.ok(recording.blob.size > 0);
+    assert.deepEqual(mockState.stoppedTracks, ['track']);
+  } finally {
+    mockState.restore();
+  }
+});
+
+test('browser recording rejects empty audio and recorder errors', async () => {
+  const emptyState = installMediaRecorderMock([]);
+  try {
+    const handle = startBrowserRecording();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    handle.stop();
+    await assert.rejects(handle.result, /কোনো অডিও রেকর্ড হয়নি/);
+  } finally {
+    emptyState.restore();
+  }
+
+  const errorState = installMediaRecorderMock();
+  FakeMediaRecorder.failOnStop = true;
+  try {
+    const handle = startBrowserRecording();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    handle.stop();
+    await assert.rejects(handle.result, /অডিও রেকর্ড করা যায়নি/);
+  } finally {
+    errorState.restore();
+  }
 });
