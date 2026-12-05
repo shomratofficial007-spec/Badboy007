@@ -53,7 +53,7 @@ import {
   updateVoiceActivityWindow,
 } from '@/lib/assistant/voice';
 import type { ChatMessage } from '@/lib/assistant/types';
-import { blobToBase64, isBrowserRecordingSupported, resolveBrowserRecordingFormat, startBrowserRecording } from '@/lib/assistant/browserRecording';
+import { assertBrowserRecordingSize, assertBrowserTranscript, blobToBase64, isBrowserRecordingSupported, resolveBrowserRecordingFormat, resolveBrowserVoiceFallback, startBrowserRecording } from '@/lib/assistant/browserRecording';
 import { useColors } from '@/hooks/useColors';
 import { isNearLatestMessageList } from '@/lib/assistant/chatHistoryScroll';
 import { getResponsiveScale, shouldUseCompactLayout } from '@/lib/assistant/responsiveLayout';
@@ -1062,14 +1062,18 @@ export default function ChatScreen() {
     }
 
     if (!isDictationAvailable()) {
+      const fallback = resolveBrowserVoiceFallback(
+        Platform.OS,
+        isBrowserRecordingSupported(),
+      );
       // The MediaRecorder fallback is web-only. On a native device without a
       // working SpeechRecognizer there is no browser microphone API to use, so
       // keep the original native error instead of suggesting Chrome/Edge.
-      if (Platform.OS !== 'web') {
+      if (fallback === 'unsupported-device') {
         setError('এই ডিভাইসে Speech Recognition সমর্থিত নয়।');
         return;
       }
-      if (!isBrowserRecordingSupported()) {
+      if (fallback === 'unsupported-browser') {
         setError('এই ব্রাউজারে ভয়েস ইনপুট সমর্থিত নয়। Chrome/Edge ব্যবহার করুন অথবা লেখা লিখুন।');
         return;
       }
@@ -1085,20 +1089,13 @@ export default function ChatScreen() {
       stopDictationRef.current = () => recording.stop();
       void recording.result
         .then(async ({ blob, mimeType }) => {
-          // The Worker rejects payloads over 6,000,000 base64 characters, which
-          // is roughly 4.5 MB of audio. Fail fast instead of uploading a clip
-          // that is guaranteed to be rejected.
-          if (blob.size > 4_000_000) {
-            throw new Error('রেকর্ডিংটি অনেক বড় হয়েছে। ছোট করে আবার বলুন।');
-          }
+          assertBrowserRecordingSize(blob.size);
           const transcript = await transcribeAudio(
             await blobToBase64(blob),
             resolveBrowserRecordingFormat(mimeType),
             selectedLang,
           );
-          if (!transcript.trim()) {
-            throw new Error('কথা শনাক্ত করা যায়নি। আবার চেষ্টা করুন।');
-          }
+          assertBrowserTranscript(transcript);
           const combined = base ? `${base} ${transcript}`.trim() : transcript.trim();
           setDraft(combined.slice(0, 4000));
         })

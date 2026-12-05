@@ -1,15 +1,39 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  MAX_BROWSER_RECORDING_BYTES,
+  assertBrowserRecordingSize,
+  assertBrowserTranscript,
   blobToBase64,
   isBrowserRecordingSupported,
   resolveBrowserRecordingFormat,
+  resolveBrowserVoiceFallback,
   startBrowserRecording,
 } from './browserRecording';
 
 test('browser recording reports unsupported when MediaRecorder is missing', () => {
   assert.equal(isBrowserRecordingSupported(undefined), false);
   assert.equal(isBrowserRecordingSupported({ mediaDevices: undefined } as never), false);
+});
+
+test('browser voice fallback never selects browser APIs on native', () => {
+  // Regression: a native device without SpeechRecognizer must not enter the
+  // web MediaRecorder path or show a Chrome/Edge error.
+  assert.equal(resolveBrowserVoiceFallback('android', true), 'unsupported-device');
+  assert.equal(resolveBrowserVoiceFallback('ios', true), 'unsupported-device');
+  assert.equal(resolveBrowserVoiceFallback('web', true), 'browser-recording');
+  assert.equal(resolveBrowserVoiceFallback('web', false), 'unsupported-browser');
+});
+
+test('browser recording rejects oversized clips and empty transcripts', () => {
+  assert.doesNotThrow(() => assertBrowserRecordingSize(1));
+  assert.doesNotThrow(() => assertBrowserRecordingSize(MAX_BROWSER_RECORDING_BYTES));
+  assert.throws(
+    () => assertBrowserRecordingSize(MAX_BROWSER_RECORDING_BYTES + 1),
+    /অনেক বড়/,
+  );
+  assert.doesNotThrow(() => assertBrowserTranscript('হ্যালো'));
+  assert.throws(() => assertBrowserTranscript('   '), /শনাক্ত করা যায়নি/);
 });
 
 test('browser recording formats map to Worker transcription containers', () => {

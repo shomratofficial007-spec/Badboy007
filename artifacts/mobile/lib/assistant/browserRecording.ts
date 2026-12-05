@@ -23,6 +23,40 @@ const PREFERRED_MIME_TYPES = [
   'audio/mp4',
 ] as const;
 
+/** Mirrors the Worker's 6,000,000 base64-character request cap (~4.5 MB). */
+export const MAX_BROWSER_RECORDING_BYTES = 4_000_000;
+
+export type BrowserVoiceFallback =
+  | 'browser-recording'
+  | 'unsupported-browser'
+  | 'unsupported-device';
+
+/**
+ * Choose the non-Web-Speech voice path. Browser APIs are only valid on web;
+ * native devices without a SpeechRecognizer must keep the native error.
+ */
+export function resolveBrowserVoiceFallback(
+  platformOS: string,
+  recordingSupported: boolean,
+): BrowserVoiceFallback {
+  if (platformOS !== 'web') return 'unsupported-device';
+  return recordingSupported ? 'browser-recording' : 'unsupported-browser';
+}
+
+/** Fail before uploading a clip the Worker is guaranteed to reject. */
+export function assertBrowserRecordingSize(byteLength: number): void {
+  if (byteLength > MAX_BROWSER_RECORDING_BYTES) {
+    throw new Error('রেকর্ডিংটি অনেক বড় হয়েছে। ছোট করে আবার বলুন।');
+  }
+}
+
+/** A silent recording must not overwrite the draft with an empty transcript. */
+export function assertBrowserTranscript(transcript: string): void {
+  if (!transcript.trim()) {
+    throw new Error('কথা শনাক্ত করা যায়নি। আবার চেষ্টা করুন।');
+  }
+}
+
 /** True only when the browser can capture microphone audio with MediaRecorder. */
 export function isBrowserRecordingSupported(
   nav: Pick<Navigator, 'mediaDevices'> | undefined =
