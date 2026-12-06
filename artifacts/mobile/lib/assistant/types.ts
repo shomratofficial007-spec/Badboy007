@@ -29,8 +29,8 @@ export type DeveloperEngineMode = 'native' | 'copilot' | 'auto';
 export type ThemeName = 'badboy' | 'neon' | 'ocean' | 'purple' | 'emerald' | 'sunset' | 'light';
 
 export interface AssistantSettings {
-  /** Fresh installs use on-device Tarmac; persisted provider selections remain authoritative. */
-  aiProvider: 'server' | 'tarmac' | 'openai' | 'openrouter' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia' | 'custom';
+  /** Fresh installs use the authenticated Worker (Server AI). On-device Tarmac is retired. */
+  aiProvider: 'server' | 'openai' | 'openrouter' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia' | 'custom';
   aiModel: string;
   aiBaseUrl: string;
   aiFallbackProvider: 'none' | 'openai' | 'openrouter' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia';
@@ -76,11 +76,12 @@ export interface AssistantSettings {
 }
 
 export const DEFAULT_SETTINGS: AssistantSettings = {
-  aiProvider: 'tarmac',
-  aiModel: 'best',
-  aiBaseUrl: 'http://127.0.0.1:8000/v1',
-  aiFallbackProvider: 'none',
-  aiFallbackModel: '',
+  aiProvider: 'server',
+  aiModel: 'openrouter/free',
+  aiBaseUrl: '',
+  /** If a cloud provider fails before any text, try OpenRouter free. */
+  aiFallbackProvider: 'openrouter',
+  aiFallbackModel: 'openrouter/free',
   localOmniRouteEnabled: false,
   localOmniRouteBaseUrl: '',
   localOmniRouteModel: '',
@@ -116,3 +117,27 @@ export const DEFAULT_SETTINGS: AssistantSettings = {
     localMemoryControls: true,
   },
 };
+
+/**
+ * Merge persisted settings with defaults.
+ * Retired provider id `tarmac` maps to Server AI so chat keeps working.
+ */
+export function mergeAssistantSettings(
+  partial: Partial<AssistantSettings> & { aiProvider?: string } = {},
+): AssistantSettings {
+  const roadmap = { ...DEFAULT_SETTINGS.roadmap, ...(partial.roadmap ?? {}) };
+  const merged: AssistantSettings = {
+    ...DEFAULT_SETTINGS,
+    ...partial,
+    roadmap,
+    aiProvider: (partial.aiProvider as AssistantSettings['aiProvider']) ?? DEFAULT_SETTINGS.aiProvider,
+  };
+
+  if (String(partial.aiProvider ?? '') === 'tarmac' || String(merged.aiProvider) === 'tarmac') {
+    merged.aiProvider = 'server';
+    if (!partial.aiModel || partial.aiModel === 'best') merged.aiModel = 'openrouter/free';
+    merged.aiBaseUrl = '';
+  }
+
+  return merged;
+}
