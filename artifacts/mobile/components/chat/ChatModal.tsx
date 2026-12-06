@@ -82,7 +82,14 @@ export function ChatModal({
         ? 'Badboy AI Tools'
         : mode === 'options'
           ? 'আরও অপশন'
-          : 'চ্যাট হিস্টোরি';
+          : mode === 'newChat'
+            ? 'নতুন চ্যাট'
+            : 'চ্যাট হিস্টোরি';
+
+  // Only the search/history sheets list conversation messages. Rendering the
+  // list under options/new-chat created a second competing ScrollView and
+  // showed unrelated history beneath those menus.
+  const showsConversation = mode !== 'options' && mode !== 'newChat';
 
   const visibleMessages = messages.filter((item) => {
     if (mode !== 'search' || !search.trim()) return true;
@@ -197,40 +204,44 @@ export function ChatModal({
             </View>
           ) : null}
 
-          {mode === 'search' ? (
-            <TextInput
-              value={search}
-              onChangeText={onChangeSearch}
-              placeholder="এই কথোপকথনে খুঁজুন..."
-              placeholderTextColor={colors.mutedForeground}
-              autoFocus
-              style={[styles.searchInput, { color: colors.foreground, borderColor: colors.border }]}
-            />
-          ) : null}
+          {showsConversation ? (
+            <>
+              {mode === 'search' ? (
+                <TextInput
+                  value={search}
+                  onChangeText={onChangeSearch}
+                  placeholder="এই কথোপকথনে খুঁজুন..."
+                  placeholderTextColor={colors.mutedForeground}
+                  autoFocus
+                  style={[styles.searchInput, { color: colors.foreground, borderColor: colors.border }]}
+                />
+              ) : null}
 
-          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 20 }}>
-            {visibleMessages
-              .slice()
-              .reverse()
-              .map((item) => (
-                <View key={item.id} style={[styles.historyItem, { borderBottomColor: colors.border }]}>
-                  <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700', marginBottom: 4 }}>
-                    {item.role === 'user' ? 'আপনি' : 'Badboy AI'}
+              <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 20 }}>
+                {visibleMessages
+                  .slice()
+                  .reverse()
+                  .map((item) => (
+                    <View key={item.id} style={[styles.historyItem, { borderBottomColor: colors.border }]}>
+                      <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700', marginBottom: 4 }}>
+                        {item.role === 'user' ? 'আপনি' : 'Badboy AI'}
+                      </Text>
+                      <Text selectable style={{ color: colors.foreground, fontSize: 14, lineHeight: 21 }}>
+                        {typeof item.content === 'string' && item.content ? item.content : 'বার্তা খালি'}
+                      </Text>
+                      <Text style={{ color: colors.mutedForeground, fontSize: 11, marginTop: 5 }}>
+                        {new Date(item.createdAt).toLocaleString()}
+                      </Text>
+                    </View>
+                  ))}
+                {visibleMessages.length === 0 ? (
+                  <Text style={{ color: colors.mutedForeground, textAlign: 'center', padding: 24 }}>
+                    {mode === 'search' ? 'কোনো মিল পাওয়া যায়নি।' : 'এখনো কোনো চ্যাট মেসেজ নেই।'}
                   </Text>
-                  <Text selectable style={{ color: colors.foreground, fontSize: 14, lineHeight: 21 }}>
-                    {typeof item.content === 'string' && item.content ? item.content : 'বার্তা খালি'}
-                  </Text>
-                  <Text style={{ color: colors.mutedForeground, fontSize: 11, marginTop: 5 }}>
-                    {new Date(item.createdAt).toLocaleString()}
-                  </Text>
-                </View>
-              ))}
-            {visibleMessages.length === 0 ? (
-              <Text style={{ color: colors.mutedForeground, textAlign: 'center', padding: 24 }}>
-                {mode === 'search' ? 'কোনো মিল পাওয়া যায়নি।' : 'এখনো কোনো চ্যাট মেসেজ নেই।'}
-              </Text>
-            ) : null}
-          </ScrollView>
+                ) : null}
+              </ScrollView>
+            </>
+          ) : null}
         </View>
       </View>
     </Modal>

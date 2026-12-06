@@ -758,6 +758,9 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
   recognition.lang = callbacks.lang ?? 'bn-BD';
   recognition.interimResults = true;
   recognition.maxAlternatives = 1;
+  // Surface which browser recognizer implementation is active. PR #24 expects
+  // the diagnostic payload to include the recognizer name; never log speech.
+  const recognizerName = Ctor.name || 'SpeechRecognition';
 
   let finished = false;
   const finish = () => {
@@ -769,6 +772,7 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
 
   recognition.onstart = () => {
     console.info('[BadboyVoice] Web Speech API started', {
+      recognizer: recognizerName,
       language: recognition.lang,
       secureContext: typeof window !== 'undefined' ? window.isSecureContext : false,
     });
@@ -819,6 +823,7 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
     console.error('[BadboyVoice] Web Speech API error', {
       error: errorType,
       message: evt?.message ?? null,
+      recognizer: recognizerName,
       language: recognition.lang,
       secureContext: typeof window !== 'undefined' ? window.isSecureContext : false,
     });
@@ -835,7 +840,7 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
   };
 
   recognition.onend = () => {
-    console.info('[BadboyVoice] Web Speech API ended', { language: recognition.lang });
+    console.info('[BadboyVoice] Web Speech API ended', { recognizer: recognizerName, language: recognition.lang });
     finish();
   };
 

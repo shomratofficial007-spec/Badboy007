@@ -1323,6 +1323,12 @@ export default function ChatScreen() {
   }, []);
 
   const startNewChat = () => {
+    // Nothing to discard: clear the composer without a misleading confirmation.
+    if (!messages.length) {
+      setDraft('');
+      setError(null);
+      return;
+    }
     setDrawerModal('newChat');
   };
 
@@ -1647,7 +1653,10 @@ export default function ChatScreen() {
           setDrawerModal(null);
           showCreativeOptions();
         }}
-        onRequestNewChat={() => setDrawerModal('newChat')}
+        onRequestNewChat={() => {
+          setDrawerModal(null);
+          startNewChat();
+        }}
         onConfirmNewChat={() => {
           setMessages([]);
           setDraft('');
