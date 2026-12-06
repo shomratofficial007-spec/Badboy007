@@ -29,7 +29,7 @@ export type DeveloperEngineMode = 'native' | 'copilot' | 'auto';
 export type ThemeName = 'badboy' | 'neon' | 'ocean' | 'purple' | 'emerald' | 'sunset' | 'light';
 
 export interface AssistantSettings {
-  /** Fresh installs use on-device Tarmac; persisted provider selections remain authoritative. */
+  /** Fresh installs use the authenticated Worker (Server AI); persisted provider selections remain authoritative. */
   aiProvider: 'server' | 'tarmac' | 'openai' | 'openrouter' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia' | 'custom';
   aiModel: string;
   aiBaseUrl: string;
@@ -76,9 +76,9 @@ export interface AssistantSettings {
 }
 
 export const DEFAULT_SETTINGS: AssistantSettings = {
-  aiProvider: 'tarmac',
-  aiModel: 'best',
-  aiBaseUrl: 'http://127.0.0.1:8000/v1',
+  aiProvider: 'server',
+  aiModel: 'openrouter/free',
+  aiBaseUrl: '',
   aiFallbackProvider: 'none',
   aiFallbackModel: '',
   localOmniRouteEnabled: false,
