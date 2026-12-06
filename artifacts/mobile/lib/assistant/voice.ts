@@ -158,6 +158,26 @@ export function shouldUseNativeAndroidDictation(
   return base === 'bn' || base === 'en';
 }
 
+/**
+ * Terminal native-recognition errors that mean the Android speech service
+ * cannot serve the selected locale/provider. These are safe to recover from by
+ * recording the turn and letting the server detect the spoken language, so the
+ * user never has to see `language-not-supported` as the final outcome.
+ */
+export function shouldFallbackToRecordedDictation(errorType?: string): boolean {
+  if (!errorType) return false;
+  return [
+    'language-not-supported',
+    'service-not-allowed',
+    'client',
+    'start_failed',
+    'speech_error',
+    'recognition-service-not-available',
+    'service-not-available',
+    'unsupported',
+  ].includes(errorType);
+}
+
 export interface AndroidSpeechServiceSupport {
   /** Package used to start this service; undefined means the system default. */
   packageName?: string;

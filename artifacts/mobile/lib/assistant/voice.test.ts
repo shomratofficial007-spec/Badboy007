@@ -34,6 +34,7 @@ import {
   buildAndroidSpeechRecognitionPlans,
   normalizeSpeechLocale,
   findCompatibleSpeechLocale,
+  shouldFallbackToRecordedDictation,
   shouldUseNativeAndroidDictation,
   resolveSpeechVoiceLanguage,
   containsBanglaText,
@@ -620,4 +621,23 @@ test('native Android dictation is used for Bangla/English and server transcripti
   assert.equal(shouldUseNativeAndroidDictation('android', 'fr-FR', true), false);
   assert.equal(shouldUseNativeAndroidDictation('android', 'bn-BD', false), false);
   assert.equal(shouldUseNativeAndroidDictation('ios', 'bn-BD', true), false);
+});
+
+test('terminal native speech errors fall back to recorded cloud transcription', () => {
+  for (const errorType of [
+    'language-not-supported',
+    'service-not-allowed',
+    'client',
+    'start_failed',
+    'speech_error',
+    'recognition-service-not-available',
+    'service-not-available',
+    'unsupported',
+  ]) {
+    assert.equal(shouldFallbackToRecordedDictation(errorType), true, errorType);
+  }
+  assert.equal(shouldFallbackToRecordedDictation('permission-denied'), false);
+  assert.equal(shouldFallbackToRecordedDictation('no-speech'), false);
+  assert.equal(shouldFallbackToRecordedDictation('aborted'), false);
+  assert.equal(shouldFallbackToRecordedDictation(undefined), false);
 });

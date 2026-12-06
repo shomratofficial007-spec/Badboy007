@@ -46,6 +46,7 @@ import {
   isDictationAvailable,
   speak,
   stopSpeaking,
+  shouldFallbackToRecordedDictation,
   shouldUseNativeAndroidDictation,
   shouldStopVoiceRecordingForSilence,
   toggleQuickVoiceLanguage,
@@ -167,6 +168,9 @@ export default function ChatScreen() {
   const transcriptionInFlightRef = useRef(false);
   const voiceTurnFinalizingRef = useRef(false);
   const voiceCaptureStartingRef = useRef(false);
+  // Set when native Android dictation cannot serve this device/locale; the next
+  // capture attempt must use recorded-audio cloud transcription instead.
+  const forceRecordedVoiceRef = useRef(false);
   const speechDetectedRef = useRef(false);
   const lastVoiceActivityAtRef = useRef(0);
   const voiceActivityFramesRef = useRef(0);
@@ -441,6 +445,10 @@ export default function ChatScreen() {
   }, []);
 
   const startVoiceCapture = useCallback(async (mode: 'wake' | 'manual' | 'live') => {
+    // Consume the fallback flag even if this attempt exits early, so a stopped
+    // session cannot force the next normal capture onto the recorded path.
+    const forceRecorded = forceRecordedVoiceRef.current;
+    forceRecordedVoiceRef.current = false;
     if (!shouldContinueVoiceConversation(mode, voiceSessionActiveRef.current) || voiceSessionModeRef.current !== mode) return;
     if (
       voiceCaptureStartingRef.current ||
@@ -460,7 +468,7 @@ export default function ChatScreen() {
       }
       const permissionGranted = await ensureVoiceMicrophonePermission();
       if (!permissionGranted) throw new Error(getVoiceErrorMessage('permission_denied'));
-      if (shouldUseNativeAndroidDictation(Platform.OS, selectedLang, isDictationAvailable())) {
+      if (!forceRecorded && shouldUseNativeAndroidDictation(Platform.OS, selectedLang, isDictationAvailable())) {
         // Android SpeechRecognizer is the single microphone owner in this path.
         // It supplies partial transcripts and its platform VAD; do not open Expo AudioRecorder too.
         voiceConfidenceRef.current = null;
@@ -523,7 +531,19 @@ export default function ChatScreen() {
               }
             });
           },
-          onError: (errorType) => { setError(getVoiceErrorMessage(errorType)); },
+          onError: (errorType) => {
+            if (shouldFallbackToRecordedDictation(errorType)) {
+              // Native Android dictation cannot handle this locale/service on
+              // this device. Restore the active session and reuse the recorded
+              // cloud path so the user gets a transcript instead of an error.
+              forceRecordedVoiceRef.current = true;
+              setVoiceSession(mode);
+              setError(null);
+              setTimeout(() => { void startVoiceCapture(mode); }, 400);
+              return;
+            }
+            setError(getVoiceErrorMessage(errorType));
+          },
           onDone: () => {
             setListening(false);
             stopDictationRef.current = null;
