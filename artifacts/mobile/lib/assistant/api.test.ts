@@ -104,8 +104,26 @@ test('streamReply sends owner-authenticated request and parses split SSE frames'
   assert.equal(url, 'https://worker.example/api/assistant/chat');
   assert.equal(sent.message, 'হ্যালো');
   assert.equal(sent.developerMode, true);
+  assert.equal(sent.voiceLanguage, 'bn-BD');
   assert.match(sent.personality, /bn-BD/);
   assert.deepEqual(chunks, ['বাংলা উত্তর', 'সম্পূর্ণ']);
+});
+
+test('Worker SSE streams fail with a Bangla timeout instead of hanging forever', async () => {
+  const { streamSseResponse } = await apiPromise;
+  const stalled = new ReadableStream<Uint8Array>({
+    start() {
+      // Keep the stream open without emitting data, like a dead provider socket.
+    },
+  });
+  await assert.rejects(
+    streamSseResponse(new Response(stalled, { status: 200 }), () => undefined, Date.now(), {
+      firstEventMs: 20,
+      idleMs: 20,
+      totalMs: 200,
+    }),
+    /AI উত্তর শুরু হতে দেরি হচ্ছে/,
+  );
 });
 
 test('streamReply rejects a Worker stream that ends without its completion marker', async () => {
@@ -343,6 +361,7 @@ test('streamAgenticReply sends selected provider configuration to the full agent
   assert.equal(headers?.get('X-Provider-Key'), 'provider-key-test');
   assert.deepEqual(sent.provider, { providerId: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' });
   assert.equal(sent.mode, 'multi');
+  assert.equal(sent.voiceLanguage, 'en-US');
   assert.deepEqual(chunks, ['orchestrated']);
 });
 

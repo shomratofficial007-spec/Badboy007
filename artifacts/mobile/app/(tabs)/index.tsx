@@ -46,6 +46,7 @@ import {
   isDictationAvailable,
   speak,
   stopSpeaking,
+  shouldUseNativeAndroidDictation,
   shouldStopVoiceRecordingForSilence,
   toggleQuickVoiceLanguage,
   updateVoiceRecordingLifecycle,
@@ -459,7 +460,7 @@ export default function ChatScreen() {
       }
       const permissionGranted = await ensureVoiceMicrophonePermission();
       if (!permissionGranted) throw new Error(getVoiceErrorMessage('permission_denied'));
-      if (Platform.OS === 'android' && isDictationAvailable()) {
+      if (shouldUseNativeAndroidDictation(Platform.OS, selectedLang, isDictationAvailable())) {
         // Android SpeechRecognizer is the single microphone owner in this path.
         // It supplies partial transcripts and its platform VAD; do not open Expo AudioRecorder too.
         voiceConfidenceRef.current = null;

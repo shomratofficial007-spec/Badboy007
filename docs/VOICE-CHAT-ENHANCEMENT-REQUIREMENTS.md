@@ -163,11 +163,11 @@ Status follows the definitions above. **Automated evidence** means source-level 
 
 | # | Requirement | Automated evidence currently present | Automated status | Overall acceptance |
 | --- | --- | --- | --- | --- |
-| 1 | Microphone voice input and editable transcript | SpeechRecognizer selected-locale capture, transcript-quality gate, manual-edit/manual-send tests | PASS | PENDING (Bengali/mixed-language device accuracy) |
+| 1 | Microphone voice input and editable transcript | SpeechRecognizer selected-locale capture without a provider-list gate, service/locale fallback, recorded-audio auto-detection for other languages, transcript-quality gate, and manual-edit/manual-send tests | PASS | PENDING (Bengali/mixed-language device accuracy and all-language selection matrix) |
 | 2 | Composer with text present | `composerActions` tests select attachment, microphone, and send | PASS | PENDING (device composer/keyboard matrix) |
 | 3 | Empty composer | `composerActions` tests select attachment, voice recording, and live voice; contradictory send/record controls are excluded | PASS | PENDING (device composer/keyboard matrix) |
 | 4 | Live Voice Conversation | Session start/stop, auto-submit, follow-up expiry, and capture-restart gating tests | PASS | PENDING (device continuous-recognition behavior) |
-| 5 | Voice response and automatic TTS | Voice-mode TTS gating, Auto Speak Replies opt-in gating, stopped-turn suppression, and Settings toggle tests | PASS | PENDING (device TTS/interruption behavior) |
+| 5 | Voice response and automatic TTS | Voice-mode TTS gating, selected-locale TTS with Bangla/English auto-detection, Auto Speak Replies opt-in gating, stopped-turn suppression, and Settings toggle tests | PASS | PENDING (device TTS/interruption behavior across selected languages) |
 | 6 | Noise protection and false activation prevention | Deterministic VAD, transient-sound, confidence, transcript-quality, and auto-submit gate tests; AEC/NoiseSuppressor attached to the custom AudioRecord path | PASS (deterministic gates) | PENDING (actual acoustic rejection matrix) |
 | 7 | Keyboard and composer positioning | Android Back-to-dismiss behavior test; KeyboardProvider/KeyboardAvoidingView/safe-area source path | PASS | PENDING (real keyboard heights, orientation, screen sizes) |
 | 8 | Wake-word activation UI and live transcription | Wake-word event/status bridge tests, generation-safe lifecycle tests, voice-session suppression, serial start/stop tests, and retry-loop generation guards | PASS | PENDING (animation/live-transcript and handoff behavior on device) |
@@ -191,9 +191,13 @@ The environment used for this branch has no `adb` connection or attached Android
 
 ## Verification Log
 
-- **Mobile unit/integration tests:** 393 passed, 0 failed on the wake-word lifecycle change (includes new lifecycle generation, pending-permission, stale-rejection, voice-session-guard, concurrent start/stop, and retry-loop generation tests).
-- **TypeScript:** mobile `tsc --noEmit` passed.
+- **Mobile unit/integration tests:** 428 passed, 0 failed on the all-language voice change (includes provider-list softening, service/locale fallback, underscore normalization, Android 7–14 plans, non-Bangla/English server-routing, selected-locale TTS, and stalled-stream timeout tests).
+- **Worker tests:** 275 passed, 1 skipped, 0 failed (includes selected-locale reply-language prompt and legacy personality-locale coverage).
+- **Mobile UI tests:** 129 passed across 34 RNTL suites; the UI coverage gate passed (statements 84.38%, branches 81%, functions 72.91%, lines 84.38%).
+- **TypeScript:** workspace library build plus mobile `tsc --noEmit`, mobile test typecheck, and Worker `tsc --noEmit` passed.
 - **Lint:** ESLint passed on the changed mobile files.
+- **All-language voice behavior:** a provider that omits the selected locale from `getSupportedLocales` no longer produces a preflight `language-not-supported` error; the system default and installed Google/Samsung services are attempted in order. Bangla/English keep native recognition, while other selected languages use the recorded-audio transcription path with server-side automatic language detection. Android 14+ language detection/switching includes every installed language, not only Bangla/English. TTS now honors the selected locale for Hindi/French/Arabic and other languages while retaining Bangla/English auto-detection and the selected `bn-BD`/`bn-IN` variant.
+- **Reply language:** the mobile client sends `voiceLanguage` explicitly, and both Worker chat routes apply the strict pure-language rule for every selected locale. A stalled reply stream now ends with a clear Bangla timeout instead of leaving the spinner stuck indefinitely.
 - **Android CI:** debug and release APK jobs must be green on the exact final PR head; the PR Checks tab is the source of truth.
 - **Physical device:** not run in this environment; all device rows above remain PENDING.
 

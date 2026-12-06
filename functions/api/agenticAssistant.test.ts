@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  detectSelectedLanguage,
   evaluateSafeExpression,
   executeAgentTool,
   handleAgenticAssistantRequest,
   normalizeStructuredAgentPlan,
   rankFastModelCandidates,
+  resolveResponseLanguage,
   selectAgentModels,
   validateAgenticPayload,
 } from "./agenticAssistant.ts";
@@ -119,6 +121,24 @@ test("agentic request validates object, message, personality, mode, and bounded 
     provider: { providerId: "custom", baseUrl: "http://termux.example-tunnel.com/v1", model: "my-local-model" },
   });
   assert.equal(customHttp.ok, false, "unencrypted public HTTP endpoints are rejected");
+});
+
+test("reply language resolves explicit locales and locale tokens inside legacy personality text", () => {
+  assert.equal(detectSelectedLanguage("helpful", "fr-FR"), "fr-FR");
+  assert.equal(detectSelectedLanguage("Language preference: bn-BD.", undefined), "bn-BD");
+  assert.equal(
+    detectSelectedLanguage(
+      "Language preference: Reply in the language selected for voice input/output (locale: hi-IN). Keep the response in that language.",
+      undefined,
+    ),
+    "hi-IN",
+  );
+  assert.equal(detectSelectedLanguage("helpful", undefined), "");
+  assert.equal(resolveResponseLanguage("bn-BD"), "Bengali (Bangla)");
+  assert.equal(resolveResponseLanguage("en-GB"), "English");
+  assert.equal(resolveResponseLanguage("fr-FR"), "French");
+  assert.equal(resolveResponseLanguage("hi-IN"), "Hindi");
+  assert.equal(resolveResponseLanguage(""), "Bengali (Bangla)");
 });
 
 test("agent context is typed, bounded, and rejects oversized memory or skill input", () => {

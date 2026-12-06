@@ -97,10 +97,29 @@ export async function downloadAgentAttachment(reference: ChatAttachmentReference
   throw new Error('এই attachment format Local OmniRoute-এর জন্য সমর্থিত নয়।');
 }
 
-async function streamSseResponse(
+export interface WorkerStreamTimeouts {
+  /** Maximum silence before the first byte arrives. */
+  firstEventMs?: number;
+  /** Maximum silence between later stream chunks. */
+  idleMs?: number;
+  /** Hard limit for the complete stream, including provider/tool work. */
+  totalMs?: number;
+}
+
+const DEFAULT_WORKER_STREAM_TIMEOUTS: Required<WorkerStreamTimeouts> = {
+  // Agent turns may plan or run a tool before the first visible token. Keep the
+  // first-event window generous, but never let a dead connection spin forever.
+  firstEventMs: 30_000,
+  idleMs: 45_000,
+  totalMs: 120_000,
+};
+
+/** Consume the Worker SSE stream with bounded waits instead of an indefinite reader.read(). */
+export async function streamSseResponse(
   response: Response,
   onChunk: (chunk: string) => void,
   requestStartedAt = Date.now(),
+  timeouts: WorkerStreamTimeouts = {},
 ) {
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as {
@@ -143,10 +162,42 @@ async function streamSseResponse(
     }
   };
 
+  const firstEventMs = Math.max(1, timeouts.firstEventMs ?? DEFAULT_WORKER_STREAM_TIMEOUTS.firstEventMs);
+  const idleMs = Math.max(1, timeouts.idleMs ?? DEFAULT_WORKER_STREAM_TIMEOUTS.idleMs);
+  const totalMs = Math.max(1, timeouts.totalMs ?? DEFAULT_WORKER_STREAM_TIMEOUTS.totalMs);
+  let receivedAnyBytes = false;
+  const readNext = async (): Promise<ReadableStreamReadResult<Uint8Array>> => {
+    const elapsedMs = Date.now() - requestStartedAt;
+    const remainingTotalMs = totalMs - elapsedMs;
+    if (remainingTotalMs <= 0) {
+      throw new Error('AI উত্তর সময়সীমা ছাড়িয়ে গেছে। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।');
+    }
+    const timeoutMs = Math.min(receivedAnyBytes ? idleMs : firstEventMs, remainingTotalMs);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let outcome: { kind: 'read'; value: ReadableStreamReadResult<Uint8Array> } | { kind: 'timeout' };
+    try {
+      outcome = await Promise.race([
+        reader.read().then((value) => ({ kind: 'read' as const, value })),
+        new Promise<{ kind: 'timeout' }>((resolve) => {
+          timer = setTimeout(() => resolve({ kind: 'timeout' }), timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    if (outcome.kind === 'timeout') {
+      throw new Error(receivedAnyBytes
+        ? 'AI উত্তর আসা মাঝপথে বন্ধ হয়ে গেছে। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।'
+        : 'AI উত্তর শুরু হতে দেরি হচ্ছে। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।');
+    }
+    return outcome.value;
+  };
+
   try {
     while (!complete) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readNext();
       if (done) break;
+      receivedAnyBytes = true;
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split('\n');
       buffer = lines.pop() ?? '';
@@ -386,6 +437,7 @@ export async function streamReply(
       message,
       personality: `${settings.personality}\n\nLanguage preference: Reply in the language selected for voice input/output (locale: ${settings.voiceLanguage}). Keep the response in that language unless the user explicitly asks for another language.`,
       developerMode: settings.developerMode,
+      voiceLanguage: settings.voiceLanguage,
     }),
   });
   await streamSseResponse(response, onChunk);
@@ -727,6 +779,9 @@ export async function streamAgenticReply(
         message,
         ...(providerId ? { provider: { providerId, baseUrl, model } } : {}),
         personality: `${personalityWithTemporalContext}\n\nLanguage preference: ${settings.voiceLanguage}.`,
+        // Send the locale explicitly. The Worker validates it and uses it as the
+        // authoritative reply-language setting instead of parsing personality.
+        voiceLanguage: settings.voiceLanguage,
         memoryContext: safeMemoryContext,
         skillContext: safeSkillContext,
         developerMode: settings.developerMode,

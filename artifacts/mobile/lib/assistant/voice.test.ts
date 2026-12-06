@@ -29,6 +29,13 @@ import {
   supportsNativeContinuousRecognition,
   shouldRestartContinuousRecognition,
   getAndroidSpeechLanguageSwitchOptions,
+  getAndroidApiLevel,
+  getAndroidSpeechRecognitionServiceCandidates,
+  buildAndroidSpeechRecognitionPlans,
+  normalizeSpeechLocale,
+  findCompatibleSpeechLocale,
+  shouldUseNativeAndroidDictation,
+  resolveSpeechVoiceLanguage,
   containsBanglaText,
   detectSpeechVoiceLanguage,
 } from './voice.ts';
@@ -154,6 +161,19 @@ test('automatic voice selection: Bangla text → bn-BD, otherwise → en-US, ign
   assert.equal(detectSpeechVoiceLanguage('12345 !@#$%'), 'en-US');
   assert.equal(detectSpeechVoiceLanguage('Hello বিশ্ব'), 'bn-BD', 'mixed text with Bangla selects Bangla voice');
   assert.equal(detectSpeechVoiceLanguage(''), 'en-US');
+});
+
+test('TTS honors every selected language while keeping Bangla/English auto-detection', () => {
+  assert.equal(resolveSpeechVoiceLanguage('আমি বাংলায় কথা বলছি', 'bn-IN'), 'bn-IN');
+  assert.equal(resolveSpeechVoiceLanguage('আমি বাংলায় কথা বলছি', 'bn'), 'bn-BD');
+  assert.equal(resolveSpeechVoiceLanguage('আমি বাংলায় কথা বলছি', 'en-US'), 'bn-BD');
+  assert.equal(resolveSpeechVoiceLanguage('I am fine', 'bn-BD'), 'en-US');
+  assert.equal(resolveSpeechVoiceLanguage('I am fine', 'en-GB'), 'en-GB');
+  assert.equal(resolveSpeechVoiceLanguage('मैं ठीक हूँ', 'hi-IN'), 'hi-IN');
+  assert.equal(resolveSpeechVoiceLanguage('Je vais bien', 'fr-FR'), 'fr-FR');
+  assert.equal(resolveSpeechVoiceLanguage('أنا بخير', 'ar_SA'), 'ar-SA');
+  assert.equal(resolveSpeechVoiceLanguage('I am fine', 'zu-ZA'), 'zu-ZA');
+  assert.equal(resolveSpeechVoiceLanguage('Hello', ''), 'en-US');
 });
 
 test('TTS is stopped whenever the mobile app leaves the foreground', () => {
@@ -454,7 +474,7 @@ test('native speech recognizer start wrapper catches synchronous throws and asyn
   await assert.rejects(invokeSpeechRecognitionStart(() => Promise.reject(asyncFailure)), asyncFailure);
 });
 
-test('Android language switching is enabled only when Bengali and English models are installed on API 34+', () => {
+test('Android language switching supports every installed language on API 34+', () => {
   assert.equal(getAndroidSpeechLanguageSwitchOptions('android', 33, 'bn-BD', ['bn-BD', 'en-US']), null);
   assert.equal(getAndroidSpeechLanguageSwitchOptions('ios', 34, 'bn-BD', ['bn-BD', 'en-US']), null);
   assert.equal(getAndroidSpeechLanguageSwitchOptions('android', 34, 'bn-BD', ['bn-BD']), null);
@@ -466,8 +486,138 @@ test('Android language switching is enabled only when Bengali and English models
       androidIntentOptions: {
         EXTRA_ENABLE_LANGUAGE_DETECTION: true,
         EXTRA_ENABLE_LANGUAGE_SWITCH: 'balanced',
-        EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES: ['bn-BD', 'en-US'],
+        EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES: ['bn-BD', 'en-US', 'fr-FR'],
+        EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES: ['bn-BD', 'en-US', 'fr-FR'],
       },
     },
   );
+  assert.deepEqual(
+    getAndroidSpeechLanguageSwitchOptions('android', 34, 'hi-IN', ['hi_IN', 'en_US']),
+    {
+      androidRecognitionServicePackage: 'com.google.android.as',
+      androidIntentOptions: {
+        EXTRA_ENABLE_LANGUAGE_DETECTION: true,
+        EXTRA_ENABLE_LANGUAGE_SWITCH: 'balanced',
+        EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES: ['hi-IN', 'en-US'],
+        EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES: ['hi-IN', 'en-US'],
+      },
+    },
+  );
+});
+
+test('speech locales normalize legacy separators and match provider variants', () => {
+  assert.equal(getAndroidApiLevel(34), 34);
+  assert.equal(getAndroidApiLevel('33'), 33);
+  assert.equal(getAndroidApiLevel('unknown'), null);
+  assert.equal(getAndroidApiLevel(Number.NaN), null);
+  assert.equal(normalizeSpeechLocale(' bn_bd '), 'bn-BD');
+  assert.equal(normalizeSpeechLocale('zh_hant_hk'), 'zh-Hant-HK');
+  assert.equal(normalizeSpeechLocale('es-419'), 'es-419');
+  assert.equal(normalizeSpeechLocale(''), '');
+  assert.equal(findCompatibleSpeechLocale('bn-BD', ['en-US', 'bn_BD']), 'bn-BD');
+  assert.equal(findCompatibleSpeechLocale('bn-BD', ['en-US', 'bn-IN']), 'bn-IN');
+  assert.equal(findCompatibleSpeechLocale('zh-Hant-TW', ['zh-Hans-CN', 'zh-Hant-HK']), 'zh-Hant-HK');
+  assert.equal(findCompatibleSpeechLocale('fr-FR', ['fr-CA']), 'fr-CA');
+  assert.equal(findCompatibleSpeechLocale('ta-IN', ['en-US', 'hi-IN']), null);
+});
+
+test('Android speech providers keep the system default and add Google/Samsung fallbacks', () => {
+  assert.deepEqual(getAndroidSpeechRecognitionServiceCandidates([]), [undefined]);
+  assert.deepEqual(
+    getAndroidSpeechRecognitionServiceCandidates([
+      'com.samsung.android.bixby.agent',
+      'com.google.android.tts',
+      'com.google.android.as',
+      'com.google.android.googlequicksearchbox',
+    ]),
+    [
+      undefined,
+      'com.google.android.as',
+      'com.google.android.googlequicksearchbox',
+      'com.google.android.tts',
+      'com.samsung.android.bixby.agent',
+    ],
+  );
+});
+
+test('Android 7-12 speech plans use the selected language without locale gating', () => {
+  const plans = buildAndroidSpeechRecognitionPlans({
+    platformOS: 'android',
+    platformVersion: 30,
+    selectedLanguage: 'bn-BD',
+    services: [{ packageName: undefined, supportedLocales: [], installedLocales: null }],
+  });
+  assert.deepEqual(plans, [{ language: 'bn-BD', languageSwitchOptions: null }]);
+});
+
+test('Android speech plans never reject a locale when provider lists are incomplete', () => {
+  const plans = buildAndroidSpeechRecognitionPlans({
+    platformOS: 'android',
+    platformVersion: 34,
+    selectedLanguage: 'ta-IN',
+    services: [
+      { packageName: undefined, supportedLocales: ['fr-FR', 'en-US'], installedLocales: [] },
+      { packageName: 'com.google.android.as', supportedLocales: null, installedLocales: null },
+    ],
+  });
+  assert.ok(plans.length >= 1);
+  const defaultPlan = plans.find((plan) => plan.servicePackage === undefined);
+  assert.deepEqual(defaultPlan, { language: 'ta-IN', languageSwitchOptions: null });
+});
+
+test('Android speech plans prefer a supported same-language variant over an unsupported exact match', () => {
+  const plans = buildAndroidSpeechRecognitionPlans({
+    platformOS: 'android',
+    platformVersion: 33,
+    selectedLanguage: 'bn-BD',
+    services: [
+      { packageName: undefined, supportedLocales: ['bn_BD', 'en_US'], installedLocales: [] },
+      { packageName: 'com.google.android.as', supportedLocales: ['en-US'], installedLocales: ['en-US'] },
+    ],
+  });
+  assert.deepEqual(plans[0], { language: 'bn-BD', languageSwitchOptions: null });
+  assert.equal(plans[0].servicePackage, undefined);
+});
+
+test('Android speech plans keep the system default first and add a supporting provider as fallback', () => {
+  const plans = buildAndroidSpeechRecognitionPlans({
+    platformOS: 'android',
+    platformVersion: 33,
+    selectedLanguage: 'hi-IN',
+    services: [
+      { packageName: undefined, supportedLocales: ['en-US', 'bn-BD'], installedLocales: [] },
+      { packageName: 'com.google.android.as', supportedLocales: ['hi-IN', 'en-US'], installedLocales: ['hi-IN'] },
+    ],
+  });
+  assert.equal(plans[0].servicePackage, undefined);
+  assert.equal(plans[0].language, 'hi-IN');
+  assert.ok(plans.some((plan) => plan.servicePackage === 'com.google.android.as' && plan.language === 'hi-IN'));
+});
+
+test('Android 14 speech plans switch between every installed language, not only Bangla/English', () => {
+  const plans = buildAndroidSpeechRecognitionPlans({
+    platformOS: 'android',
+    platformVersion: 34,
+    selectedLanguage: 'hi-IN',
+    services: [
+      { packageName: undefined, supportedLocales: ['hi-IN'], installedLocales: [] },
+      { packageName: 'com.google.android.as', supportedLocales: ['hi-IN', 'en-US'], installedLocales: ['hi-IN', 'en-US'] },
+    ],
+  });
+  assert.equal(plans[0].servicePackage, 'com.google.android.as');
+  assert.equal(plans[0].language, 'hi-IN');
+  assert.deepEqual(
+    plans[0].languageSwitchOptions?.androidIntentOptions.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES,
+    ['hi-IN', 'en-US'],
+  );
+});
+
+test('native Android dictation is used for Bangla/English and server transcription handles other languages', () => {
+  assert.equal(shouldUseNativeAndroidDictation('android', 'bn-BD', true), true);
+  assert.equal(shouldUseNativeAndroidDictation('android', 'bn-IN', true), true);
+  assert.equal(shouldUseNativeAndroidDictation('android', 'en-US', true), true);
+  assert.equal(shouldUseNativeAndroidDictation('android', 'hi-IN', true), false);
+  assert.equal(shouldUseNativeAndroidDictation('android', 'fr-FR', true), false);
+  assert.equal(shouldUseNativeAndroidDictation('android', 'bn-BD', false), false);
+  assert.equal(shouldUseNativeAndroidDictation('ios', 'bn-BD', true), false);
 });

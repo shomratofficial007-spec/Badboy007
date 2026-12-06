@@ -169,6 +169,7 @@ jest.mock('@/lib/assistant/voice', () => ({
   isDictationAvailable: jest.fn(() => false),
   speak: jest.fn(() => true),
   stopSpeaking: jest.fn(async () => {}),
+  shouldUseNativeAndroidDictation: jest.fn(() => false),
   shouldStopVoiceRecordingForSilence: jest.fn(() => false),
   toggleQuickVoiceLanguage: jest.fn((code: string) => code),
   updateVoiceRecordingLifecycle: jest.fn(),

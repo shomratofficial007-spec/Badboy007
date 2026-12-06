@@ -4,6 +4,16 @@ import { mock, test } from 'node:test';
 const listeners = new Map<string, (event: any) => void>();
 const calls: Array<{ name: string; value?: any }> = [];
 let supportedLocales: string[] = ['en-US', 'bn'];
+let installedLocales: string[] = [];
+let localesByPackage: Record<string, { locales: string[]; installedLocales?: string[] }> = {};
+let localeErrorsByPackage: Record<string, Error> = {};
+let platformVersion: number | string = 34;
+let availableServices: string[] = [
+  'com.google.android.as',
+  'com.google.android.googlequicksearchbox',
+  'com.google.android.tts',
+];
+let defaultServicePackage = 'com.google.android.tts';
 let permissionGranted = true;
 let localeError: Error | null = null;
 let permissionError: Error | null = null;
@@ -18,10 +28,15 @@ const nativeModule = {
     if (permissionError) throw permissionError;
     return { status: permissionGranted ? 'granted' : 'denied' };
   },
-  getSupportedLocales: async () => {
+  getSupportedLocales: async (options?: { androidRecognitionServicePackage?: string }) => {
+    const packageName = options?.androidRecognitionServicePackage;
+    if (packageName && localeErrorsByPackage[packageName]) throw localeErrorsByPackage[packageName];
     if (localeError) throw localeError;
-    return { locales: supportedLocales };
+    if (packageName && localesByPackage[packageName]) return localesByPackage[packageName];
+    return { locales: supportedLocales, installedLocales };
   },
+  getSpeechRecognitionServices: () => availableServices,
+  getDefaultRecognitionService: () => ({ packageName: defaultServicePackage }),
   requestPermissionsAsync: async () => ({ granted: permissionGranted }),
   addListener: (event: string, listener: (payload: any) => void) => {
     listeners.set(event, listener);
@@ -40,7 +55,14 @@ const nativeModule = {
     ];
   },
 };
-mock.module('react-native', { namedExports: { Platform: { OS: 'android' } } });
+mock.module('react-native', {
+  namedExports: {
+    Platform: {
+      OS: 'android',
+      get Version() { return platformVersion; },
+    },
+  },
+});
 mock.module('expo-speech-recognition', {
   namedExports: { ExpoSpeechRecognitionModule: nativeModule },
 });
@@ -62,6 +84,16 @@ function reset() {
   listeners.clear();
   calls.length = 0;
   supportedLocales = ['en-US', 'bn'];
+  installedLocales = [];
+  localesByPackage = {};
+  localeErrorsByPackage = {};
+  platformVersion = 34;
+  availableServices = [
+    'com.google.android.as',
+    'com.google.android.googlequicksearchbox',
+    'com.google.android.tts',
+  ];
+  defaultServicePackage = 'com.google.android.tts';
   permissionGranted = true;
   localeError = null;
   permissionError = null;
@@ -69,6 +101,16 @@ function reset() {
   nativeTtsOptions = null;
   nativeTtsText = '';
   nativeStopCount = 0;
+}
+function startCalls() {
+  return calls.filter((call) => call.name === 'start');
+}
+async function waitForStart(count: number) {
+  for (let attempt = 0; attempt < 50 && startCalls().length < count; attempt += 1) {
+    await flush();
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  }
+  return startCalls().length;
 }
 async function flush() {
   await Promise.resolve();
@@ -90,7 +132,7 @@ test('native Android dictation selects a compatible locale, requests permission 
     onError: (error) => errors.push(error ?? ''),
     onDone: () => { done += 1; },
   });
-  await flush();
+  await waitForStart(1);
   assert.deepEqual(calls.find((call) => call.name === 'start')?.value, {
     lang: 'bn',
     interimResults: true,
@@ -112,27 +154,30 @@ test('native Android dictation selects a compatible locale, requests permission 
   assert.ok(calls.some((call) => call.name === 'removeListener'));
 });
 
-test('native dictation reports unsupported locale and denied permission safely', async () => {
+test('native dictation attempts the selected locale even when the provider list omits it, and denies permission safely', async () => {
   reset();
   const voice = await voicePromise;
   supportedLocales = ['fr-FR'];
   const localeErrors: string[] = [];
   let localeDone = 0;
-  voice.dictateOnce({
+  const cancelUnsupported = voice.dictateOnce({
     lang: 'bn-BD', onTranscript: () => {},
     onError: (error) => localeErrors.push(error ?? ''),
     onDone: () => { localeDone += 1; },
   });
-  await flush();
-  assert.deepEqual(localeErrors, ['language-not-supported']);
+  await waitForStart(1);
+  // The provider's support list is a hint, not a gate. The real recognizer gets
+  // a chance to use the selected locale before any error is shown.
+  assert.equal(startCalls()[0]?.value?.lang, 'bn-BD');
+  assert.deepEqual(localeErrors, []);
+  cancelUnsupported();
   assert.equal(localeDone, 1);
-  assert.equal(calls.some((call) => call.name === 'start'), false);
 
   reset();
   supportedLocales = ['bn_BD', 'en_US'];
   const cancelUnderscore = voice.dictateOnce({ lang: 'bn-BD', onTranscript: () => {} });
-  await flush();
-  assert.equal(calls.find((call) => call.name === 'start')?.value?.lang, 'bn_BD');
+  await waitForStart(1);
+  assert.equal(startCalls()[0]?.value?.lang, 'bn-BD');
   cancelUnderscore();
 
   reset();
@@ -156,13 +201,67 @@ test('native locale and permission provider failures fall back or report unsuppo
   localeError = new Error('locale API missing');
   const errors: string[] = [];
   const cancel = voice.dictateOnce({ lang: 'bn-BD', onTranscript: () => {}, onError: (error) => errors.push(error ?? '') });
-  await flush();
-  assert.ok(calls.some((call) => call.name === 'start'));
+  await waitForStart(1);
+  assert.ok(startCalls().length > 0);
   assert.deepEqual(errors, []);
   cancel();
 
   permissionError = new Error('permission provider missing');
   assert.equal(await voice.checkMicrophonePermission(), 'unsupported');
+});
+
+test('native dictation retries the next Android provider before surfacing a language error', async () => {
+  reset();
+  const voice = await voicePromise;
+  supportedLocales = ['en-US', 'bn'];
+  localesByPackage['com.google.android.as'] = { locales: ['bn-BD'], installedLocales: [] };
+  const transcripts: Array<[string, boolean]> = [];
+  const errors: string[] = [];
+  let done = 0;
+  const cancel = voice.dictateOnce({
+    lang: 'bn-BD',
+    onTranscript: (text, final) => transcripts.push([text, final]),
+    onError: (error) => errors.push(error ?? ''),
+    onDone: () => { done += 1; },
+  });
+  await waitForStart(1);
+  assert.equal(startCalls()[0]?.value?.lang, 'bn');
+  assert.equal(startCalls()[0]?.value?.androidRecognitionServicePackage, undefined);
+
+  listeners.get('error')?.({ error: 'language-not-supported' });
+  await waitForStart(2);
+  const retry = startCalls()[1]?.value;
+  assert.equal(retry?.androidRecognitionServicePackage, 'com.google.android.as');
+  assert.equal(retry?.lang, 'bn-BD');
+  assert.deepEqual(errors, []);
+  assert.equal(done, 0);
+
+  listeners.get('result')?.({
+    results: [{ transcript: 'হ্যালো Badboy', confidence: 0.9 }],
+    isFinal: true,
+  });
+  assert.deepEqual(transcripts, [['হ্যালো Badboy', true]]);
+  assert.deepEqual(errors, []);
+  assert.equal(done, 1);
+  cancel();
+});
+
+test('native Android 14 dictation enables language switching for installed Hindi and English', async () => {
+  reset();
+  const voice = await voicePromise;
+  supportedLocales = ['hi-IN', 'en-US'];
+  localesByPackage['com.google.android.as'] = {
+    locales: ['hi-IN', 'en-US'],
+    installedLocales: ['hi-IN', 'en-US'],
+  };
+  const cancel = voice.dictateOnce({ lang: 'hi-IN', onTranscript: () => {} });
+  await waitForStart(1);
+  const options = startCalls()[0]?.value;
+  assert.equal(options?.lang, 'hi-IN');
+  assert.equal(options?.androidRecognitionServicePackage, 'com.google.android.as');
+  assert.deepEqual(options?.androidIntentOptions?.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES, ['hi-IN', 'en-US']);
+  assert.equal(options?.androidIntentOptions?.EXTRA_ENABLE_LANGUAGE_DETECTION, true);
+  cancel();
 });
 
 test('native available voice catalogue filters invalid entries, fills names and sorts', async () => {
@@ -196,7 +295,7 @@ test('native TTS honors the selected installed voice and reports playback lifecy
   assert.ok(nativeStopCount >= 1);
 });
 
-test('native TTS auto-selects voice by text language, ignoring requested/default locale', async () => {
+test('native TTS auto-selects Bangla/English by text but honors every other selected language', async () => {
   reset();
   const voice = await voicePromise;
   // Bangla text + requested en-US → bn-BD
@@ -209,6 +308,42 @@ test('native TTS auto-selects voice by text language, ignoring requested/default
   assert.equal(voice.speak('I am fine', 'bn-BD', {}), true);
   await flush();
   assert.equal(nativeTtsOptions.language, 'en-US');
+
+  reset();
+  // Selected Bangla variant is preserved for Bangla replies.
+  assert.equal(voice.speak('আমি ভালো আছি', 'bn-IN', {}), true);
+  await flush();
+  assert.equal(nativeTtsOptions.language, 'bn-IN');
+
+  reset();
+  // English locale variants are preserved.
+  assert.equal(voice.speak('I am fine', 'en-GB', {}), true);
+  await flush();
+  assert.equal(nativeTtsOptions.language, 'en-GB');
+
+  reset();
+  // Non-Bangla/English selections must not be downgraded to the English voice.
+  assert.equal(voice.speak('मैं ठीक हूँ', 'hi-IN', {}), true);
+  await flush();
+  assert.equal(nativeTtsOptions.language, 'hi-IN');
+
+  reset();
+  assert.equal(voice.speak('Je vais bien', 'fr-FR', {}), true);
+  await flush();
+  assert.equal(nativeTtsOptions.language, 'fr-FR');
+  voice.stopSpeaking();
+});
+
+test('native TTS ignores an installed voice that belongs to a different language', async () => {
+  reset();
+  const voice = await voicePromise;
+  // Bangla-selected phone reading an English reply: the bn voice identifier must
+  // not be forced onto the en-US system voice.
+  assert.equal(voice.speak('I am fine', 'bn-BD', {}, 'voice-b'), true);
+  await flush();
+  assert.equal(nativeTtsOptions.language, 'en-US');
+  assert.equal(nativeTtsOptions.voice, undefined);
+  voice.stopSpeaking();
 });
 
 test('native TTS rejects blank text and stopSpeaking safely stops the provider', async () => {
@@ -222,11 +357,11 @@ test('native TTS rejects blank text and stopSpeaking safely stops the provider',
   voice.stopSpeaking();
   assert.ok(nativeStopCount >= 1);
 });
-test('cloud TTS failure falls back to the device voice using the auto-detected language', async () => {
+test('cloud TTS failure falls back to the device voice using the selected language', async () => {
   reset();
   const voice = await voicePromise;
   const events: string[] = [];
-  // English text auto-selects the en-US voice; the requested 'zu-ZA' default is ignored.
+  // The selected locale is honored when cloud TTS has no verified voice.
   assert.equal(voice.speak('Hello', 'zu-ZA', {
     onStart: () => events.push('start'),
     onDone: () => events.push('done'),
@@ -234,9 +369,10 @@ test('cloud TTS failure falls back to the device voice using the auto-detected l
   }), true);
   await flush();
   assert.equal(nativeTtsText, 'Hello');
-  assert.equal(nativeTtsOptions.language, 'en-US');
+  assert.equal(nativeTtsOptions.language, 'zu-ZA');
   nativeTtsOptions.onStart();
   assert.deepEqual(events, ['start']);
+  voice.stopSpeaking();
 });
 
 

@@ -53,7 +53,13 @@
       [
         "expo-speech-recognition",
         {
-          "microphonePermission": "Use your microphone when you choose to send a voice message."
+          "microphonePermission": "Use your microphone when you choose to send a voice message.",
+          "androidSpeechServicePackages": [
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.as",
+            "com.google.android.tts",
+            "com.samsung.android.bixby.agent"
+          ]
         }
       ],
       "expo-secure-store",

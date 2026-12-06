@@ -499,9 +499,9 @@ export const STRICT_LANGUAGE_RULE =
   "STRICT RULE: You must respond ONLY in one pure language — always the user's selected language, whether Bengali, English, or ANY other language. Do NOT output any characters from any other language. If you do not know a word in the selected language, use a plain word in that same language instead of foreign characters. Never mix languages.";
 
 /** App-selected language embedded in personality by the mobile client ("Language preference: <locale>."). */
-const SELECTED_LANGUAGE_REGEX = /language preference\s*[:-]\s*([a-zA-Z][a-zA-Z0-9-]*)/i;
+const SELECTED_LANGUAGE_REGEX = /(?:language preference|locale)\s*[:-]\s*([a-z]{2,3}(?:[-_][a-z0-9]{2,8})*)\b/i;
 
-function detectSelectedLanguage(personality: string, voiceLanguage: string | undefined): string {
+export function detectSelectedLanguage(personality: string, voiceLanguage: string | undefined): string {
   const explicit = (voiceLanguage ?? "").trim();
   if (explicit) return explicit;
   const match = SELECTED_LANGUAGE_REGEX.exec(personality);
@@ -509,7 +509,7 @@ function detectSelectedLanguage(personality: string, voiceLanguage: string | und
 }
 
 /** Human-readable language name for ANY selected locale; output is strictly one pure language. */
-function resolveResponseLanguage(selected: string): string {
+export function resolveResponseLanguage(selected: string): string {
   const base = selected.trim().toLowerCase().split(/[-_]/)[0];
   if (!base) return "Bengali (Bangla)"; // app default is bn-BD
   if (base === "bn") return "Bengali (Bangla)";
