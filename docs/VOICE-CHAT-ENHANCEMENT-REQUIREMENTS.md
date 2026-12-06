@@ -191,7 +191,7 @@ The environment used for this branch has no `adb` connection or attached Android
 
 ## Verification Log
 
-- **Mobile unit/integration tests:** 434 passed, 0 failed on the all-language voice change (includes provider-list softening, service/locale fallback, native-error recorded fallback, underscore normalization, Android 7–14 plans, non-Bangla/English server-routing, selected-locale TTS, SSE keepalive handling, and synchronized native session teardown tests).
+- **Mobile unit/integration tests:** 435 passed, 0 failed on the all-language voice change (includes provider-list softening, service/locale fallback, native-error recorded fallback, underscore normalization, Android 7–14 plans, non-Bangla/English server-routing, selected-locale TTS, SSE keepalive handling, and synchronized native session teardown tests).
 - **Worker tests:** 278 passed, 1 skipped, 0 failed (includes selected-locale reply-language prompts, response-language planner/executor/reviewer/synthesizer coverage, and legacy personality-locale coverage).
 - **Mobile UI tests:** 129 passed across 34 RNTL suites.
 - **TypeScript:** workspace library build plus mobile `tsc --noEmit`, mobile test typecheck, and Worker `tsc --noEmit` passed.

@@ -23,6 +23,7 @@ let nativeTtsText = '';
 let nativeStopCount = 0;
 let stopEmitsError = false;
 let abortEmitsError = false;
+let hangStart = false;
 
 const nativeModule = {
   isRecognitionAvailable: () => true,
@@ -45,7 +46,10 @@ const nativeModule = {
     calls.push({ name: 'addListener', value: event });
     return { remove: () => { calls.push({ name: 'removeListener', value: event }); listeners.delete(event); } };
   },
-  start: (options: unknown) => { calls.push({ name: 'start', value: options }); },
+  start: (options: unknown) => {
+    calls.push({ name: 'start', value: options });
+    return hangStart ? new Promise<void>(() => {}) : undefined;
+  },
   stop: () => {
     calls.push({ name: 'stop' });
     if (stopEmitsError) listeners.get('error')?.({ error: 'client' });
@@ -111,6 +115,7 @@ function reset() {
   nativeStopCount = 0;
   stopEmitsError = false;
   abortEmitsError = false;
+  hangStart = false;
 }
 function startCalls() {
   return calls.filter((call) => call.name === 'start');
@@ -294,6 +299,32 @@ test('cancelling detaches listeners before abort so a synchronous native error i
   cancel();
   assert.deepEqual(errors, []);
   assert.equal(done, 1);
+});
+
+test('the startup watchdog emits done before start_failed so recorded fallback can begin', async () => {
+  reset();
+  const voice = await voicePromise;
+  hangStart = true;
+  const events: string[] = [];
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const cancel = voice.dictateOnce({
+      lang: 'bn-BD',
+      onTranscript: () => {},
+      onError: (error) => events.push(`error:${error ?? ''}`),
+      onDone: () => events.push('done'),
+    });
+    for (let attempt = 0; attempt < 20 && startCalls().length === 0; attempt += 1) {
+      await flush();
+    }
+    assert.equal(startCalls().length, 1);
+    mock.timers.tick(15000);
+    await flush();
+    assert.deepEqual(events, ['done', 'error:start_failed']);
+    cancel();
+  } finally {
+    mock.timers.reset();
+  }
 });
 
 test('native Android 14 dictation enables language switching for installed Hindi and English', async () => {

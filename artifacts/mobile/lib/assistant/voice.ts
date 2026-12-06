@@ -676,11 +676,11 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
       // error or end event cannot report a second completion for this turn.
       cleanup?.();
       try { stop(); } catch { /* recognizer may already be stopped */ }
-      try {
-        callbacks.onError?.(errorType);
-      } finally {
-        finish?.();
-      }
+      // Match the terminal error path: onDone runs first so the UI can clear
+      // the native session before onError decides whether to retry through the
+      // recorded-audio fallback.
+      finish?.();
+      callbacks.onError?.(errorType);
     }, timeoutMs);
   };
   const nativeModule = getSpeechRecognitionModule();
@@ -1019,14 +1019,14 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
           platform: os,
         });
         cleanup();
-        callbacks.onError?.('permission-denied');
         finish();
+        callbacks.onError?.('permission-denied');
         return;
       }
       if (finished || cancelRequested) return;
       if (!permission?.granted) {
-        callbacks.onError?.('permission-denied');
         finish();
+        callbacks.onError?.('permission-denied');
         return;
       }
 

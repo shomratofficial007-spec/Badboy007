@@ -56,7 +56,8 @@ test('selected locale names the response language and strictly excludes other la
   const bangla = buildSelectedLanguageInstruction('bn-BD');
   assert.match(bangla, /Bengali \(Bangla\) \(bn-BD\)/);
   assert.match(bangla, /ONLY in Bengali/);
-  assert.match(bangla, /English word instead of foreign characters/);
+  assert.match(bangla, /Bangla transliteration or a simpler Bangla phrase/);
+  assert.doesNotMatch(bangla, /English word/);
 
   const french = buildSelectedLanguageInstruction('fr-FR');
   assert.match(french, /French \(fr-FR\)/);
