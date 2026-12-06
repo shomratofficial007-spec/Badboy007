@@ -87,9 +87,9 @@ export function ChatModal({
             : 'চ্যাট হিস্টোরি';
 
   // Only the search/history sheets list conversation messages. Rendering the
-  // list under options/new-chat created a second competing ScrollView and
+  // list under tools/options/new-chat created a second competing ScrollView and
   // showed unrelated history beneath those menus.
-  const showsConversation = mode !== 'options' && mode !== 'newChat';
+  const showsConversation = mode === 'search' || mode === 'history';
 
   const visibleMessages = messages.filter((item) => {
     if (mode !== 'search' || !search.trim()) return true;

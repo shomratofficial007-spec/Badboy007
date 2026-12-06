@@ -103,6 +103,14 @@ describe('ChatModal', () => {
     expect(screen.queryByText('আগের উত্তর')).not.toBeOnTheScreen();
   });
 
+  it('does not render conversation history under the tools sheet', async () => {
+    await render(<ChatModal {...baseProps} mode="tools" />);
+
+    expect(screen.getByText('Badboy AI Tools')).toBeOnTheScreen();
+    expect(screen.queryByText('আগের প্রশ্ন')).not.toBeOnTheScreen();
+    expect(screen.queryByText('আগের উত্তর')).not.toBeOnTheScreen();
+  });
+
   it('filters the history by the search text and shows the empty state', async () => {
     const { rerender } = await render(<ChatModal {...baseProps} mode="search" />);
     expect(screen.getByText('আগের উত্তর')).toBeOnTheScreen();
