@@ -9,6 +9,7 @@ import { transcribeAudioWithGroq } from "./groqProvider.ts";
 import {
   detectSelectedLanguage,
   handleAgenticAssistantRequest,
+  normalizeVoiceLanguage,
   resolveResponseLanguage,
   STRICT_LANGUAGE_RULE,
 } from "./agenticAssistant.ts";
@@ -441,11 +442,13 @@ function systemInstruction(personality: string, developerMode: boolean, voiceLan
       : `If you do not know a word in ${responseLanguage}, use a plain word in that same language instead of foreign characters.`,
   ].join(" ");
   const base =
-    `You are Badboy, a highly intelligent, polite personal AI assistant with smart reasoning capabilities. ${STRICT_LANGUAGE_RULE} ${languageInstruction} For complex questions or tasks, structure your response using these 5 points where appropriate: 1. Direct Answer, 2. Explanation, 3. Sources/Evidence, 4. Limitations, 5. Next Practical Step. When the user asks to play a song or open YouTube, confirm politely in the selected language and state that YouTube search results will open on their device. Never claim that music or video is playing inside the chat unless verified. Ask before sensitive data changes or external actions.`;
+    "You are Badboy, a highly intelligent, polite personal AI assistant with smart reasoning capabilities. For complex questions or tasks, structure your response using these 5 points where appropriate: 1. Direct Answer, 2. Explanation, 3. Sources/Evidence, 4. Limitations, 5. Next Practical Step. When the user asks to play a song or open YouTube, confirm politely in the selected language and state that YouTube search results will open on their device. Never claim that music or video is playing inside the chat unless verified. Ask before sensitive data changes or external actions.";
   const developer =
     "Developer Mode Enabled: Assist the user in building, refining, and executing feature development for their Voice Memory Assistant. Parse feature requests across Web Development, Android App & APK Builder, Auto QA, Project Brain, and Self Development. Generate structured step-by-step development plans, detail file paths, write clean TS/TSX code, outline tests/typechecks, and guide GitHub branch & Pull Request workflows without claiming unverified PR creation or automatic production deployments.";
   const custom = personality.trim().slice(0, 1000);
-  return [base, formatTemporalContextForPrompt(), developerMode ? developer : "", custom]
+  // The selected-language instruction comes last so a custom personality or a
+  // stale in-app language preference cannot override it.
+  return [base, formatTemporalContextForPrompt(), developerMode ? developer : "", custom, `${STRICT_LANGUAGE_RULE} ${languageInstruction}`]
     .filter(Boolean)
     .join("\n\n");
 }
@@ -1475,7 +1478,8 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
     typeof personality !== "string" ||
     typeof developerMode !== "boolean" ||
     typeof voiceLanguage !== "string" ||
-    voiceLanguage.length > 35
+    voiceLanguage.length > 35 ||
+    (voiceLanguage.trim().length > 0 && !normalizeVoiceLanguage(voiceLanguage))
   ) {
     return jsonResponse({ error: "Invalid assistant message payload." }, 400);
   }
@@ -1502,7 +1506,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
     const routed = await fetchChatWithProviderFallbacks(env, [
       {
         role: "system",
-        content: systemInstruction(personality, developerMode, voiceLanguage),
+        content: systemInstruction(personality, developerMode, normalizeVoiceLanguage(voiceLanguage)),
       },
       { role: "user", content: message.trim() },
     ], upstreamAbort.signal);

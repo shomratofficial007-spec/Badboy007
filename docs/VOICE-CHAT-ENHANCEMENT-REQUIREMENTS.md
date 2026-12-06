@@ -191,13 +191,15 @@ The environment used for this branch has no `adb` connection or attached Android
 
 ## Verification Log
 
-- **Mobile unit/integration tests:** 429 passed, 0 failed on the all-language voice change (includes provider-list softening, service/locale fallback, native-error recorded fallback, underscore normalization, Android 7–14 plans, non-Bangla/English server-routing, selected-locale TTS, and stalled-stream timeout tests).
-- **Worker tests:** 275 passed, 1 skipped, 0 failed (includes selected-locale reply-language prompt and legacy personality-locale coverage).
-- **Mobile UI tests:** 129 passed across 34 RNTL suites; the UI coverage gate passed (statements 84.38%, branches 81%, functions 72.91%, lines 84.38%).
+- **Mobile unit/integration tests:** 434 passed, 0 failed on the all-language voice change (includes provider-list softening, service/locale fallback, native-error recorded fallback, underscore normalization, Android 7–14 plans, non-Bangla/English server-routing, selected-locale TTS, SSE keepalive handling, and synchronized native session teardown tests).
+- **Worker tests:** 278 passed, 1 skipped, 0 failed (includes selected-locale reply-language prompts, response-language planner/executor/reviewer/synthesizer coverage, and legacy personality-locale coverage).
+- **Mobile UI tests:** 129 passed across 34 RNTL suites.
 - **TypeScript:** workspace library build plus mobile `tsc --noEmit`, mobile test typecheck, and Worker `tsc --noEmit` passed.
-- **Lint:** ESLint passed on the changed mobile files.
+- **Lint:** ESLint passed on the changed mobile and Worker files.
 - **All-language voice behavior:** a provider that omits the selected locale from `getSupportedLocales` no longer produces a preflight `language-not-supported` error; the system default and installed Google/Samsung services are attempted in order. Bangla/English keep native recognition, while other selected languages use the recorded-audio transcription path with server-side automatic language detection; if native Bangla/English recognition still ends with a locale/service error on an older device, the turn automatically retries through recorded-audio cloud transcription instead of showing `language-not-supported`. Android 14+ language detection/switching includes every installed language, not only Bangla/English. TTS now honors the selected locale for Hindi/French/Arabic and other languages while retaining Bangla/English auto-detection and the selected `bn-BD`/`bn-IN` variant.
-- **Reply language:** the mobile client sends `voiceLanguage` explicitly, and both Worker chat routes apply the strict pure-language rule for every selected locale. A stalled reply stream now ends with a clear Bangla timeout instead of leaving the spinner stuck indefinitely.
+- **Reply language:** the mobile client sends `voiceLanguage` explicitly, and both Worker chat routes apply the strict pure-language rule for every selected locale. Planner, tool-calling, executor, reviewer, and final-synthesizer prompts in both the local/Tarmac route and the Worker route now use the selected locale instead of hardcoded Bangla. Malformed locale values such as prompt text or newlines are rejected before they can reach a model prompt.
+- **Stalled/long replies:** the Worker emits SSE keepalive comments during silent planner/executor/reviewer work, the mobile stream tolerates those comments and uses a longer fallback idle window, and the 120-second hard ceiling was raised so a healthy multi-agent run is not cut off. A genuinely dead stream still ends with a clear timeout instead of leaving the spinner stuck indefinitely.
+- **Native session teardown:** native speech listeners are detached before `stop()`/`abort()`, cancellation cannot surface a late error, and final transcripts cannot be followed by a second error event; the permission dialog and provider discovery also get realistic watchdog windows instead of the 15-second dictation watchdog.
 - **Android CI:** debug and release APK jobs must be green on the exact final PR head; the PR Checks tab is the source of truth.
 - **Physical device:** not run in this environment; all device rows above remain PENDING.
 

@@ -4,7 +4,7 @@ import type { AssistantSettings, ChatAttachmentReference } from '@/lib/assistant
 import { getTranscriptionLanguageCode } from './transcriptionLanguage';
 import { getOwnerToken } from './ownerAuth';
 import { AI_PROVIDER_PRESETS, getLocalOmniRouteApiKey, getProviderApiKey, normalizeProviderBaseUrl, normalizeTarmacBaseUrl } from './providerSettings';
-import { evaluateSafeExpression, isFreeOpenRouterModel, LocalAgenticWorkflowError, normalizeLocalOmniRouteBaseUrl, runLocalAgenticWorkflow, type LocalAgentCompletion, type LocalAgentMessage, type LocalAgentStage } from './localOmniRouteCore';
+import { buildSelectedLanguageInstruction, evaluateSafeExpression, isFreeOpenRouterModel, LocalAgenticWorkflowError, normalizeLocalOmniRouteBaseUrl, runLocalAgenticWorkflow, type LocalAgentCompletion, type LocalAgentMessage, type LocalAgentStage } from './localOmniRouteCore';
 
 // This repository deploys its own Worker; do not send native APK traffic to the
 // unrelated legacy Voice-Memory-Assistant Worker.
@@ -107,11 +107,12 @@ export interface WorkerStreamTimeouts {
 }
 
 const DEFAULT_WORKER_STREAM_TIMEOUTS: Required<WorkerStreamTimeouts> = {
-  // Agent turns may plan or run a tool before the first visible token. Keep the
-  // first-event window generous, but never let a dead connection spin forever.
+  // Agent turns may plan or run tools before the first visible token. Idle
+  // detection catches a dead socket; the total ceiling must not cut a healthy
+  // multi-agent run that keeps making progress.
   firstEventMs: 30_000,
   idleMs: 45_000,
-  totalMs: 120_000,
+  totalMs: 300_000,
 };
 
 /** Consume the Worker SSE stream with bounded waits instead of an indefinite reader.read(). */
@@ -330,7 +331,7 @@ async function streamConfiguredProviderReply(message: string, settings: Assistan
   // the current date or Bengali calendar date.
   const temporalContext = formatDeviceClockForPrompt(buildDeviceClock());
   const messages = [
-    { role: 'system', content: settings.personality + '\n\n' + temporalContext + '\n\nLanguage preference: ' + settings.voiceLanguage + (settings.developerMode ? '\nDeveloper mode is enabled. Preserve existing behavior and explain code changes clearly.' : '') + (memoryContext ? '\n\nRelevant project memory:\n' + memoryContext.slice(0, 5000) : '') + (skillContext ? '\n\nLocal skill guidance:\n' + skillContext.slice(0, 4000) : '') },
+    { role: 'system', content: settings.personality + '\n\n' + temporalContext + (settings.developerMode ? '\nDeveloper mode is enabled. Preserve existing behavior and explain code changes clearly.' : '') + (memoryContext ? '\n\nRelevant project memory:\n' + memoryContext.slice(0, 5000) : '') + (skillContext ? '\n\nLocal skill guidance:\n' + skillContext.slice(0, 4000) : '') + '\n\n' + buildSelectedLanguageInstruction(settings.voiceLanguage) },
     ...history.slice(-8).map(({ role, content }) => ({ role, content: content.slice(0, 3000) })),
     { role: 'user', content: message.trim() },
   ];
@@ -795,7 +796,9 @@ export async function streamAgenticReply(
         })),
       }),
     });
-    await streamSseResponse(response, onText, requestStartedAt);
+    // The Worker emits keepalive comments during planner/executor work. Keep a
+    // generous fallback idle window for networks that buffer comment frames.
+    await streamSseResponse(response, onText, requestStartedAt, { idleMs: 90_000 });
   };
 
   if (selectedProvider === 'tarmac' || (settings.localOmniRouteEnabled && !providerSetupFallbackReason)) {

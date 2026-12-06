@@ -175,6 +175,10 @@ test('TTS honors every selected language while keeping Bangla/English auto-detec
   assert.equal(resolveSpeechVoiceLanguage('أنا بخير', 'ar_SA'), 'ar-SA');
   assert.equal(resolveSpeechVoiceLanguage('I am fine', 'zu-ZA'), 'zu-ZA');
   assert.equal(resolveSpeechVoiceLanguage('Hello', ''), 'en-US');
+  // A stray Bangla quotation inside a non-Bangla reply must not switch the voice.
+  assert.equal(resolveSpeechVoiceLanguage('Bonjour, "আমি" signifie « je »', 'fr-FR'), 'fr-FR');
+  assert.equal(resolveSpeechVoiceLanguage('नमस्ते, "আমি" का अर्थ « मैं » है', 'hi-IN'), 'hi-IN');
+  assert.equal(resolveSpeechVoiceLanguage('مرحبا، "আমি" تعني « أنا »', 'ar-SA'), 'ar-SA');
 });
 
 test('TTS is stopped whenever the mobile app leaves the foreground', () => {

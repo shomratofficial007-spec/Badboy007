@@ -21,6 +21,8 @@ let voiceError: Error | null = null;
 let nativeTtsOptions: any = null;
 let nativeTtsText = '';
 let nativeStopCount = 0;
+let stopEmitsError = false;
+let abortEmitsError = false;
 
 const nativeModule = {
   isRecognitionAvailable: () => true,
@@ -44,8 +46,14 @@ const nativeModule = {
     return { remove: () => { calls.push({ name: 'removeListener', value: event }); listeners.delete(event); } };
   },
   start: (options: unknown) => { calls.push({ name: 'start', value: options }); },
-  stop: () => { calls.push({ name: 'stop' }); },
-  abort: () => { calls.push({ name: 'abort' }); },
+  stop: () => {
+    calls.push({ name: 'stop' });
+    if (stopEmitsError) listeners.get('error')?.({ error: 'client' });
+  },
+  abort: () => {
+    calls.push({ name: 'abort' });
+    if (abortEmitsError) listeners.get('error')?.({ error: 'client' });
+  },
   getAvailableVoicesAsync: async () => {
     if (voiceError) throw voiceError;
     return [
@@ -101,6 +109,8 @@ function reset() {
   nativeTtsOptions = null;
   nativeTtsText = '';
   nativeStopCount = 0;
+  stopEmitsError = false;
+  abortEmitsError = false;
 }
 function startCalls() {
   return calls.filter((call) => call.name === 'start');
@@ -244,6 +254,46 @@ test('native dictation retries the next Android provider before surfacing a lang
   assert.deepEqual(errors, []);
   assert.equal(done, 1);
   cancel();
+});
+
+test('a final transcript detaches listeners before stop so a synchronous native error cannot fail the turn', async () => {
+  reset();
+  const voice = await voicePromise;
+  stopEmitsError = true;
+  const errors: string[] = [];
+  let done = 0;
+  const cancel = voice.dictateOnce({
+    lang: 'bn-BD',
+    onTranscript: () => {},
+    onError: (error) => errors.push(error ?? ''),
+    onDone: () => { done += 1; },
+  });
+  await waitForStart(1);
+  listeners.get('result')?.({
+    results: [{ transcript: 'শেষ কথা', confidence: 0.9 }],
+    isFinal: true,
+  });
+  assert.deepEqual(errors, []);
+  assert.equal(done, 1);
+  cancel();
+});
+
+test('cancelling detaches listeners before abort so a synchronous native error is ignored', async () => {
+  reset();
+  const voice = await voicePromise;
+  abortEmitsError = true;
+  const errors: string[] = [];
+  let done = 0;
+  const cancel = voice.dictateOnce({
+    lang: 'bn-BD',
+    onTranscript: () => {},
+    onError: (error) => errors.push(error ?? ''),
+    onDone: () => { done += 1; },
+  });
+  await waitForStart(1);
+  cancel();
+  assert.deepEqual(errors, []);
+  assert.equal(done, 1);
 });
 
 test('native Android 14 dictation enables language switching for installed Hindi and English', async () => {

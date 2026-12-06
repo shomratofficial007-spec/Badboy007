@@ -672,10 +672,15 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
   ) => {
     clearWatchdog();
     watchdog = setTimeout(() => {
-      try { stop(); } catch { /* recognizer may already be stopped */ }
+      // Remove native listeners before stopping/aborting so a synchronous
+      // error or end event cannot report a second completion for this turn.
       cleanup?.();
-      callbacks.onError?.(errorType);
-      finish?.();
+      try { stop(); } catch { /* recognizer may already be stopped */ }
+      try {
+        callbacks.onError?.(errorType);
+      } finally {
+        finish?.();
+      }
     }, timeoutMs);
   };
   const nativeModule = getSpeechRecognitionModule();
@@ -793,6 +798,7 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
           ...(androidLanguageSwitchOptions ?? {}),
         }));
       } catch (cause) {
+        if (finished || cancelRequested) return;
         console.error('[BadboyVoice] Failed to initialize native speech recognition', {
           error: cause instanceof Error ? cause.message : String(cause),
           platform: os,
@@ -912,7 +918,15 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
           const isFinal = event.isFinal ?? false;
           if (transcript) {
             hasReceivedTranscript = true;
-            resetWatchdog(() => nativeModule.abort(), cleanup, finish);
+            // Continuous voice mode must survive normal pauses between phrases;
+            // one-shot dictation still completes promptly after 15s of silence.
+            resetWatchdog(
+              () => nativeModule.abort(),
+              cleanup,
+              finish,
+              'no-speech',
+              callbacks.continuous ? 120000 : 15000,
+            );
           }
 
           if (transcript) {
@@ -928,12 +942,15 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
           }
 
           if (isFinal && !callbacks.continuous) {
+            // Detach first: some Android recognizers emit an error/end event
+            // synchronously from stop(), which would otherwise fail a turn that
+            // already delivered its final transcript.
+            cleanup();
             try {
               nativeModule.stop();
             } catch {
               // Ignore
             }
-            cleanup();
             finish();
           }
         },
@@ -941,7 +958,7 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
       subscriptions.push(resSub);
 
       const errSub = nativeModule.addListener('error', (event: { error?: string; message?: string }) => {
-        if (retryingWithFallback || finished) return;
+        if (retryingWithFallback || finished || cancelRequested) return;
         // Keep diagnostic details in Android logs without logging recognized speech.
         const errorType = event?.error ?? 'speech_error';
         console.error('[BadboyVoice] Native speech-recognition error', {
@@ -972,7 +989,7 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
       subscriptions.push(errSub);
 
       const endSub = nativeModule.addListener('end', () => {
-        if (retryingWithFallback || finished) return;
+        if (retryingWithFallback || finished || cancelRequested) return;
         if (shouldRestartContinuousRecognition(Boolean(callbacks.continuous), finished, cancelRequested)) {
           // Android recognizers may terminate a segment after silence/provider limits.
           // Restart only after the previous native session has emitted end.
@@ -989,27 +1006,33 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
       // Start the watchdog before provider discovery or permission requests. Both
       // native calls can stall on some Android speech providers; without this,
       // the UI can remain in its listening state forever before recognition starts.
-      resetWatchdog(() => nativeModule.abort(), cleanup, finish, 'start_failed');
+      // The permission dialog is user-paced, so give it a much longer first window
+      // and re-arm a shorter one once permission has been resolved.
+      resetWatchdog(() => nativeModule.abort(), cleanup, finish, 'start_failed', 60000);
       let permission: { granted?: boolean } | null = null;
       try {
         permission = await nativeModule.requestPermissionsAsync();
       } catch (cause) {
+        if (finished || cancelRequested) return;
         console.error('[BadboyVoice] Native speech permission request failed', {
           error: cause instanceof Error ? cause.message : String(cause),
           platform: os,
         });
         cleanup();
-        finish();
         callbacks.onError?.('permission-denied');
+        finish();
         return;
       }
-      if (finished) return;
+      if (finished || cancelRequested) return;
       if (!permission?.granted) {
         callbacks.onError?.('permission-denied');
         finish();
         return;
       }
 
+      // Provider discovery is bounded by per-service queries; this watchdog is
+      // only a final guard if a native locale API itself never settles.
+      resetWatchdog(() => nativeModule.abort(), cleanup, finish, 'start_failed', 30000);
       try {
         recognitionPlans = await resolveNativePlans();
       } catch (cause) {
@@ -1023,7 +1046,7 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
           languageSwitchOptions: null,
         }];
       }
-      if (finished) return;
+      if (finished || cancelRequested) return;
       registerNativeListeners();
       await startCurrentNativeAttempt();
     };
@@ -1036,12 +1059,14 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
       if (retryTimer) clearTimeout(retryTimer);
       restartTimer = null;
       retryTimer = null;
+      // Detach before aborting so a synchronous native callback cannot report
+      // an error or completion for a turn the user already cancelled.
+      cleanup();
       try {
         nativeModule.abort();
       } catch {
         // Ignore abort error
       }
-      cleanup();
       finish();
     };
   }
@@ -1394,16 +1419,21 @@ export function resolveSpeechVoiceLanguage(text: string, requestedLanguage?: str
   const requested = normalizeSpeechLocale(requestedLanguage ?? '');
   const requestedBase = requested ? getVoiceLanguageGroup(requested) : '';
 
-  if (containsBanglaText(text)) {
-    if (requestedBase === 'bn') {
-      return requested === 'bn' ? BANGLA_SPEECH_LANGUAGE : requested;
-    }
-    return BANGLA_SPEECH_LANGUAGE;
+  // Bangla/English retain the long-standing script auto-detection used by the
+  // quick toggle. Every other selected locale is authoritative: a stray script
+  // sample inside a French/Hindi/Arabic reply must not switch the whole voice.
+  if (!requested) {
+    return containsBanglaText(text) ? BANGLA_SPEECH_LANGUAGE : ENGLISH_SPEECH_LANGUAGE;
   }
-
-  if (!requested || requestedBase === 'bn') return ENGLISH_SPEECH_LANGUAGE;
+  if (requestedBase === 'bn') {
+    return containsBanglaText(text)
+      ? (requested === 'bn' ? BANGLA_SPEECH_LANGUAGE : requested)
+      : ENGLISH_SPEECH_LANGUAGE;
+  }
   if (requestedBase === 'en') {
-    return requested === 'en' ? ENGLISH_SPEECH_LANGUAGE : requested;
+    return containsBanglaText(text)
+      ? BANGLA_SPEECH_LANGUAGE
+      : (requested === 'en' ? ENGLISH_SPEECH_LANGUAGE : requested);
   }
   return requested;
 }
