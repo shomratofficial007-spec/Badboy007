@@ -101,6 +101,7 @@ async function streamSseResponse(
   response: Response,
   onChunk: (chunk: string) => void,
   requestStartedAt = Date.now(),
+  firstTokenTimeoutMs?: number,
 ) {
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as {
@@ -145,7 +146,22 @@ async function streamSseResponse(
 
   try {
     while (!complete) {
-      const { done, value } = await reader.read();
+      let result: ReadableStreamReadResult<Uint8Array>;
+      if (!emittedContent && firstTokenTimeoutMs) {
+        const remaining = firstTokenTimeoutMs - (Date.now() - requestStartedAt);
+        if (remaining <= 0) throw new Error('Assistant did not emit a first token within ' + Math.round(firstTokenTimeoutMs / 1000) + ' seconds.');
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const outcome = await Promise.race([
+          reader.read().then((value) => ({ kind: 'read' as const, value })),
+          new Promise<{ kind: 'timeout' }>((resolve) => { timer = setTimeout(() => resolve({ kind: 'timeout' }), remaining); }),
+        ]);
+        if (timer) clearTimeout(timer);
+        if (outcome.kind === 'timeout') throw new Error('Assistant did not emit a first token within ' + Math.round(firstTokenTimeoutMs / 1000) + ' seconds.');
+        result = outcome.value;
+      } else {
+        result = await reader.read();
+      }
+      const { done, value } = result;
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split('\n');
@@ -178,7 +194,7 @@ async function streamSseResponse(
   }
 }
 
-async function streamOpenAICompatibleResponse(response: Response, onChunk: (chunk: string) => void): Promise<void> {
+async function streamOpenAICompatibleResponse(response: Response, onChunk: (chunk: string) => void, firstTokenTimeoutMs = 5_000): Promise<void> {
   if (!response.ok) {
     const payload = await response.json().catch(() => ({})) as {
       error?: { message?: string } | string;
@@ -227,15 +243,15 @@ async function streamOpenAICompatibleResponse(response: Response, onChunk: (chun
     while (!complete) {
       let result: ReadableStreamReadResult<Uint8Array>;
       if (!emittedContent) {
-        const remaining = 5_000 - (Date.now() - startedAt);
-        if (remaining <= 0) throw new Error('AI Provider did not emit a first token within 5 seconds.');
+        const remaining = firstTokenTimeoutMs - (Date.now() - startedAt);
+        if (remaining <= 0) throw new Error('AI Provider did not emit a first token within ' + Math.round(firstTokenTimeoutMs / 1000) + ' seconds.');
         let timer: ReturnType<typeof setTimeout> | undefined;
         const outcome = await Promise.race([
           reader.read().then((value) => ({ kind: 'read' as const, value })),
           new Promise<{ kind: 'timeout' }>((resolve) => { timer = setTimeout(() => resolve({ kind: 'timeout' }), remaining); }),
         ]);
         if (timer) clearTimeout(timer);
-        if (outcome.kind === 'timeout') throw new Error('AI Provider did not emit a first token within 5 seconds.');
+        if (outcome.kind === 'timeout') throw new Error('AI Provider did not emit a first token within ' + Math.round(firstTokenTimeoutMs / 1000) + ' seconds.');
         result = outcome.value;
       } else {
         result = await reader.read();
@@ -265,15 +281,41 @@ async function streamOpenAICompatibleResponse(response: Response, onChunk: (chun
     try { reader.releaseLock(); } catch { /* already released */ }
   }
 }
-async function streamConfiguredProviderReply(message: string, settings: AssistantSettings, onChunk: (chunk: string) => void, history: ChatHistoryItem[] = [], memoryContext = '', skillContext = ''): Promise<void> {
+/**
+ * Ordered chat fallback chain with a first-response (first token) deadline
+ * per stop: Groq (12s), Groq again (12s), Gemini (11s), OpenRouter (20s),
+ * OpenAI (5s). The deadline only applies until the first chunk is emitted;
+ * once a provider starts answering, the stream runs to completion however
+ * long it takes and no fallback happens. Providers without a saved key are
+ * skipped automatically, whether or not the user selected them in Settings.
+ */
+const CHAT_PROVIDER_CHAIN = [
+  { id: 'groq', model: 'openai/gpt-oss-20b', firstTokenTimeoutMs: 12_000 },
+  { id: 'groq', model: 'openai/gpt-oss-20b', firstTokenTimeoutMs: 12_000 },
+  { id: 'gemini', model: 'gemini-2.5-flash', firstTokenTimeoutMs: 11_000 },
+  { id: 'openrouter', model: 'openrouter/free', firstTokenTimeoutMs: 20_000 },
+  { id: 'openai', model: 'gpt-4o-mini', firstTokenTimeoutMs: 5_000 },
+] as const;
+type ChatChainProviderId = (typeof CHAT_PROVIDER_CHAIN)[number]['id'];
+function isChatChainProvider(id: string | null | undefined): id is ChatChainProviderId {
+  return CHAT_PROVIDER_CHAIN.some((provider) => provider.id === id);
+}
+async function hasAnyChatChainKey(): Promise<boolean> {
+  for (const provider of CHAT_PROVIDER_CHAIN) {
+    if (await getProviderApiKey(provider.id)) return true;
+  }
+  return false;
+}
+
+async function streamConfiguredProviderReply(message: string, settings: AssistantSettings, onChunk: (chunk: string) => void, history: ChatHistoryItem[] = [], memoryContext = '', skillContext = '', useChain = false): Promise<void> {
   // All provider traffic is proxied by the authenticated Cloudflare Worker.
   // The provider key is sent only to the Worker, which forwards it without storing it.
   const providerId = settings.aiProvider;
-  if (providerId === 'server') throw new Error('External Provider selection is required for this request.');
+  if (!useChain && providerId === 'server') throw new Error('External Provider selection is required for this request.');
   const preset = AI_PROVIDER_PRESETS.find((item) => item.id === providerId);
-  const baseUrl = normalizeProviderBaseUrl(settings.aiBaseUrl || preset?.baseUrl || '');
-  const model = settings.aiModel.trim();
-  if (!model) throw new Error('Settings থেকে একটি Model নির্বাচন করুন।');
+  const baseUrl = useChain ? '' : normalizeProviderBaseUrl(settings.aiBaseUrl || preset?.baseUrl || '');
+  const model = useChain ? '' : settings.aiModel.trim();
+  if (!useChain && !model) throw new Error('Settings থেকে একটি Model নির্বাচন করুন।');
   // Configured providers bypass the Worker's system instruction, so inject the
   // live device clock here as well. Otherwise a configured provider model can
   // guess the current date or Bengali calendar date.
@@ -283,11 +325,19 @@ async function streamConfiguredProviderReply(message: string, settings: Assistan
     ...history.slice(-8).map(({ role, content }) => ({ role, content: content.slice(0, 3000) })),
     { role: 'user', content: message.trim() },
   ];
-  const attempt = async (id: Exclude<typeof providerId, 'server'>, endpoint: string, selectedModel: string, onText: (chunk: string) => void) => {
+  const attempt = async (id: Exclude<typeof providerId, 'server'>, endpoint: string, selectedModel: string, onText: (chunk: string) => void, firstTokenTimeoutMs?: number) => {
     const apiKey = await getProviderApiKey(id);
     if (!apiKey) throw new Error('Provider ' + id + ' এর API Key Secure Storage-এ নেই।');
-    const connectController = new AbortController();
-    const connectTimeout = setTimeout(() => connectController.abort(), 8_000);
+    const controller = new AbortController();
+    // Deadline covers connect + waiting for the first token only. It is
+    // cleared as soon as the first chunk is emitted, so a long stream is
+    // never cut off by it.
+    const deadline = setTimeout(() => controller.abort(), firstTokenTimeoutMs ?? 8_000);
+    let sawFirstToken = false;
+    const emit = (chunk: string) => {
+      if (!sawFirstToken) { sawFirstToken = true; clearTimeout(deadline); }
+      onText(chunk);
+    };
     let response: Response;
     try {
       response = await expoFetch(apiUrl('/assistant/provider-chat'), {
@@ -304,13 +354,43 @@ async function streamConfiguredProviderReply(message: string, settings: Assistan
           model: selectedModel,
           messages,
         }),
-        signal: connectController.signal,
+        signal: controller.signal,
       });
-    } finally {
-      clearTimeout(connectTimeout);
+    } catch (error) {
+      clearTimeout(deadline);
+      throw error;
     }
-    await streamOpenAICompatibleResponse(response, onText);
+    try {
+      await streamOpenAICompatibleResponse(response, emit, firstTokenTimeoutMs ?? 5_000);
+    } finally {
+      clearTimeout(deadline);
+    }
   };
+  if (useChain) {
+    let lastError: unknown;
+    let triedAny = false;
+    for (const stop of CHAT_PROVIDER_CHAIN) {
+      const chainPreset = AI_PROVIDER_PRESETS.find((item) => item.id === stop.id);
+      if (!chainPreset) continue;
+      if (!(await getProviderApiKey(stop.id))) continue;
+      triedAny = true;
+      let emitted = false;
+      try {
+        await attempt(stop.id, normalizeProviderBaseUrl(chainPreset.baseUrl), stop.model, (chunk) => { emitted = true; onChunk(chunk); }, stop.firstTokenTimeoutMs);
+        return;
+      } catch (error) {
+        // Never splice two model answers once text has started.
+        if (emitted) throw error;
+        lastError = error;
+      }
+    }
+    if (triedAny) {
+      throw new Error('Groq → Groq → Gemini → OpenRouter → OpenAI—সব provider route ব্যর্থ হয়েছে। ' +
+        (lastError instanceof Error ? lastError.message : 'Provider unavailable.'));
+    }
+    throw new Error('No chat provider API key is saved.');
+  }
+  if (providerId === 'server') throw new Error('External Provider selection is required for this request.');
   let primaryEmitted = false;
   try {
     await attempt(providerId, baseUrl, model, (chunk) => { primaryEmitted = true; onChunk(chunk); });
@@ -329,9 +409,18 @@ export async function streamReply(
   settings: AssistantSettings,
   onChunk: (chunk: string) => void,
 ) {
-  const usesConfiguredProvider = Boolean(settings.aiProvider && settings.aiProvider !== 'server');
-  if (usesConfiguredProvider) {
+  const selectedProviderId = settings.aiProvider;
+  // A non-chain provider (Custom, Together, ...) explicitly selected by the
+  // user keeps its manual primary + fallback routing. Server AI and the four
+  // chain providers always run the automatic Groq-first chain when at least
+  // one chain key is saved; with no saved key they use the Worker (Server AI).
+  const isNonChainConfigured = Boolean(selectedProviderId && selectedProviderId !== 'server' && !isChatChainProvider(selectedProviderId));
+  if (isNonChainConfigured) {
     await streamConfiguredProviderReply(message, settings, onChunk);
+    return;
+  }
+  if (await hasAnyChatChainKey()) {
+    await streamConfiguredProviderReply(message, settings, onChunk, [], '', '', true);
     return;
   }
   const response = await expoFetch(apiUrl('/assistant/chat'), {
@@ -584,12 +673,16 @@ export async function streamAgenticReply(
 ) {
   const configuredProvider = settings.aiProvider && settings.aiProvider !== 'server' ? settings.aiProvider : null;
   const selectedPreset = configuredProvider ? AI_PROVIDER_PRESETS.find((item) => item.id === configuredProvider) : undefined;
+  // Server AI and the four chain providers run the automatic Groq-first chain
+  // in the Worker path below, whether or not the user selected them; a
+  // non-chain provider keeps its manual selected-provider routing.
+  const useChatChain = !configuredProvider || isChatChainProvider(configuredProvider);
   const usesSelectedProvider = Boolean(configuredProvider && !settings.localOmniRouteEnabled);
-  const selectedBaseUrl = usesSelectedProvider && configuredProvider ? normalizeProviderBaseUrl(settings.aiBaseUrl || selectedPreset?.baseUrl || '') : '';
+  const selectedBaseUrl = usesSelectedProvider && configuredProvider && !useChatChain ? normalizeProviderBaseUrl(settings.aiBaseUrl || selectedPreset?.baseUrl || '') : '';
   const selectedModel = (settings.aiModel ?? '').trim();
-  const selectedApiKey = usesSelectedProvider && configuredProvider ? await getProviderApiKey(configuredProvider) : null;
+  const selectedApiKey = usesSelectedProvider && configuredProvider && !useChatChain ? await getProviderApiKey(configuredProvider) : null;
   const selectedProvider = configuredProvider;
-  if (usesSelectedProvider && selectedProvider && (!selectedModel || !selectedBaseUrl || !selectedApiKey)) {
+  if (!useChatChain && usesSelectedProvider && selectedProvider && (!selectedModel || !selectedBaseUrl || !selectedApiKey)) {
     throw new Error(!selectedModel ? 'Settings থেকে একটি Model নির্বাচন করুন।' : !selectedApiKey ? 'নির্বাচিত Provider-এর API Key Secure Storage-এ নেই।' : 'Provider Base URL সঠিক নয়।');
   }
   if (!Array.isArray(attachments) || attachments.length > 4) {
@@ -619,34 +712,50 @@ export async function streamAgenticReply(
     model: string,
     apiKey: string | null,
     onText: (chunk: string) => void,
+    firstTokenTimeoutMs?: number,
   ) => {
     const requestStartedAt = Date.now();
-    const response = await expoFetch(apiUrl('/assistant/agent'), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream',
-        Authorization: await ownerAuthorizationHeader(),
-        ...(apiKey ? { 'X-Provider-Key': apiKey } : {}),
-      },
-      body: JSON.stringify({
-        message,
-        ...(providerId ? { provider: { providerId, baseUrl, model } } : {}),
-        personality: `${personalityWithTemporalContext}\n\nLanguage preference: ${settings.voiceLanguage}.`,
-        memoryContext: safeMemoryContext,
-        skillContext: safeSkillContext,
-        developerMode: settings.developerMode,
-        // Ordinary chat is single-pass; explicit tool intents keep tool calling without planner/reviewer. Developer Mode retains all stages.
-        mode: workflowMode,
-        enabledPlugins: enabledPluginIds,
-        attachments: attachmentIds,
-        history: history.slice(-6).map(({ role, content }) => ({
-          role,
-          content: content.slice(0, 2000),
-        })),
-      }),
-    });
-    await streamSseResponse(response, onText, requestStartedAt);
+    const controller = new AbortController();
+    // Covers connect + waiting for the first token; cleared on first chunk
+    // (and by streamSseResponse's own first-token race), so a long-running
+    // stream is never cut off by this deadline.
+    const deadline = firstTokenTimeoutMs ? setTimeout(() => controller.abort(), firstTokenTimeoutMs) : undefined;
+    let sawFirstToken = false;
+    const emit = (chunk: string) => {
+      if (!sawFirstToken) { sawFirstToken = true; if (deadline) clearTimeout(deadline); }
+      onText(chunk);
+    };
+    try {
+      const response = await expoFetch(apiUrl('/assistant/agent'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          Authorization: await ownerAuthorizationHeader(),
+          ...(apiKey ? { 'X-Provider-Key': apiKey } : {}),
+        },
+        signal: controller.signal,
+        body: JSON.stringify({
+          message,
+          ...(providerId ? { provider: { providerId, baseUrl, model } } : {}),
+          personality: `${personalityWithTemporalContext}\n\nLanguage preference: ${settings.voiceLanguage}.`,
+          memoryContext: safeMemoryContext,
+          skillContext: safeSkillContext,
+          developerMode: settings.developerMode,
+          // Ordinary chat is single-pass; explicit tool intents keep tool calling without planner/reviewer. Developer Mode retains all stages.
+          mode: workflowMode,
+          enabledPlugins: enabledPluginIds,
+          attachments: attachmentIds,
+          history: history.slice(-6).map(({ role, content }) => ({
+            role,
+            content: content.slice(0, 2000),
+          })),
+        }),
+      });
+      await streamSseResponse(response, emit, requestStartedAt, firstTokenTimeoutMs);
+    } finally {
+      if (deadline) clearTimeout(deadline);
+    }
   };
 
   if (settings.localOmniRouteEnabled) {
@@ -731,6 +840,36 @@ export async function streamAgenticReply(
       }
       return;
     }
+  }
+
+  if (useChatChain) {
+    let lastError: unknown;
+    let triedAny = false;
+    for (const stop of CHAT_PROVIDER_CHAIN) {
+      const chainPreset = AI_PROVIDER_PRESETS.find((item) => item.id === stop.id);
+      if (!chainPreset) continue;
+      const chainKey = await getProviderApiKey(stop.id);
+      if (!chainKey) continue;
+      triedAny = true;
+      onRouteStatus?.({ route: 'worker', provider: chainPreset.label });
+      let emitted = false;
+      try {
+        await sendAgenticRequest(stop.id, normalizeProviderBaseUrl(chainPreset.baseUrl), stop.model, chainKey, (chunk) => { emitted = true; onChunk(chunk); }, stop.firstTokenTimeoutMs);
+        return;
+      } catch (error) {
+        // Never splice two model answers once text has started.
+        if (emitted) throw error;
+        lastError = error;
+      }
+    }
+    if (triedAny) {
+      throw new Error('Groq → Groq → Gemini → OpenRouter → OpenAI—সব provider route ব্যর্থ হয়েছে। ' +
+        (lastError instanceof Error ? lastError.message : 'Provider unavailable.'));
+    }
+    // No chain provider key saved: use the owner-managed Server AI route.
+    onRouteStatus?.({ route: 'worker', provider: 'Server AI' });
+    await sendAgenticRequest(null, '', '', null, onChunk);
+    return;
   }
 
   onRouteStatus?.({
