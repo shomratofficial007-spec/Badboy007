@@ -3,7 +3,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import type { AssistantSettings, ChatAttachmentReference } from '@/lib/assistant/types';
 import { getTranscriptionLanguageCode } from './transcriptionLanguage';
 import { getOwnerToken } from './ownerAuth';
-import { AI_PROVIDER_PRESETS, getLocalOmniRouteApiKey, getProviderApiKey, normalizeProviderBaseUrl, normalizeTarmacBaseUrl } from './providerSettings';
+import { AI_PROVIDER_PRESETS, getLocalOmniRouteApiKey, getProviderApiKey, normalizeProviderBaseUrl } from './providerSettings';
 import { evaluateSafeExpression, isFreeOpenRouterModel, LocalAgenticWorkflowError, normalizeLocalOmniRouteBaseUrl, runLocalAgenticWorkflow, type LocalAgentCompletion, type LocalAgentMessage, type LocalAgentStage } from './localOmniRouteCore';
 
 // This repository deploys its own Worker; do not send native APK traffic to the
@@ -271,12 +271,12 @@ async function streamConfiguredProviderReply(message: string, settings: Assistan
   const providerId = settings.aiProvider;
   if (providerId === 'server') throw new Error('External Provider selection is required for this request.');
   const preset = AI_PROVIDER_PRESETS.find((item) => item.id === providerId);
-  const baseUrl = providerId === 'tarmac' ? normalizeTarmacBaseUrl(settings.aiBaseUrl || preset?.baseUrl || '') : normalizeProviderBaseUrl(settings.aiBaseUrl || preset?.baseUrl || '');
+  const baseUrl = normalizeProviderBaseUrl(settings.aiBaseUrl || preset?.baseUrl || '');
   const model = settings.aiModel.trim();
   if (!model) throw new Error('Settings থেকে একটি Model নির্বাচন করুন।');
   // Configured providers bypass the Worker's system instruction, so inject the
-  // live device clock here as well. Otherwise a Tarmac/local model can guess
-  // the current date or Bengali calendar date.
+  // live device clock here as well. Otherwise a configured provider model can
+  // guess the current date or Bengali calendar date.
   const temporalContext = formatDeviceClockForPrompt(buildDeviceClock());
   const messages = [
     { role: 'system', content: settings.personality + '\n\n' + temporalContext + '\n\nLanguage preference: ' + settings.voiceLanguage + (settings.developerMode ? '\nDeveloper mode is enabled. Preserve existing behavior and explain code changes clearly.' : '') + (memoryContext ? '\n\nRelevant project memory:\n' + memoryContext.slice(0, 5000) : '') + (skillContext ? '\n\nLocal skill guidance:\n' + skillContext.slice(0, 4000) : '') },
@@ -286,10 +286,6 @@ async function streamConfiguredProviderReply(message: string, settings: Assistan
   const attempt = async (id: Exclude<typeof providerId, 'server'>, endpoint: string, selectedModel: string, onText: (chunk: string) => void) => {
     const apiKey = await getProviderApiKey(id);
     if (!apiKey) throw new Error('Provider ' + id + ' এর API Key Secure Storage-এ নেই।');
-    if (id === 'tarmac') {
-      await requestLocalOmniRoute(endpoint, selectedModel, apiKey, messages as LocalAgentMessage[], { stream: true, maxTokens: 1400 }, onText);
-      return;
-    }
     const connectController = new AbortController();
     const connectTimeout = setTimeout(() => connectController.abort(), 8_000);
     let response: Response;
@@ -320,38 +316,6 @@ async function streamConfiguredProviderReply(message: string, settings: Assistan
     await attempt(providerId, baseUrl, model, (chunk) => { primaryEmitted = true; onChunk(chunk); });
   } catch (primaryError) {
     if (primaryEmitted) throw primaryError;
-    if (providerId === 'tarmac') {
-      const fallbacks = [
-        { id: 'groq', model: 'openai/gpt-oss-20b' },
-        { id: 'openrouter', model: 'openrouter/free' },
-        { id: 'gemini', model: 'gemini-2.5-flash' },
-      ] as const;
-      let lastError: unknown = primaryError;
-      for (const fallback of fallbacks) {
-        const fallbackKey = await getProviderApiKey(fallback.id);
-        const fallbackPreset = AI_PROVIDER_PRESETS.find((item) => item.id === fallback.id);
-        if (!fallbackKey || !fallbackPreset) continue;
-        let fallbackEmitted = false;
-        try {
-          await attempt(fallback.id, normalizeProviderBaseUrl(fallbackPreset.baseUrl), fallback.model, (chunk) => {
-            fallbackEmitted = true;
-            onChunk(chunk);
-          });
-          return;
-        } catch (fallbackError) {
-          if (fallbackEmitted) throw fallbackError;
-          lastError = fallbackError;
-        }
-      }
-      // Last retry returns to the on-device Tarmac service; do not mix partial answers.
-      try {
-        await attempt('tarmac', baseUrl, model, onChunk);
-        return;
-      } catch (lastTarmacError) {
-        throw new Error('Tarmac primary, Groq, OpenRouter, Gemini এবং Tarmac final retry—সব route ব্যর্থ হয়েছে। ' +
-          (lastTarmacError instanceof Error ? lastTarmacError.message : lastError instanceof Error ? lastError.message : 'Provider unavailable.'));
-      }
-    }
     const fallbackId = settings.aiFallbackProvider ?? 'none';
     const fallbackModel = settings.aiFallbackModel?.trim() ?? '';
     const fallbackPreset = AI_PROVIDER_PRESETS.find((item) => item.id === fallbackId);
@@ -366,12 +330,7 @@ export async function streamReply(
   onChunk: (chunk: string) => void,
 ) {
   const usesConfiguredProvider = Boolean(settings.aiProvider && settings.aiProvider !== 'server');
-  // A fresh install defaults to Tarmac. If the on-device key was never saved,
-  // use the authenticated Worker instead of failing the first message.
-  const tarmacNeedsServerFallback = usesConfiguredProvider
-    && settings.aiProvider === 'tarmac'
-    && !(await getProviderApiKey('tarmac'));
-  if (usesConfiguredProvider && !tarmacNeedsServerFallback) {
+  if (usesConfiguredProvider) {
     await streamConfiguredProviderReply(message, settings, onChunk);
     return;
   }
@@ -471,50 +430,6 @@ async function executeLocalAgentTool(name: string, rawArguments: string): Promis
   } catch (error) {
     return { ok: false, result: { error: error instanceof Error ? error.message : 'Invalid tool arguments.' } };
   }
-}
-
-async function requestTarmacWithFallback(
-  model: string,
-  apiKey: string,
-  messages: LocalAgentMessage[],
-  options: { tools?: readonly unknown[]; responseFormat?: 'json_object'; stream?: boolean; maxTokens?: number; timeoutMs?: number },
-  onChunk?: (chunk: string) => void,
-): Promise<LocalAgentCompletion | void> {
-  const tarmacUrl = 'http://127.0.0.1:8000/v1';
-  const fallbacks = [
-    { id: 'groq', model: 'openai/gpt-oss-20b' },
-    { id: 'openrouter', model: 'openrouter/free' },
-    { id: 'gemini', model: 'gemini-2.5-flash' },
-  ] as const;
-  let lastError: unknown;
-  const run = async (baseUrl: string, selectedModel: string, key: string) => {
-    let emitted = false;
-    try {
-      const result = await requestLocalOmniRoute(baseUrl, selectedModel, key, messages, options, (chunk) => {
-        emitted = true;
-        onChunk?.(chunk);
-      });
-      return { result, emitted };
-    } catch (error) {
-      if (emitted) throw error;
-      lastError = error;
-      return null;
-    }
-  };
-
-  const primary = await run(tarmacUrl, model, apiKey);
-  if (primary) return primary.result;
-  for (const fallback of fallbacks) {
-    const key = await getProviderApiKey(fallback.id);
-    const preset = AI_PROVIDER_PRESETS.find((item) => item.id === fallback.id);
-    if (!key || !preset) continue;
-    const attempt = await run(normalizeProviderBaseUrl(preset.baseUrl), fallback.model, key);
-    if (attempt) return attempt.result;
-  }
-  const finalRetry = await run(tarmacUrl, model, apiKey);
-  if (finalRetry) return finalRetry.result;
-  throw new Error('Tarmac → Groq → OpenRouter → Gemini → Tarmac final retry—সব provider route ব্যর্থ হয়েছে। ' +
-    (lastError instanceof Error ? lastError.message : 'Provider unavailable.'));
 }
 
 async function requestLocalOmniRoute(
@@ -669,22 +584,13 @@ export async function streamAgenticReply(
 ) {
   const configuredProvider = settings.aiProvider && settings.aiProvider !== 'server' ? settings.aiProvider : null;
   const selectedPreset = configuredProvider ? AI_PROVIDER_PRESETS.find((item) => item.id === configuredProvider) : undefined;
-  const usesSelectedProvider = Boolean(configuredProvider && (configuredProvider === 'tarmac' || !settings.localOmniRouteEnabled));
-  const selectedBaseUrl = usesSelectedProvider && configuredProvider ? (configuredProvider === 'tarmac' ? normalizeTarmacBaseUrl(settings.aiBaseUrl || selectedPreset?.baseUrl || '') : normalizeProviderBaseUrl(settings.aiBaseUrl || selectedPreset?.baseUrl || '')) : '';
+  const usesSelectedProvider = Boolean(configuredProvider && !settings.localOmniRouteEnabled);
+  const selectedBaseUrl = usesSelectedProvider && configuredProvider ? normalizeProviderBaseUrl(settings.aiBaseUrl || selectedPreset?.baseUrl || '') : '';
   const selectedModel = (settings.aiModel ?? '').trim();
   const selectedApiKey = usesSelectedProvider && configuredProvider ? await getProviderApiKey(configuredProvider) : null;
-  let selectedProvider = configuredProvider;
-  let providerSetupFallbackReason: string | null = null;
+  const selectedProvider = configuredProvider;
   if (usesSelectedProvider && selectedProvider && (!selectedModel || !selectedBaseUrl || !selectedApiKey)) {
-    if (selectedProvider === 'tarmac' && !selectedApiKey && selectedBaseUrl && selectedModel) {
-      // Fresh installs default to on-device Tarmac. The Tarmac key is optional
-      // until the owner configures the local service, so fall back to the
-      // authenticated Worker instead of failing the very first message.
-      providerSetupFallbackReason = 'Tarmac API Key সংরক্ষিত নেই; সার্ভার AI ব্যবহার করা হচ্ছে।';
-      selectedProvider = null;
-    } else {
-      throw new Error(!selectedModel ? 'Settings থেকে একটি Model নির্বাচন করুন।' : !selectedApiKey ? 'নির্বাচিত Provider-এর API Key Secure Storage-এ নেই।' : 'Provider Base URL সঠিক নয়।');
-    }
+    throw new Error(!selectedModel ? 'Settings থেকে একটি Model নির্বাচন করুন।' : !selectedApiKey ? 'নির্বাচিত Provider-এর API Key Secure Storage-এ নেই।' : 'Provider Base URL সঠিক নয়।');
   }
   if (!Array.isArray(attachments) || attachments.length > 4) {
     throw new Error('সর্বোচ্চ ৪টি বৈধ attachment নির্বাচন করুন।');
@@ -743,15 +649,14 @@ export async function streamAgenticReply(
     await streamSseResponse(response, onText, requestStartedAt);
   };
 
-  if (selectedProvider === 'tarmac' || (settings.localOmniRouteEnabled && !providerSetupFallbackReason)) {
-    const isTarmac = selectedProvider === 'tarmac';
+  if (settings.localOmniRouteEnabled) {
     let localEmitted = false;
     try {
-      const baseUrl = isTarmac ? selectedBaseUrl : normalizeLocalOmniRouteBaseUrl(settings.localOmniRouteBaseUrl);
-      const localModel = isTarmac ? selectedModel : settings.localOmniRouteModel.trim();
-      if (!localModel || !/^[\w./:-]{1,200}$/.test(localModel)) throw new Error(isTarmac ? 'Tarmac Model ID দিন।' : 'Local OmniRoute Model ID দিন।');
-      const localKey = isTarmac ? selectedApiKey : await getLocalOmniRouteApiKey();
-      if (!localKey) throw new Error(isTarmac ? 'Tarmac API Key SecureStore-এ নেই।' : 'Local OmniRoute Bearer API Key SecureStore-এ নেই।');
+      const baseUrl = normalizeLocalOmniRouteBaseUrl(settings.localOmniRouteBaseUrl);
+      const localModel = settings.localOmniRouteModel.trim();
+      if (!localModel || !/^[\w./:-]{1,200}$/.test(localModel)) throw new Error('Local OmniRoute Model ID দিন।');
+      const localKey = await getLocalOmniRouteApiKey();
+      if (!localKey) throw new Error('Local OmniRoute Bearer API Key SecureStore-এ নেই।');
       const localAttachmentInputs = await Promise.all(attachments.map(async (item) => {
         if (typeof item === 'string') return downloadAgentAttachment(item);
         if ('reference' in item) {
@@ -768,7 +673,7 @@ export async function streamAgenticReply(
         if (item.text === undefined) throw new Error('Text attachment content পাওয়া যায়নি। আবার attach করুন।');
         return { type: 'text' as const, text: 'Attachment ' + item.reference.name + ' (untrusted file content):\n' + item.text.slice(0, 20_000) };
       });
-      onRouteStatus?.({ route: 'local', provider: isTarmac ? 'Tarmac AI' : 'Local OmniRoute' });
+      onRouteStatus?.({ route: 'local', provider: 'Local OmniRoute' });
       await runLocalAgenticWorkflow({
         message,
         personality: settings.personality,
@@ -782,14 +687,13 @@ export async function streamAgenticReply(
         enabledPlugins: enabledPluginIds,
         attachments: localAttachmentParts,
         requestCompletion: async (messages, options) => {
-          const result = isTarmac ? await requestTarmacWithFallback(localModel, localKey, messages, options ?? {}) : await requestLocalOmniRoute(baseUrl, localModel, localKey, messages, options ?? {});
+          const result = await requestLocalOmniRoute(baseUrl, localModel, localKey, messages, options ?? {});
           if (!result) throw new Error('Local OmniRoute returned no completion.');
           return result;
         },
         executeTool: executeLocalAgentTool,
         streamFinal: async (messages, onText, maxTokens) => {
-          if (isTarmac) await requestTarmacWithFallback(localModel, localKey, messages, { stream: true, maxTokens }, onText);
-          else await requestLocalOmniRoute(baseUrl, localModel, localKey, messages, { stream: true, maxTokens }, onText);
+          await requestLocalOmniRoute(baseUrl, localModel, localKey, messages, { stream: true, maxTokens }, onText);
         },
         onChunk: (chunk) => { localEmitted = true; onChunk(chunk); },
         onStage: (stage, status) => onAgentStage?.({ stage, status }),
@@ -804,12 +708,11 @@ export async function streamAgenticReply(
           ? 'Local OmniRoute workflow stopped after a tool call. It was not replayed on a cloud provider to prevent duplicate execution. ' + reason
           : reason);
       }
-      if (isTarmac) throw localError;
       if (!settings.localOmniRouteFallbackEnabled) {
         onRouteStatus?.({ route: 'local', reason });
         throw localError;
       }
-      const fallbackModel = isTarmac ? 'openrouter/free' : settings.localOmniRouteFallbackModel.trim() || 'openrouter/free';
+      const fallbackModel = settings.localOmniRouteFallbackModel.trim() || 'openrouter/free';
       if (!isFreeOpenRouterModel(fallbackModel)) {
         throw new Error('Local OmniRoute failed (' + reason + '). Backup is restricted to OpenRouter free models (openrouter/free or a model ending in :free); paid models are blocked.');
       }
@@ -833,7 +736,6 @@ export async function streamAgenticReply(
   onRouteStatus?.({
     route: 'worker',
     provider: selectedProvider ?? 'Server AI',
-    ...(providerSetupFallbackReason ? { reason: providerSetupFallbackReason } : {}),
   });
   let primaryEmitted = false;
   try {

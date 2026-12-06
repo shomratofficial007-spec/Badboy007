@@ -1,5 +1,5 @@
 /**
- * Compact live clock for on-device chat (Tarmac / Local OmniRoute).
+ * Compact live clock for on-device chat (configured providers / Local OmniRoute).
  *
  * Cloud chat receives the full Asia/Dhaka temporal engine from the Worker.
  * On-device models never see that prompt, so they get a small, dependency-free
