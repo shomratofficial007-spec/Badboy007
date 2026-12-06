@@ -547,7 +547,7 @@ function systemPrompt(personality: string, developerMode: boolean, voiceLanguage
     `LANGUAGE SETTING: The user has selected "${selected || "bn-BD"}" in the app.`,
     `You MUST always respond ONLY in ${responseLanguage} (${selected || "bn-BD"}), in pure form, regardless of which language the user writes in (including mixed-language input). Never mix any other language or foreign characters into your response.`,
     responseLanguage === "Bengali (Bangla)"
-      ? "If the user selected Bangla (Bengali, e.g. bn-BD/bn-IN), answer ONLY in pure Bangla even when the user writes in English. If you do not know a Bangla word, use the English word instead of foreign characters."
+      ? "If the user selected Bangla (Bengali, e.g. bn-BD/bn-IN), answer ONLY in pure Bangla even when the user writes in English. If you do not know a Bangla word, use a Bangla transliteration or a simpler Bangla phrase instead of foreign characters."
       : `Answer ONLY in pure ${responseLanguage}. If you do not know a word in ${responseLanguage}, use a plain word in that same language instead of foreign characters.`,
   ].join(" ");
   const developer = developerMode

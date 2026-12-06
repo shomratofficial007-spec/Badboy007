@@ -460,10 +460,12 @@ export default function ChatScreen() {
     voiceCaptureStartingRef.current = true;
     clearWakeFollowupTimer();
     try {
-      if (mode !== 'wake') {
+      if (mode !== 'wake' || forceRecorded) {
         // The offline wake listener owns an AudioRecord; stop it before the
         // conversation recorder opens so only one component owns the mic.
         // This stop shares the wake-word FIFO queue with every effect start.
+        // A wake-triggered turn that fell back from native dictation also needs
+        // this stop because onDone may have re-armed the wake listener.
         await wakeWordLifecycle.enqueueStop().catch(() => undefined);
       }
       const permissionGranted = await ensureVoiceMicrophonePermission();

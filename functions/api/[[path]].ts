@@ -438,7 +438,7 @@ function systemInstruction(personality: string, developerMode: boolean, voiceLan
     `LANGUAGE SETTING: The user selected "${selected}" in the app.`,
     `You MUST always respond ONLY in ${responseLanguage} (${selected}), in pure form, regardless of which language the user writes in. Never mix any other language or foreign characters into your response.`,
     responseLanguage === "Bengali (Bangla)"
-      ? "If you do not know a Bangla word, use the English word instead of foreign characters."
+      ? "If you do not know a Bangla word, use a Bangla transliteration or a simpler Bangla phrase instead of foreign characters."
       : `If you do not know a word in ${responseLanguage}, use a plain word in that same language instead of foreign characters.`,
   ].join(" ");
   const base =
