@@ -5,22 +5,16 @@ import { getOwnerToken } from './ownerAuth';
 import {
   createProviderKeyStore,
   normalizeProviderBaseUrl,
-  normalizeTarmacBaseUrl,
   parseProviderModelIds,
 } from './providerSettingsCore';
 
 export {
-  getTarmacConnectionFailureMessage,
-  getTarmacConnectionStatusMessage,
   normalizeProviderBaseUrl,
-  normalizeTarmacBaseUrl,
 } from './providerSettingsCore';
-export type { TarmacConnectionState } from './providerSettingsCore';
 
-export type AIProviderId = 'server' | 'tarmac' | 'openai' | 'openrouter' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia' | 'custom';
+export type AIProviderId = 'server' | 'openai' | 'openrouter' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia' | 'custom';
 export interface AIProviderPreset { id: Exclude<AIProviderId, 'server'>; label: string; baseUrl: string; }
 export const AI_PROVIDER_PRESETS: AIProviderPreset[] = [
-  { id: 'tarmac', label: 'Tarmac AI (On-device)', baseUrl: 'http://127.0.0.1:8000/v1' },
   { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1' },
   { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1' },
   { id: 'gemini', label: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' },
@@ -67,34 +61,17 @@ export async function deleteLocalOmniRouteApiKey(): Promise<void> {
 }
 
 /**
- * Fetch provider models. Remote HTTPS providers use the authenticated Worker;
- * Tarmac is queried directly on-device and its key never leaves the device.
+ * Fetch provider models via the authenticated Worker. Provider keys are sent
+ * only for the request and are not stored by the Worker.
  */
 export async function fetchProviderModels(
   baseUrl: string,
   apiKey: string,
   providerId: Exclude<AIProviderId, 'server'>,
 ): Promise<string[]> {
-  const normalizedBaseUrl = providerId === 'tarmac' ? normalizeTarmacBaseUrl(baseUrl) : normalizeProviderBaseUrl(baseUrl);
+  const normalizedBaseUrl = normalizeProviderBaseUrl(baseUrl);
   const cleanApiKey = apiKey.trim();
   if (!cleanApiKey) throw new Error('প্রথমে API Key সংরক্ষণ করুন।');
-
-  if (providerId === 'tarmac') {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8_000);
-    try {
-      const response = await expoFetch(normalizedBaseUrl + '/models', {
-        method: 'GET',
-        headers: { Accept: 'application/json', Authorization: 'Bearer ' + cleanApiKey },
-        signal: controller.signal,
-      });
-      const payload = await response.json().catch(() => ({})) as { data?: unknown; error?: string };
-      if (!response.ok) throw new Error(payload.error ?? 'Tarmac model list failed (HTTP ' + response.status + ').');
-      return parseProviderModelIds(payload);
-    } finally {
-      clearTimeout(timeout);
-    }
-  }
 
   const ownerToken = await getOwnerToken();
   if (!ownerToken) {
