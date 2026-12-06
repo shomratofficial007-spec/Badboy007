@@ -84,10 +84,31 @@ describe('ChatModal', () => {
   it('asks for confirmation before starting a new chat', async () => {
     await render(<ChatModal {...baseProps} mode="newChat" />);
 
+    expect(screen.getByText('নতুন চ্যাট')).toBeOnTheScreen();
     expect(screen.getByText(/নতুন চ্যাট শুরু করতে চাও/)).toBeOnTheScreen();
+    // The confirmation sheet must not render unrelated conversation history.
+    expect(screen.queryByText('আগের প্রশ্ন')).not.toBeOnTheScreen();
+    expect(screen.queryByText('আগের উত্তর')).not.toBeOnTheScreen();
+
     await fireEvent.press(screen.getByText('নতুন চ্যাট শুরু'));
 
     expect(baseProps.onConfirmNewChat).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not render conversation history under the options sheet', async () => {
+    await render(<ChatModal {...baseProps} mode="options" />);
+
+    expect(screen.getByText('আরও অপশন')).toBeOnTheScreen();
+    expect(screen.queryByText('আগের প্রশ্ন')).not.toBeOnTheScreen();
+    expect(screen.queryByText('আগের উত্তর')).not.toBeOnTheScreen();
+  });
+
+  it('does not render conversation history under the tools sheet', async () => {
+    await render(<ChatModal {...baseProps} mode="tools" />);
+
+    expect(screen.getByText('Badboy AI Tools')).toBeOnTheScreen();
+    expect(screen.queryByText('আগের প্রশ্ন')).not.toBeOnTheScreen();
+    expect(screen.queryByText('আগের উত্তর')).not.toBeOnTheScreen();
   });
 
   it('filters the history by the search text and shows the empty state', async () => {

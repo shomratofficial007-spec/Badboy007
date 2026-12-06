@@ -662,6 +662,32 @@ describe('ChatScreen UI', () => {
     );
   });
 
+  it('starts a new chat without a misleading confirmation when the conversation is empty', async () => {
+    await render(
+      <AssistantMockProvider>
+        <ChatScreen />
+      </AssistantMockProvider>,
+    );
+
+    await fireEvent.press(screen.getByLabelText('নতুন চ্যাট শুরু করুন'));
+
+    expect(screen.queryByText(/নতুন চ্যাট শুরু করতে চাও/)).not.toBeOnTheScreen();
+    expect(screen.queryByText('নতুন চ্যাট')).not.toBeOnTheScreen();
+  });
+
+  it('asks for confirmation before discarding an existing conversation', async () => {
+    await render(
+      <AssistantMockProvider initialMessages={[previousQuestion, previousAnswer]}>
+        <ChatScreen />
+      </AssistantMockProvider>,
+    );
+
+    await fireEvent.press(screen.getByLabelText('নতুন চ্যাট শুরু করুন'));
+
+    expect(screen.getByText('নতুন চ্যাট')).toBeOnTheScreen();
+    expect(screen.getByText(/নতুন চ্যাট শুরু করতে চাও/)).toBeOnTheScreen();
+  });
+
   it('clears the chat only after the destructive confirmation', async () => {
     const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(((
       _title: string,
