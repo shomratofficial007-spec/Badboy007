@@ -515,7 +515,7 @@ export function normalizeVoiceLanguage(value: unknown): string {
 }
 
 /** App-selected language embedded in personality by the mobile client ("Language preference: <locale>."). */
-const SELECTED_LANGUAGE_REGEX = /(?:language preference|locale)\s*[:-]\s*([a-z]{2,3}(?:[-_][a-z0-9]{2,8})*)\b/i;
+const SELECTED_LANGUAGE_REGEX = /(?:language preference|locale)\s*[:-]\s*([a-z]{2,3}(?:[-_][a-z0-9]{1,8})*)\b/i;
 
 export function detectSelectedLanguage(personality: string, voiceLanguage: string | undefined): string {
   const explicit = normalizeVoiceLanguage(voiceLanguage);

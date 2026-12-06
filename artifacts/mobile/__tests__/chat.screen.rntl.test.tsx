@@ -170,6 +170,7 @@ jest.mock('@/lib/assistant/voice', () => ({
   speak: jest.fn(() => true),
   stopSpeaking: jest.fn(async () => {}),
   shouldUseNativeAndroidDictation: jest.fn(() => false),
+  shouldFallbackToRecordedDictation: jest.fn((errorType?: string) => errorType === 'language-not-supported'),
   shouldStopVoiceRecordingForSilence: jest.fn(() => false),
   toggleQuickVoiceLanguage: jest.fn((code: string) => code),
   updateVoiceRecordingLifecycle: jest.fn(),
@@ -181,6 +182,8 @@ jest.mock('@/lib/assistant/voiceConversation', () => ({
   shouldAutoSubmitVoiceTranscript: jest.fn(() => false),
   shouldAutoSpeakTextReply: jest.fn(() => false),
   shouldContinueVoiceConversation: jest.fn(() => false),
+  getWakeResumeDecision: jest.fn((mode: string | null, allowed: boolean) =>
+    mode !== null ? 'session-active' : allowed ? 'resume' : 'disabled'),
   shouldContinueVoiceSession: jest.fn(() => false),
   shouldSpeakAssistantReply: jest.fn(() => false),
   shouldExpireWakeWordFollowup: jest.fn(() => false),

@@ -465,7 +465,11 @@ export async function streamReply(
       voiceLanguage: settings.voiceLanguage,
     }),
   });
-  await streamSseResponse(response, onChunk);
+  // The Worker permits up to 90s of upstream work before its first token and
+  // does not emit keepalive comments on this single-pass route. Give the
+  // client a slightly longer window than the Worker budget instead of cutting
+  // a healthy reply off at the 30s agent default.
+  await streamSseResponse(response, onChunk, Date.now(), { firstEventMs: 100_000 });
 }
 
 function parseLocalToolArguments(rawArguments: string): Record<string, unknown> {

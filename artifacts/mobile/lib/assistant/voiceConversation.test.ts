@@ -4,6 +4,7 @@ import {
   shouldAutoSubmitVoiceTranscript,
   shouldContinueVoiceConversation,
   shouldContinueVoiceSession,
+  getWakeResumeDecision,
   shouldSpeakAssistantReply,
   shouldAutoSpeakTextReply,
   shouldExpireWakeWordFollowup,
@@ -41,6 +42,16 @@ test('a forced recorded fallback survives native teardown but not an explicit st
   assert.equal(shouldContinueVoiceConversation('live', false, true), true);
   assert.equal(shouldContinueVoiceConversation('wake', false, true), true);
   assert.equal(shouldContinueVoiceConversation(null, true, true), false);
+});
+
+test('a restored voice session outranks a stale wake resume', () => {
+  // The recorded fallback restores the session while the wake listener is
+  // re-arming; a queued resume must not clear its active flag.
+  assert.equal(getWakeResumeDecision('manual', false), 'session-active');
+  assert.equal(getWakeResumeDecision('wake', false), 'session-active');
+  assert.equal(getWakeResumeDecision('live', true), 'session-active');
+  assert.equal(getWakeResumeDecision(null, false), 'disabled');
+  assert.equal(getWakeResumeDecision(null, true), 'resume');
 });
 
 test('manual dictation always stays editable until the user explicitly sends it', () => {

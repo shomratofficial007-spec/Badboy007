@@ -159,22 +159,33 @@ export function shouldUseNativeAndroidDictation(
 }
 
 /**
+ * Watchdog error used when the microphone opened but the recognizer produced
+ * no speech. Silence is not a locale/provider failure and must never trigger
+ * the recorded-audio fallback (which would reopen the microphone).
+ */
+export const NATIVE_SILENCE_TIMEOUT_ERROR = 'no-speech';
+
+/**
  * Terminal native-recognition errors that mean the Android speech service
  * cannot serve the selected locale/provider. These are safe to recover from by
  * recording the turn and letting the server detect the spoken language, so the
  * user never has to see `language-not-supported` as the final outcome.
+ *
+ * Generic transport/microphone codes (`client`, `speech_error`, `network`,
+ * `no-speech`) are deliberately excluded: they say nothing about locale/service
+ * support, and reopening the recorder for them replaced the normal no-speech
+ * message with another microphone session. `start_failed` stays because it is
+ * emitted only when a recognizer cannot start at all (after permission), which
+ * is exactly the case this recorded fallback exists for.
  */
 export function shouldFallbackToRecordedDictation(errorType?: string): boolean {
   if (!errorType) return false;
   return [
     'language-not-supported',
     'service-not-allowed',
-    'client',
     'start_failed',
-    'speech_error',
     'recognition-service-not-available',
     'service-not-available',
-    'unsupported',
   ].includes(errorType);
 }
 
@@ -667,7 +678,7 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
     stop: () => void,
     cleanup?: () => void,
     finish?: () => void,
-    errorType: string = 'no-speech',
+    errorType: string | (() => string) = 'no-speech',
     timeoutMs: number = callbacks.continuous ? 120000 : 15000,
   ) => {
     clearWatchdog();
@@ -680,7 +691,7 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
       // the native session before onError decides whether to retry through the
       // recorded-audio fallback.
       finish?.();
-      callbacks.onError?.(errorType);
+      callbacks.onError?.(typeof errorType === 'function' ? errorType() : errorType);
     }, timeoutMs);
   };
   const nativeModule = getSpeechRecognitionModule();
@@ -695,6 +706,14 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
     let retryingWithFallback = false;
     let restartTimer: ReturnType<typeof setTimeout> | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let listenersAttached = false;
+    // True once the current recognizer's start() resolved. The attempt watchdog
+    // uses it to tell a real startup failure from post-start microphone silence.
+    let attemptStarted = false;
+    // Monotonic id for each native recognizer attempt. Listeners capture the
+    // id that was current when they were registered, so a callback already
+    // queued by an abandoned provider cannot finish or fail the retried one.
+    let attemptGeneration = 0;
     let recognitionLanguage = normalizeSpeechLocale(callbacks.lang ?? 'bn-BD') || 'bn-BD';
     let recognitionServicePackage: string | undefined;
     let androidLanguageSwitchOptions: AndroidSpeechLanguageSwitchOptions | null = null;
@@ -713,6 +732,7 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
 
     const subscriptions: Array<{ remove: () => void }> = [];
     const cleanup = () => {
+      listenersAttached = false;
       subscriptions.forEach((sub) => {
         try {
           sub.remove();
@@ -749,7 +769,16 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
       if (!canAdvanceToFallback(reason)) return false;
       planIndex += 1;
       retryingWithFallback = true;
+      attemptGeneration += 1;
       clearWatchdog();
+      if (restartTimer) clearTimeout(restartTimer);
+      if (retryTimer) clearTimeout(retryTimer);
+      restartTimer = null;
+      retryTimer = null;
+      // Detach the abandoned recognizer before aborting. Otherwise a late
+      // `end`/`error` from the previous provider can be mistaken for the next
+      // attempt and silently finish the turn.
+      cleanup();
       try {
         nativeModule.abort();
       } catch {
@@ -760,12 +789,13 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
         nextService: currentPlan().servicePackage ?? 'system-default',
         nextLanguage: currentPlan().language,
       });
-      // Give the previous service time to release the microphone. The error
-      // event and its `end` event are ignored while this flag is set.
+      // Give the previous service time to release the microphone, then
+      // reattach listeners so the retry starts with a clean event history.
       retryTimer = setTimeout(() => {
         retryTimer = null;
         if (finished || cancelRequested) return;
         retryingWithFallback = false;
+        registerNativeListeners();
         void startCurrentNativeAttempt();
       }, 300);
       return true;
@@ -773,9 +803,15 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
 
     const scheduleNativeRestart = () => {
       if (!shouldRestartContinuousRecognition(Boolean(callbacks.continuous), finished, cancelRequested) || restartTimer) return;
+      clearWatchdog();
+      attemptGeneration += 1;
+      // Detach the finished segment so a late callback cannot fire twice
+      // while the next segment is starting.
+      cleanup();
       restartTimer = setTimeout(() => {
         restartTimer = null;
         if (finished || cancelRequested) return;
+        registerNativeListeners();
         void startCurrentNativeAttempt();
       }, 350);
     };
@@ -783,7 +819,17 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
     async function startCurrentNativeAttempt(): Promise<void> {
       if (finished || cancelRequested) return;
       applyCurrentPlan();
-      resetWatchdog(() => nativeModule.abort(), cleanup, finish, 'start_failed', callbacks.continuous ? 120000 : 15000);
+      attemptStarted = false;
+      // A start that never resolves is a startup failure; once start() resolves,
+      // the same window means the microphone is open but nobody spoke, which
+      // must stay a no-speech result instead of reopening the recorder.
+      resetWatchdog(
+        () => nativeModule.abort(),
+        cleanup,
+        finish,
+        () => (attemptStarted ? NATIVE_SILENCE_TIMEOUT_ERROR : 'start_failed'),
+        callbacks.continuous ? 120000 : 15000,
+      );
       try {
         // Some native module versions return a promise from start(). Await it so
         // rejected startup errors are caught by this function's error handler.
@@ -797,6 +843,17 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
           ...(recognitionServicePackage && os === 'android' ? { androidRecognitionServicePackage: recognitionServicePackage } : {}),
           ...(androidLanguageSwitchOptions ?? {}),
         }));
+        attemptStarted = true;
+        // Re-arm from the moment the recognizer actually started listening.
+        if (!finished && !cancelRequested) {
+          resetWatchdog(
+            () => nativeModule.abort(),
+            cleanup,
+            finish,
+            NATIVE_SILENCE_TIMEOUT_ERROR,
+            callbacks.continuous ? 120000 : 15000,
+          );
+        }
       } catch (cause) {
         if (finished || cancelRequested) return;
         console.error('[BadboyVoice] Failed to initialize native speech recognition', {
@@ -907,11 +964,14 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
       });
     };
 
-    const registerNativeListeners = () => {
+    function registerNativeListeners() {
+      if (listenersAttached) return;
+      listenersAttached = true;
+      const generation = attemptGeneration;
       const resSub = nativeModule.addListener(
         'result',
         (event: { results?: Array<{ transcript?: string; confidence?: number }>; isFinal?: boolean }) => {
-          if (retryingWithFallback || finished || cancelRequested) return;
+          if (generation !== attemptGeneration || retryingWithFallback || finished || cancelRequested) return;
           const results = event.results ?? [];
           if (!results.length) return;
           const transcript = selectBestRecognitionTranscript(results);
@@ -958,7 +1018,7 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
       subscriptions.push(resSub);
 
       const errSub = nativeModule.addListener('error', (event: { error?: string; message?: string }) => {
-        if (retryingWithFallback || finished || cancelRequested) return;
+        if (generation !== attemptGeneration || retryingWithFallback || finished || cancelRequested) return;
         // Keep diagnostic details in Android logs without logging recognized speech.
         const errorType = event?.error ?? 'speech_error';
         console.error('[BadboyVoice] Native speech-recognition error', {
@@ -989,7 +1049,7 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
       subscriptions.push(errSub);
 
       const endSub = nativeModule.addListener('end', () => {
-        if (retryingWithFallback || finished || cancelRequested) return;
+        if (generation !== attemptGeneration || retryingWithFallback || finished || cancelRequested) return;
         if (shouldRestartContinuousRecognition(Boolean(callbacks.continuous), finished, cancelRequested)) {
           // Android recognizers may terminate a segment after silence/provider limits.
           // Restart only after the previous native session has emitted end.
@@ -1000,7 +1060,7 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
         finish();
       });
       subscriptions.push(endSub);
-    };
+    }
 
     const startNative = async () => {
       // Start the watchdog before provider discovery or permission requests. Both
@@ -1047,8 +1107,22 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
         }];
       }
       if (finished || cancelRequested) return;
-      registerNativeListeners();
-      await startCurrentNativeAttempt();
+      try {
+        registerNativeListeners();
+        await startCurrentNativeAttempt();
+      } catch (cause) {
+        // A listener/start failure outside the individual try blocks must not
+        // become an unhandled rejection that leaves the UI spinner running.
+        if (finished || cancelRequested) return;
+        console.error('[BadboyVoice] Failed to start native speech recognition', {
+          error: cause instanceof Error ? cause.message : String(cause),
+          platform: os,
+          language: recognitionLanguage,
+        });
+        cleanup();
+        finish();
+        callbacks.onError?.('start_failed');
+      }
     };
 
     void startNative();

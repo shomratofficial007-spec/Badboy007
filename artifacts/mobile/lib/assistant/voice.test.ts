@@ -35,6 +35,7 @@ import {
   normalizeSpeechLocale,
   findCompatibleSpeechLocale,
   shouldFallbackToRecordedDictation,
+  NATIVE_SILENCE_TIMEOUT_ERROR,
   shouldUseNativeAndroidDictation,
   resolveSpeechVoiceLanguage,
   containsBanglaText,
@@ -627,21 +628,27 @@ test('native Android dictation is used for Bangla/English and server transcripti
   assert.equal(shouldUseNativeAndroidDictation('ios', 'bn-BD', true), false);
 });
 
-test('terminal native speech errors fall back to recorded cloud transcription', () => {
+test('locale/service native errors fall back to recorded cloud transcription while generic errors do not', () => {
   for (const errorType of [
     'language-not-supported',
     'service-not-allowed',
-    'client',
     'start_failed',
-    'speech_error',
     'recognition-service-not-available',
     'service-not-available',
-    'unsupported',
   ]) {
     assert.equal(shouldFallbackToRecordedDictation(errorType), true, errorType);
+  }
+  // Generic transport/microphone errors must not reopen the recorder.
+  for (const errorType of ['client', 'speech_error', 'network', 'speech_timeout', 'no_match', 'unsupported']) {
+    assert.equal(shouldFallbackToRecordedDictation(errorType), false, errorType);
   }
   assert.equal(shouldFallbackToRecordedDictation('permission-denied'), false);
   assert.equal(shouldFallbackToRecordedDictation('no-speech'), false);
   assert.equal(shouldFallbackToRecordedDictation('aborted'), false);
   assert.equal(shouldFallbackToRecordedDictation(undefined), false);
+});
+
+test('microphone silence is reported as no-speech instead of reopening recorded fallback', () => {
+  assert.equal(NATIVE_SILENCE_TIMEOUT_ERROR, 'no-speech');
+  assert.equal(shouldFallbackToRecordedDictation(NATIVE_SILENCE_TIMEOUT_ERROR), false);
 });

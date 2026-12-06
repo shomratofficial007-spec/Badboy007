@@ -261,6 +261,47 @@ test('native dictation retries the next Android provider before surfacing a lang
   cancel();
 });
 
+test('a late end/error from the abandoned provider cannot finish the retried attempt', async () => {
+  reset();
+  const voice = await voicePromise;
+  supportedLocales = ['en-US', 'bn'];
+  localesByPackage['com.google.android.as'] = { locales: ['bn-BD'], installedLocales: [] };
+  const errors: string[] = [];
+  let done = 0;
+  const cancel = voice.dictateOnce({
+    lang: 'bn-BD',
+    onTranscript: () => {},
+    onError: (error) => errors.push(error ?? ''),
+    onDone: () => { done += 1; },
+  });
+  await waitForStart(1);
+  // Snapshot the old recognizer's listeners before the provider fallback
+  // detaches them. Calling them mimics native events that were already queued
+  // when the listener was removed.
+  const abandonedEnd = listeners.get('end');
+  const abandonedError = listeners.get('error');
+
+  abandonedError?.({ error: 'language-not-supported' });
+  await waitForStart(2);
+  assert.equal(startCalls().length, 2);
+  assert.equal(done, 0);
+
+  abandonedEnd?.();
+  abandonedError?.({ error: 'language-not-supported' });
+  await flush();
+  assert.deepEqual(errors, []);
+  assert.equal(done, 0);
+  assert.equal(startCalls().length, 2);
+
+  listeners.get('result')?.({
+    results: [{ transcript: 'নতুন চেষ্টা', confidence: 0.8 }],
+    isFinal: true,
+  });
+  assert.deepEqual(errors, []);
+  assert.equal(done, 1);
+  cancel();
+});
+
 test('a final transcript detaches listeners before stop so a synchronous native error cannot fail the turn', async () => {
   reset();
   const voice = await voicePromise;
@@ -301,7 +342,32 @@ test('cancelling detaches listeners before abort so a synchronous native error i
   assert.equal(done, 1);
 });
 
-test('the startup watchdog emits done before start_failed so recorded fallback can begin', async () => {
+test('post-start microphone silence is reported as no-speech instead of reopening recorded fallback', async () => {
+  reset();
+  const voice = await voicePromise;
+  const events: string[] = [];
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const cancel = voice.dictateOnce({
+      lang: 'bn-BD',
+      onTranscript: () => {},
+      onError: (error) => events.push(`error:${error ?? ''}`),
+      onDone: () => events.push('done'),
+    });
+    for (let attempt = 0; attempt < 20 && startCalls().length === 0; attempt += 1) {
+      await flush();
+    }
+    assert.equal(startCalls().length, 1);
+    mock.timers.tick(15000);
+    await flush();
+    assert.deepEqual(events, ['done', 'error:no-speech']);
+    cancel();
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('a recognizer start that never resolves is reported as a startup failure', async () => {
   reset();
   const voice = await voicePromise;
   hangStart = true;

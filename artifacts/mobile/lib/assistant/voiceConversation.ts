@@ -43,6 +43,22 @@ export function shouldContinueVoiceConversation(
 }
 
 /**
+ * Decide whether a queued wake-word resume may run. A non-null mode means a
+ * voice session (including the recorded fallback restored after a native
+ * error) owns the microphone, so the stale resume must not clear its active
+ * flag. Returning `disabled` is the only case that may deactivate standby.
+ */
+export type WakeResumeDecision = 'session-active' | 'disabled' | 'resume';
+
+export function getWakeResumeDecision(
+  mode: VoiceConversationMode,
+  wakeWordAllowed: boolean,
+): WakeResumeDecision {
+  if (mode !== null) return 'session-active';
+  return wakeWordAllowed ? 'resume' : 'disabled';
+}
+
+/**
  * Manual dictation always remains editable in the composer until the user sends it.
  * Wake-word turns follow the auto-submit setting; explicit live sessions submit continuously.
  */
