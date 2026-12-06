@@ -119,9 +119,9 @@ test('AssistantProvider restores local messages, settings and memory and exposes
   assert.equal(restored.ready, true);
   assert.equal(restored.messages[0].content, 'হ্যালো');
   assert.equal(restored.settings.theme, 'ocean');
-  assert.equal(restored.settings.aiProvider, 'tarmac');
-  assert.equal(restored.settings.aiModel, 'best');
-  assert.equal(restored.settings.aiBaseUrl, 'http://127.0.0.1:8000/v1');
+  assert.equal(restored.settings.aiProvider, 'server');
+  assert.equal(restored.settings.aiModel, 'openrouter/free');
+  assert.equal(restored.settings.aiBaseUrl, '');
   assert.equal(restored.settings.voiceLanguage, 'en-US');
   assert.equal(restored.settings.roadmap.autoQA, false);
   assert.equal(restored.settings.roadmap.projectBrain, true);
@@ -150,6 +150,27 @@ test('AssistantProvider preserves an explicitly saved server provider', async ()
   assert.equal(restored.settings.aiBaseUrl, '');
 });
 
+test('AssistantProvider preserves an explicitly saved tarmac provider', async () => {
+  resetHarness();
+  await loadModule();
+  loadedState = {
+    messages: [],
+    settings: {
+      aiProvider: 'tarmac',
+      aiModel: 'best',
+      aiBaseUrl: 'http://127.0.0.1:8000/v1',
+    },
+    memories: [],
+  };
+  renderProvider();
+  await flushEffects();
+  const restored = renderProvider();
+  assert.equal(restored.ready, true);
+  assert.equal(restored.settings.aiProvider, 'tarmac');
+  assert.equal(restored.settings.aiModel, 'best');
+  assert.equal(restored.settings.aiBaseUrl, 'http://127.0.0.1:8000/v1');
+});
+
 test('useAssistant rejects access outside AssistantProvider', async () => {
   resetHarness();
   const { useAssistant } = await loadModule();
@@ -167,6 +188,7 @@ test('AssistantProvider reports local storage restore failures without discardin
   assert.match(value.storageError, /disk unavailable/);
   assert.deepEqual(value.messages, []);
   assert.equal(value.settings.theme, 'badboy');
+  assert.equal(value.settings.aiProvider, 'server');
 });
 
 test('AssistantContext callbacks persist chat/settings and create, update, delete local memory', async () => {
