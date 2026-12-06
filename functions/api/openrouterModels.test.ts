@@ -41,3 +41,19 @@ test("retired list documents only ids that are absent from the catalog snapshot"
     assert.ok(!(OPENROUTER_FREE_MODELS as readonly string[]).includes(retired));
   }
 });
+
+test(
+  "every fallback id still exists in the live OpenRouter catalog",
+  { skip: process.env.CHECK_OPENROUTER_CATALOG !== "1" },
+  async () => {
+    // Opt-in network check: run with CHECK_OPENROUTER_CATALOG=1 to catch a
+    // model retirement before it becomes a guaranteed 404 in production.
+    const response = await fetch("https://openrouter.ai/api/v1/models");
+    assert.equal(response.ok, true, `OpenRouter catalog returned HTTP ${response.status}`);
+    const catalog = await response.json() as { data?: Array<{ id?: string }> };
+    const liveIds = new Set((catalog.data ?? []).map((model) => model.id).filter(Boolean));
+    for (const id of OPENROUTER_FALLBACK_MODELS) {
+      assert.ok(liveIds.has(id), `${id} is not in the live OpenRouter catalog; replace it with a live :free model ID.`);
+    }
+  },
+);

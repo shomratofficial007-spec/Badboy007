@@ -825,7 +825,7 @@ test("onRequestPost - advances through fallback models on retryable 404, 429, 50
       throw new Error("Simulated network timeout/disconnect");
     }
 
-    if (model === "recursive/flint-v1.0:free") {
+    if (model === "recursive/flint-v1.1:free") {
       // Final fallback succeeds with streaming SSE
       const mockSSE =
         'data: {"choices":[{"delta":{"content":"Flint fallback response"}}]}\n\n' +
@@ -862,7 +862,7 @@ test("onRequestPost - advances through fallback models on retryable 404, 429, 50
       "openrouter/free",
       "nvidia/nemotron-3.5-lightning:free",
       "nvidia/nemotron-3-ultra-550b-a55b:free",
-      "recursive/flint-v1.0:free",
+      "recursive/flint-v1.1:free",
     ]);
   } finally {
     globalThis.fetch = originalFetch;
@@ -1009,7 +1009,7 @@ test("onRequestPost - returns final error when all fallback models fail with 500
       "openrouter/free",
       "nvidia/nemotron-3.5-lightning:free",
       "nvidia/nemotron-3-ultra-550b-a55b:free",
-      "recursive/flint-v1.0:free",
+      "recursive/flint-v1.1:free",
       "particle-ai/particle-1:free",
     ]);
   } finally {
@@ -2190,12 +2190,14 @@ test("speech endpoint uses the authenticated OpenRouter audio fallback when Edge
   const originalWebSocket = globalThis.WebSocket;
   let requestedUrl = "";
   let authorization = "";
+  let requestBody = "";
   (globalThis as any).WebSocket = class {
     constructor() { throw new Error("Edge TTS WebSocket is unavailable."); }
   };
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     requestedUrl = String(input);
     authorization = new Headers(init?.headers).get("Authorization") ?? "";
+    requestBody = typeof init?.body === "string" ? init.body : "";
     return new Response(new Uint8Array([1, 2, 3]), {
       status: 200,
       headers: { "Content-Type": "audio/mpeg" },
@@ -2215,6 +2217,12 @@ test("speech endpoint uses the authenticated OpenRouter audio fallback when Edge
     assert.equal(requestedUrl, "https://openrouter.ai/api/v1/audio/speech");
     assert.equal(authorization, "Bearer test-openrouter-key");
     assert.equal(response.headers.get("X-TTS-Engine"), "openrouter-fish-audio");
+    const speechPayload = JSON.parse(requestBody) as Record<string, unknown>;
+    assert.equal(speechPayload.model, "fish-audio/s2.1-pro-free:free");
+    assert.equal(speechPayload.input, "হ্যালো");
+    // `selectedVoice` is an Edge-TTS name; sending it to Fish Audio makes the
+    // fallback fail, so the request body must omit `voice` entirely.
+    assert.equal("voice" in speechPayload, false);
     assert.deepEqual(Array.from(new Uint8Array(await response.arrayBuffer())), [1, 2, 3]);
   } finally {
     globalThis.fetch = originalFetch;
