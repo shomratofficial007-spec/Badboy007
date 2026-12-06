@@ -49,15 +49,12 @@ export interface AssistantSettings {
   voiceProcessingConsent: boolean;
   voiceInputEnabled: boolean;
   voiceOutputEnabled: boolean;
-  /** Read each completed text-chat reply aloud when Voice Output is enabled. */
   autoSpeakReplies: boolean;
   wakeWordEnabled: boolean;
   floatingAssistantEnabled: boolean;
   autoSubmitVoice: boolean;
   voiceLanguage: string;
-  /** Installed device/browser TTS voice; null uses the default/cloud voice. */
   voiceIdentifier?: string | null;
-  /** Last selected installed TTS voice for each language family (e.g. en, bn). */
   voiceIdentifiersByLanguage?: Record<string, string>;
   roadmap: {
     webDevelopment: boolean;
@@ -79,7 +76,6 @@ export const DEFAULT_SETTINGS: AssistantSettings = {
   aiProvider: 'server',
   aiModel: 'openrouter/free',
   aiBaseUrl: '',
-  /** If a cloud provider fails before any text, try OpenRouter free. */
   aiFallbackProvider: 'openrouter',
   aiFallbackModel: 'openrouter/free',
   localOmniRouteEnabled: false,
@@ -118,10 +114,7 @@ export const DEFAULT_SETTINGS: AssistantSettings = {
   },
 };
 
-/**
- * Merge persisted settings with defaults.
- * Retired provider id `tarmac` maps to Server AI so chat keeps working.
- */
+/** Merge persisted settings; retired `tarmac` maps to Server AI. */
 export function mergeAssistantSettings(
   partial: Partial<AssistantSettings> & { aiProvider?: string } = {},
 ): AssistantSettings {
@@ -132,12 +125,10 @@ export function mergeAssistantSettings(
     roadmap,
     aiProvider: (partial.aiProvider as AssistantSettings['aiProvider']) ?? DEFAULT_SETTINGS.aiProvider,
   };
-
   if (String(partial.aiProvider ?? '') === 'tarmac' || String(merged.aiProvider) === 'tarmac') {
     merged.aiProvider = 'server';
     if (!partial.aiModel || partial.aiModel === 'best') merged.aiModel = 'openrouter/free';
     merged.aiBaseUrl = '';
   }
-
   return merged;
 }
