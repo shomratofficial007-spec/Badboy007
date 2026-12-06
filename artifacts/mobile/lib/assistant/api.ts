@@ -230,7 +230,18 @@ export async function streamSseResponse(
   }
 }
 
-async function streamOpenAICompatibleResponse(response: Response, onChunk: (chunk: string) => void): Promise<void> {
+export interface ProviderStreamTimeouts {
+  /** Maximum wait for the first visible token. */
+  firstTokenMs?: number;
+  /** Maximum silence between later stream chunks. */
+  idleMs?: number;
+}
+
+export async function streamOpenAICompatibleResponse(
+  response: Response,
+  onChunk: (chunk: string) => void,
+  timeouts: ProviderStreamTimeouts = {},
+): Promise<void> {
   if (!response.ok) {
     const payload = await response.json().catch(() => ({})) as {
       error?: { message?: string } | string;
@@ -248,6 +259,8 @@ async function streamOpenAICompatibleResponse(response: Response, onChunk: (chun
   let complete = false;
   let emittedContent = false;
   const startedAt = Date.now();
+  const firstTokenTimeoutMs = Math.max(1, timeouts.firstTokenMs ?? 5_000);
+  const idleTimeoutMs = Math.max(1, timeouts.idleMs ?? 45_000);
   let firstTokenMs: number | null = null;
   const emitLine = (line: string) => {
     if (!line.startsWith('data:')) return;
@@ -279,18 +292,29 @@ async function streamOpenAICompatibleResponse(response: Response, onChunk: (chun
     while (!complete) {
       let result: ReadableStreamReadResult<Uint8Array>;
       if (!emittedContent) {
-        const remaining = 5_000 - (Date.now() - startedAt);
-        if (remaining <= 0) throw new Error('AI Provider did not emit a first token within 5 seconds.');
+        const remaining = firstTokenTimeoutMs - (Date.now() - startedAt);
+        if (remaining <= 0) throw new Error('AI Provider did not emit a first token in time.');
         let timer: ReturnType<typeof setTimeout> | undefined;
         const outcome = await Promise.race([
           reader.read().then((value) => ({ kind: 'read' as const, value })),
           new Promise<{ kind: 'timeout' }>((resolve) => { timer = setTimeout(() => resolve({ kind: 'timeout' }), remaining); }),
         ]);
         if (timer) clearTimeout(timer);
-        if (outcome.kind === 'timeout') throw new Error('AI Provider did not emit a first token within 5 seconds.');
+        if (outcome.kind === 'timeout') throw new Error('AI Provider did not emit a first token in time.');
         result = outcome.value;
       } else {
-        result = await reader.read();
+        // A provider can keep the HTTP stream open after its first token and
+        // then die silently. Bound the wait so the chat spinner cannot hang.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const outcome = await Promise.race([
+          reader.read().then((value) => ({ kind: 'read' as const, value })),
+          new Promise<{ kind: 'timeout' }>((resolve) => { timer = setTimeout(() => resolve({ kind: 'timeout' }), idleTimeoutMs); }),
+        ]);
+        if (timer) clearTimeout(timer);
+        if (outcome.kind === 'timeout') {
+          throw new Error('AI Provider stopped sending data. Check the internet and try again.');
+        }
+        result = outcome.value;
       }
       if (result.done) break;
       buffer += decoder.decode(result.value, { stream: true }).replace(/\r\n/g, '\n');
@@ -436,7 +460,7 @@ export async function streamReply(
     },
     body: JSON.stringify({
       message,
-      personality: `${settings.personality}\n\nLanguage preference: Reply in the language selected for voice input/output (locale: ${settings.voiceLanguage}). Keep the response in that language unless the user explicitly asks for another language.`,
+      personality: `${settings.personality}\n\nLanguage preference: ${settings.voiceLanguage}.`,
       developerMode: settings.developerMode,
       voiceLanguage: settings.voiceLanguage,
     }),

@@ -501,7 +501,7 @@ export function validateAgenticPayload(body: unknown): AgenticValidation {
  * Applies to EVERY language (Bengali, English, or any other), not just Bangla/English. Do not weaken.
  */
 export const STRICT_LANGUAGE_RULE =
-  "STRICT RULE: You must respond ONLY in one pure language — always the user's selected language, whether Bengali, English, or ANY other language. Do NOT output any characters from any other language. If you do not know a word in the selected language, use a plain word in that same language instead of foreign characters. Never mix languages.";
+  "STRICT RULE: You must respond ONLY in one pure language — always the user's selected language, whether Bengali, English, or ANY other language. Except for code blocks, inline code, commands, file paths, URLs, API/technical identifiers, and proper nouns, do NOT output any characters from any other language. If you do not know a word in the selected language, use a plain word in that same language instead of foreign characters. Never mix languages in prose.";
 
 /**
  * Keep only well-formed BCP-47-ish locales. The value is embedded in model
@@ -545,7 +545,7 @@ function systemPrompt(personality: string, developerMode: boolean, voiceLanguage
   const responseLanguage = resolveResponseLanguage(selected);
   const languageInstruction = [
     `LANGUAGE SETTING: The user has selected "${selected || "bn-BD"}" in the app.`,
-    `You MUST always respond ONLY in ${responseLanguage} (${selected || "bn-BD"}), in pure form, regardless of which language the user writes in (including mixed-language input). Never mix any other language or foreign characters into your response.`,
+    `You MUST always respond ONLY in ${responseLanguage} (${selected || "bn-BD"}), in pure form, regardless of which language the user writes in (including mixed-language input). Never mix any other language or foreign characters into your prose; code, commands, URLs, file paths, API names, and proper nouns may stay in their original form.`,
     responseLanguage === "Bengali (Bangla)"
       ? "If the user selected Bangla (Bengali, e.g. bn-BD/bn-IN), answer ONLY in pure Bangla even when the user writes in English. If you do not know a Bangla word, use a Bangla transliteration or a simpler Bangla phrase instead of foreign characters."
       : `Answer ONLY in pure ${responseLanguage}. If you do not know a word in ${responseLanguage}, use a plain word in that same language instead of foreign characters.`,

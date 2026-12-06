@@ -28,12 +28,18 @@ export function shouldExpireWakeWordFollowup(
   return mode === 'wake' && !speechDetected;
 }
 
-/** A follow-up capture may restart only while the originating voice session is still active. */
+/**
+ * A follow-up capture may restart only while the originating voice session is
+ * still active. A forced recorded fallback may restart after the native
+ * recognizer already ended the session, as long as the user has not stopped it
+ * (mode is still set).
+ */
 export function shouldContinueVoiceConversation(
   mode: VoiceConversationMode,
   active: boolean,
+  force = false,
 ): boolean {
-  return active && mode !== null;
+  return mode !== null && (active || force);
 }
 
 /**

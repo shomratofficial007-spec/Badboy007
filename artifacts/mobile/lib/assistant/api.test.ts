@@ -287,6 +287,24 @@ test('streamReply rejects a selected-provider stream that ends without its compl
   );
 });
 
+test('configured provider streams time out after going silent mid-answer', async () => {
+  const { streamOpenAICompatibleResponse } = await apiPromise;
+  const stalled = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"start"}}]}\n\n'));
+      // Keep the HTTP stream open without sending the completion marker.
+    },
+  });
+  await assert.rejects(
+    streamOpenAICompatibleResponse(
+      new Response(stalled, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+      () => undefined,
+      { firstTokenMs: 100, idleMs: 20 },
+    ),
+    /stopped sending data/,
+  );
+});
+
 test('selected provider falls back when it accepts a request but does not emit a first token', async () => {
   const { streamReply } = await apiPromise;
   const providers: string[] = [];

@@ -291,7 +291,7 @@ export function buildSelectedLanguageInstruction(locale: string): string {
   const language = resolveLocalResponseLanguage(selected);
   return [
     `LANGUAGE SETTING: The user selected "${selected}" in the app.`,
-    `You MUST always respond ONLY in ${language} (${selected}), in pure form, regardless of which language the user writes in. Never mix any other language or foreign characters into your response.`,
+    `You MUST always respond ONLY in ${language} (${selected}), in pure form, regardless of which language the user writes in. Never mix any other language or foreign characters into your prose; code, commands, URLs, file paths, API names, and proper nouns may stay in their original form.`,
     language === 'Bengali (Bangla)'
       ? 'If you do not know a Bangla word, use a Bangla transliteration or a simpler Bangla phrase instead of foreign characters.'
       : `If you do not know a word in ${language}, use a plain word in that same language instead of foreign characters.`,

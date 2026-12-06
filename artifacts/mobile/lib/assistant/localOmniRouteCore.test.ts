@@ -57,11 +57,13 @@ test('selected locale names the response language and strictly excludes other la
   assert.match(bangla, /Bengali \(Bangla\) \(bn-BD\)/);
   assert.match(bangla, /ONLY in Bengali/);
   assert.match(bangla, /Bangla transliteration or a simpler Bangla phrase/);
+  assert.match(bangla, /code, commands, URLs, file paths, API names/);
   assert.doesNotMatch(bangla, /English word/);
 
   const french = buildSelectedLanguageInstruction('fr-FR');
   assert.match(french, /French \(fr-FR\)/);
   assert.match(french, /ONLY in French/);
+  assert.match(french, /code, commands, URLs, file paths, API names/);
   assert.doesNotMatch(french, /English word/);
 });
 

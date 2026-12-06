@@ -36,6 +36,13 @@ test('a stopped or missing voice session cannot restart capture', () => {
   assert.equal(shouldContinueVoiceConversation(null, true), false);
 });
 
+test('a forced recorded fallback survives native teardown but not an explicit stop', () => {
+  assert.equal(shouldContinueVoiceConversation('manual', false, true), true);
+  assert.equal(shouldContinueVoiceConversation('live', false, true), true);
+  assert.equal(shouldContinueVoiceConversation('wake', false, true), true);
+  assert.equal(shouldContinueVoiceConversation(null, true, true), false);
+});
+
 test('manual dictation always stays editable until the user explicitly sends it', () => {
   assert.equal(shouldAutoSubmitVoiceTranscript(false, null), false);
   assert.equal(shouldAutoSubmitVoiceTranscript(false, 'manual'), false);

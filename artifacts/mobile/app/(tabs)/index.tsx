@@ -449,7 +449,11 @@ export default function ChatScreen() {
     // session cannot force the next normal capture onto the recorded path.
     const forceRecorded = forceRecordedVoiceRef.current;
     forceRecordedVoiceRef.current = false;
-    if (!shouldContinueVoiceConversation(mode, voiceSessionActiveRef.current) || voiceSessionModeRef.current !== mode) return;
+    // A native-recognition failure can end the original session while the
+    // wake listener is re-armed. The forced recorded fallback is allowed to
+    // continue that same session, but only if the user has not stopped it.
+    if (!shouldContinueVoiceConversation(mode, voiceSessionActiveRef.current, forceRecorded) || voiceSessionModeRef.current !== mode) return;
+    if (forceRecorded) voiceSessionActiveRef.current = true;
     if (
       voiceCaptureStartingRef.current ||
       transcriptionInFlightRef.current ||
@@ -859,7 +863,7 @@ export default function ChatScreen() {
     let suggestion = '';
     try {
       await streamReply(
-        `Based only on this user's current message, suggest one concise optional change to my communication style. Return only the suggestion in Bangla. User message: ${lastUserMessage.content}`,
+        `Based only on this user's current message, suggest one concise optional change to my communication style. Return only the suggestion in the language selected in settings (locale: ${settings.voiceLanguage}). User message: ${lastUserMessage.content}`,
         settings,
         (chunk) => { suggestion += chunk; },
       );
