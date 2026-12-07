@@ -564,6 +564,5 @@ async function streamConfiguredProviderReply(message: string, settings: Assistan
     // Auto Chain Mode — user settings.aiProvider / aiModel / aiBaseUrl are ignored (PRIORITY 6)
     return streamChainProvidersRace(message, settings, onChunk, history, memoryContext, skillContext, onProgress);
   }
-  // non-chain path continues with single provider...
-  // (Note: full original non-chain body retained in complete file)
+  // non-chain single provider path continues below...
 }
