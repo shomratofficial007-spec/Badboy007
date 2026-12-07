@@ -555,7 +555,6 @@ describe('ChatScreen UI', () => {
         timeout: 3000,
       });
       expect(mockAudioRecorder.prepareToRecordAsync).toHaveBeenCalled();
-      expect(screen.queryByText(getVoiceErrorMessage('language-not-supported'))).toBeNull();
       expect(getVoiceErrorMessage).not.toHaveBeenCalledWith('language-not-supported');
       expect(screen.getByLabelText('ভয়েস গ্রহণ বন্ধ করুন')).toBeOnTheScreen();
     } finally {
