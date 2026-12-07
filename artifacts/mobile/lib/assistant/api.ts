@@ -423,6 +423,9 @@ async function streamChainProvidersRace(
   let winnerEmitted = false;
   let winnerError: Error | null = null;
   const abortControllers = availableStops.map(() => new AbortController());
+  // Resolves when any provider wins, so staggered waits can be cancelled early
+  let resolveWinner: (() => void) | null = null;
+  const winnerPromise = new Promise<void>((resolve) => { resolveWinner = resolve; });
   
   // Progress callback for UI
   const notifyProgress = (index: number) => {
@@ -434,9 +437,12 @@ async function streamChainProvidersRace(
     const controller = abortControllers[index];
     const staggerMs = STAGGER_OFFSETS[Math.min(index, STAGGER_OFFSETS.length - 1)];
     
-    // Wait for stagger offset before starting this provider
+    // Wait for stagger offset before starting this provider (cancellable by winner)
     if (staggerMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, staggerMs));
+      await Promise.race([
+        new Promise((resolve) => setTimeout(resolve, staggerMs)),
+        winnerPromise,
+      ]);
       // If another provider already won, abort this one
       if (winnerEmitted) {
         controller.abort();
@@ -489,6 +495,7 @@ async function streamChainProvidersRace(
       // If we get here, this provider succeeded — abort all others
       if (!winnerEmitted) {
         winnerEmitted = true;
+        resolveWinner?.();
         for (const ac of abortControllers) {
           if (!ac.signal.aborted) ac.abort();
         }
@@ -497,7 +504,7 @@ async function streamChainProvidersRace(
       // If we already emitted, propagate error (never splice two model answers)
       if (emitted) {
         winnerError = error instanceof Error ? error : new Error(String(error));
-        if (!winnerEmitted) { winnerEmitted = true; }
+        if (!winnerEmitted) { winnerEmitted = true; resolveWinner?.(); }
         for (const ac of abortControllers) {
           if (!ac.signal.aborted) ac.abort();
         }
@@ -837,6 +844,9 @@ async function streamAgenticChainRace(
   let winnerEmitted = false;
   let winnerError: Error | null = null;
   const abortControllers = availableStops.map(() => new AbortController());
+  // Resolves when any provider wins, so staggered waits can be cancelled early
+  let resolveWinner: (() => void) | null = null;
+  const winnerPromise = new Promise<void>((resolve) => { resolveWinner = resolve; });
   
   // Progress callback for UI
   const notifyProgress = (index: number) => {
@@ -848,9 +858,12 @@ async function streamAgenticChainRace(
     const controller = abortControllers[index];
     const staggerMs = STAGGER_OFFSETS[Math.min(index, STAGGER_OFFSETS.length - 1)];
     
-    // Wait for stagger offset before starting this provider
+    // Wait for stagger offset before starting this provider (cancellable by winner)
     if (staggerMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, staggerMs));
+      await Promise.race([
+        new Promise((resolve) => setTimeout(resolve, staggerMs)),
+        winnerPromise,
+      ]);
       // If another provider already won, abort this one
       if (winnerEmitted) {
         controller.abort();
@@ -886,6 +899,7 @@ async function streamAgenticChainRace(
       // If we get here, this provider succeeded — abort all others
       if (!winnerEmitted) {
         winnerEmitted = true;
+        resolveWinner?.();
         for (const ac of abortControllers) {
           if (!ac.signal.aborted) ac.abort();
         }
@@ -894,7 +908,7 @@ async function streamAgenticChainRace(
       // If we already emitted, propagate error (never splice two model answers)
       if (emitted) {
         winnerError = error instanceof Error ? error : new Error(String(error));
-        if (!winnerEmitted) { winnerEmitted = true; }
+        if (!winnerEmitted) { winnerEmitted = true; resolveWinner?.(); }
         for (const ac of abortControllers) {
           if (!ac.signal.aborted) ac.abort();
         }
