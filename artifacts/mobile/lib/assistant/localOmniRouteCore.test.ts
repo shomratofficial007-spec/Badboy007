@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   LocalAgenticWorkflowError,
+  buildSelectedLanguageInstruction,
   evaluateSafeExpression,
   isFreeOpenRouterModel,
   normalizeLocalOmniRouteBaseUrl,
+  resolveLocalResponseLanguage,
   runLocalAgenticWorkflow,
 } from './localOmniRouteCore';
 
@@ -42,6 +44,74 @@ test('free fallback accepts only explicit OpenRouter free model identifiers', ()
   assert.equal(isFreeOpenRouterModel('openai/gpt-4o'), false);
   assert.equal(isFreeOpenRouterModel('openrouter/auto'), false);
   assert.equal(isFreeOpenRouterModel(''), false);
+});
+
+test('selected locale names the response language and keeps one pure language', () => {
+  assert.equal(resolveLocalResponseLanguage(''), 'Bengali (Bangla)');
+  assert.equal(resolveLocalResponseLanguage('bn-BD'), 'Bengali (Bangla)');
+  assert.equal(resolveLocalResponseLanguage('en-GB'), 'English');
+  assert.equal(resolveLocalResponseLanguage('fr-FR'), 'French');
+  assert.equal(resolveLocalResponseLanguage('ar-SA'), 'Arabic');
+
+  const bangla = buildSelectedLanguageInstruction('bn-BD');
+  assert.match(bangla, /Language preference: bn-BD/);
+  assert.match(bangla, /Reply by default in Bengali \(Bangla\)/);
+  assert.match(bangla, /explicitly asks you to reply in a different language/);
+  assert.match(bangla, /Never mix multiple languages/);
+  assert.match(bangla, /code, commands, URLs/);
+  assert.match(bangla, /Bangla transliteration or a simpler Bangla phrase/);
+  assert.doesNotMatch(bangla, /English word/);
+
+  const french = buildSelectedLanguageInstruction('fr-FR');
+  assert.match(french, /Language preference: fr-FR/);
+  assert.match(french, /Reply by default in French/);
+  assert.match(french, /explicitly asks you to reply in a different language/);
+  assert.match(french, /Never mix multiple languages/);
+  assert.match(french, /code, commands, URLs/);
+  assert.match(french, /plain word in that same language/);
+  assert.doesNotMatch(french, /Bangla transliteration/);
+});
+
+test('a non-Bangla locale drives planner, tool, reviewer, and final prompts', async () => {
+  const systems: string[] = [];
+  let finalPrompt = '';
+  await runLocalAgenticWorkflow({
+    message: 'Bonjour, donne-moi une réponse courte.',
+    personality: 'Language preference: bn-BD',
+    voiceLanguage: 'fr-FR',
+    developerMode: false,
+    history: [],
+    memoryContext: '',
+    skillContext: '',
+    enabledPlugins: [],
+    attachments: [],
+    requestCompletion: async (messages) => {
+      const system = String(messages[0]?.content ?? '');
+      systems.push(system);
+      if (system.includes('Badboy Planner')) {
+        return { content: JSON.stringify({ goal: 'Répondre', steps: [{ id: '1', task: 'Répondre brièvement', success_criteria: 'Réponse correcte' }], risks: [] }), toolCalls: [] };
+      }
+      if (system.includes('Badboy Tool Calling Agent')) return { content: 'Aucun outil nécessaire.', toolCalls: [] };
+      if (system.includes('Badboy Reviewer')) return { content: 'Rien à corriger.', toolCalls: [] };
+      throw new Error('Unexpected completion stage');
+    },
+    executeTool: async () => ({ ok: true, result: {} }),
+    streamFinal: async (messages, onChunk) => {
+      finalPrompt = String(messages.at(-1)?.content ?? '');
+      onChunk('Bonjour !');
+    },
+    onChunk: () => undefined,
+  });
+  assert.equal(systems.length, 3);
+  for (const system of systems) {
+    assert.match(system, /French \(fr-FR\)/);
+    assert.doesNotMatch(system, /reply in Bangla|Review notes in Bangla|Write values in Bangla/i);
+  }
+  // The stale personality text must not override the authoritative locale instruction.
+  const system = systems[0]!;
+  assert.ok(system.indexOf('French (fr-FR)') > system.indexOf('Language preference: bn-BD'));
+  assert.match(finalPrompt, /French \(fr-FR\)/);
+  assert.doesNotMatch(finalPrompt, /in Bangla/i);
 });
 
 test('Local OmniRoute executes Planner, Tool Calling, Executor, Reviewer and Synthesizer in order', async () => {

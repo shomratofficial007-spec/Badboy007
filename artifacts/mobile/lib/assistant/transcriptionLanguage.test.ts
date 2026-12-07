@@ -16,8 +16,11 @@ test('transcription language trims and normalizes case', () => {
   assert.equal(getTranscriptionLanguageCode(' EN '), 'en');
 });
 
-test('blank language enables provider auto-detection while invalid locale strings fall back to English', () => {
+test('blank or non ISO-639-1 bases enable provider auto-detection', () => {
   assert.equal(getTranscriptionLanguageCode(''), '');
-  assert.equal(getTranscriptionLanguageCode('unknown-locale'), 'en');
-  assert.equal(getTranscriptionLanguageCode('123-US'), 'en');
+  assert.equal(getTranscriptionLanguageCode('unknown-locale'), '');
+  assert.equal(getTranscriptionLanguageCode('123-US'), '');
+  // Three-letter bases such as Cantonese must not be coerced to English.
+  assert.equal(getTranscriptionLanguageCode('yue-Hant-HK'), '');
+  assert.equal(getTranscriptionLanguageCode('fil-PH'), '');
 });

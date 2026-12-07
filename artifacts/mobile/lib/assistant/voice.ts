@@ -21,14 +21,75 @@ export interface AndroidSpeechLanguageSwitchOptions {
   androidIntentOptions: {
     EXTRA_ENABLE_LANGUAGE_DETECTION: true;
     EXTRA_ENABLE_LANGUAGE_SWITCH: 'balanced';
+    EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES: string[];
     EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES: string[];
   };
 }
 
+/** Parse the Android API level from React Native's Platform.Version. */
+export function getAndroidApiLevel(platformVersion: unknown): number | null {
+  const value = typeof platformVersion === 'number'
+    ? platformVersion
+    : Number.parseInt(String(platformVersion ?? ''), 10);
+  return Number.isFinite(value) && value > 0 ? Math.trunc(value) : null;
+}
+
 /**
- * Enable Android's native Bangla/English language switching only when API 34+
- * and both language models are already installed in Google's on-device service.
- * Never trigger model downloads or break the selected-language fallback.
+ * Normalize a locale to the BCP-47 style Android speech providers expect.
+ * Persisted settings may contain legacy underscores (bn_BD); passing those
+ * directly to `SpeechRecognizer.startListening()` makes an otherwise valid
+ * language look unsupported.
+ */
+export function normalizeSpeechLocale(locale: string): string {
+  const trimmed = locale.trim().replace(/_/g, '-');
+  if (!trimmed) return '';
+  const [language, ...subtags] = trimmed.split('-');
+  if (!/^[a-z]{2,3}$/i.test(language)) return trimmed;
+  const normalized: string[] = [language.toLowerCase()];
+  for (const subtag of subtags) {
+    if (!subtag) continue;
+    if (/^[a-z]$/i.test(subtag)) normalized.push(subtag.toUpperCase());
+    else if (/^[a-z]{4}$/i.test(subtag)) normalized.push(subtag[0].toUpperCase() + subtag.slice(1).toLowerCase());
+    else if (/^[a-z]{2}$/i.test(subtag)) normalized.push(subtag.toUpperCase());
+    else normalized.push(subtag);
+  }
+  return normalized.join('-');
+}
+
+/** Match an exact locale, then a same-script variant, then any same-language variant. */
+export function findCompatibleSpeechLocale(
+  requested: string,
+  available: readonly string[],
+): string | null {
+  const target = normalizeSpeechLocale(requested);
+  if (!target) return null;
+  const normalized = available
+    .filter((locale): locale is string => typeof locale === 'string' && locale.trim().length > 0)
+    .map(normalizeSpeechLocale);
+  const exact = normalized.find((locale) => locale.toLowerCase() === target.toLowerCase());
+  if (exact) return exact;
+
+  const targetParts = target.split('-');
+  const targetBase = targetParts[0].toLowerCase();
+  const targetScript = targetParts
+    .slice(1)
+    .find((part) => /^[a-z]{4}$/i.test(part))
+    ?.toLowerCase();
+  const sameScript = targetScript
+    ? normalized.find((locale) => {
+        const parts = locale.split('-');
+        return parts[0].toLowerCase() === targetBase &&
+          parts.slice(1).some((part) => part.toLowerCase() === targetScript);
+      })
+    : undefined;
+  if (sameScript) return sameScript;
+  return normalized.find((locale) => locale.split('-')[0].toLowerCase() === targetBase) ?? null;
+}
+
+/**
+ * Enable Android's native language switching for every installed Google
+ * on-device language (API 34+), not only Bangla/English. The selected language
+ * must have an installed model; callers keep the selected language otherwise.
  */
 export function getAndroidSpeechLanguageSwitchOptions(
   platformOS: string,
@@ -36,37 +97,185 @@ export function getAndroidSpeechLanguageSwitchOptions(
   selectedLanguage: string,
   installedLocales: readonly string[],
 ): AndroidSpeechLanguageSwitchOptions | null {
-  const apiLevel = typeof platformVersion === 'number'
-    ? platformVersion
-    : Number.parseInt(String(platformVersion), 10);
-  const selectedBase = selectedLanguage.trim().split(/[-_]/, 1)[0]?.toLowerCase();
-  if (platformOS !== 'android' || !Number.isFinite(apiLevel) || apiLevel < 34) return null;
-  if (selectedBase !== 'bn' && selectedBase !== 'en') return null;
+  const apiLevel = getAndroidApiLevel(platformVersion);
+  if (platformOS !== 'android' || apiLevel === null || apiLevel < 34) return null;
 
   const locales = [...new Set(installedLocales
     .filter((locale): locale is string => typeof locale === 'string' && locale.trim().length > 0)
-    .map((locale) => locale.trim())
-    .filter((locale) => {
-      const base = locale.split(/[-_]/, 1)[0]?.toLowerCase();
-      return base === 'bn' || base === 'en';
-    }))];
-  const hasBengali = locales.some((locale) => locale.split(/[-_]/, 1)[0]?.toLowerCase() === 'bn');
-  const hasEnglish = locales.some((locale) => locale.split(/[-_]/, 1)[0]?.toLowerCase() === 'en');
-  if (!hasBengali || !hasEnglish) return null;
+    .map(normalizeSpeechLocale)
+    .filter(Boolean))];
+  if (locales.length < 2) return null;
+  if (!findCompatibleSpeechLocale(selectedLanguage, locales)) return null;
 
   return {
     androidRecognitionServicePackage: 'com.google.android.as',
     androidIntentOptions: {
       EXTRA_ENABLE_LANGUAGE_DETECTION: true,
       EXTRA_ENABLE_LANGUAGE_SWITCH: 'balanced',
+      EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES: locales,
       EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES: locales,
     },
   };
 }
 
+const ANDROID_SPEECH_SERVICE_PREFERENCE = [
+  'com.google.android.as',
+  'com.google.android.googlequicksearchbox',
+  'com.google.android.tts',
+  'com.samsung.android.bixby.agent',
+] as const;
+
+/**
+ * Ordered Android speech services to try. The system default is always first,
+ * so a partial package/visibility list can never stop recognition.
+ */
+export function getAndroidSpeechRecognitionServiceCandidates(
+  availablePackages: readonly string[],
+): Array<string | undefined> {
+  const available = [...new Set(availablePackages
+    .filter((pkg): pkg is string => typeof pkg === 'string' && pkg.trim().length > 0)
+    .map((pkg) => pkg.trim()))];
+  const candidates: Array<string | undefined> = [undefined];
+  for (const pkg of ANDROID_SPEECH_SERVICE_PREFERENCE) {
+    if (available.includes(pkg)) candidates.push(pkg);
+  }
+  for (const pkg of available) candidates.push(pkg);
+  return [...new Set(candidates)];
+}
+
+/**
+ * Android's native recognizer remains the primary path for Bangla/English.
+ * Every other selected locale uses the recorded-audio server transcription
+ * path, which auto-detects the spoken language on all Android versions.
+ */
+export function shouldUseNativeAndroidDictation(
+  platformOS: string,
+  language: string,
+  dictationAvailable: boolean,
+): boolean {
+  if (platformOS !== 'android' || !dictationAvailable) return false;
+  const base = getVoiceLanguageGroup(language);
+  return base === 'bn' || base === 'en';
+}
+
+/**
+ * Watchdog error used when the microphone opened but the recognizer produced
+ * no speech. Silence is not a locale/provider failure and must never trigger
+ * the recorded-audio fallback (which would reopen the microphone).
+ */
+export const NATIVE_SILENCE_TIMEOUT_ERROR = 'no-speech';
+
+/**
+ * Terminal native-recognition errors that mean the Android speech service
+ * cannot serve the selected locale/provider. These are safe to recover from by
+ * recording the turn and letting the server detect the spoken language, so the
+ * user never has to see `language-not-supported` as the final outcome.
+ *
+ * Generic transport/microphone codes (`client`, `speech_error`, `network`,
+ * `no-speech`) are deliberately excluded: they say nothing about locale/service
+ * support, and reopening the recorder for them replaced the normal no-speech
+ * message with another microphone session. `start_failed` stays because it is
+ * emitted only when a recognizer cannot start at all (after permission), which
+ * is exactly the case this recorded fallback exists for.
+ */
+export function shouldFallbackToRecordedDictation(errorType?: string): boolean {
+  if (!errorType) return false;
+  return [
+    'language-not-supported',
+    'service-not-allowed',
+    'start_failed',
+    'recognition-service-not-available',
+    'service-not-available',
+  ].includes(errorType);
+}
+
+export interface AndroidSpeechServiceSupport {
+  /** Package used to start this service; undefined means the system default. */
+  packageName?: string;
+  /** Locales reported by the provider; null when support could not be queried. */
+  supportedLocales: readonly string[] | null;
+  /** Downloaded/offline locales reported by Google's on-device service. */
+  installedLocales: readonly string[] | null;
+}
+
+export interface AndroidSpeechRecognitionPlan {
+  language: string;
+  servicePackage?: string;
+  languageSwitchOptions: AndroidSpeechLanguageSwitchOptions | null;
+}
+
+/**
+ * Rank provider/locale combinations without ever rejecting the selected
+ * language. Some providers omit online locales from `getSupportedLocales()`,
+ * so the default service is still attempted even when the list looks empty.
+ */
+export function buildAndroidSpeechRecognitionPlans(input: {
+  platformOS: string;
+  platformVersion: unknown;
+  selectedLanguage: string;
+  services: readonly AndroidSpeechServiceSupport[];
+}): AndroidSpeechRecognitionPlan[] {
+  const requested = normalizeSpeechLocale(input.selectedLanguage) || 'bn-BD';
+  if (input.platformOS !== 'android') {
+    return [{ language: requested, languageSwitchOptions: null }];
+  }
+
+  const apiLevel = getAndroidApiLevel(input.platformVersion);
+  const plans: AndroidSpeechRecognitionPlan[] = [];
+
+  if (apiLevel !== null && apiLevel >= 34) {
+    const googleService = input.services.find((service) => service.packageName === 'com.google.android.as');
+    const installed = googleService?.installedLocales ?? [];
+    const switchOptions = getAndroidSpeechLanguageSwitchOptions('android', apiLevel, requested, installed);
+    if (switchOptions) {
+      plans.push({
+        language: findCompatibleSpeechLocale(requested, installed) ?? requested,
+        servicePackage: 'com.google.android.as',
+        languageSwitchOptions: switchOptions,
+      });
+    }
+  }
+
+  const ranked = input.services.map((service, index) => {
+    const known = service.supportedLocales !== null;
+    const compatible = known
+      ? findCompatibleSpeechLocale(requested, service.supportedLocales ?? [])
+      : null;
+    // Keep the system default first, as before. Provider lists are hints and
+    // the default online service often supports more locales than it reports.
+    const rank = service.packageName === undefined
+      ? 0
+      : compatible
+        ? 1
+        : !known
+          ? 2
+          : 3;
+    return { service, index, compatible, rank };
+  }).sort((a, b) => a.rank - b.rank || a.index - b.index);
+
+  for (const { service, compatible } of ranked) {
+    plans.push({
+      language: compatible ?? requested,
+      ...(service.packageName ? { servicePackage: service.packageName } : {}),
+      languageSwitchOptions: null,
+    });
+  }
+
+  if (plans.length === 0) {
+    plans.push({ language: requested, languageSwitchOptions: null });
+  }
+
+  const seen = new Set<string>();
+  return plans.filter((plan) => {
+    const key = `${plan.servicePackage ?? 'default'}|${plan.language.toLowerCase()}|${plan.languageSwitchOptions ? 'switch' : 'single'}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 function getPlatformVersion(): unknown {
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     return require('react-native')?.Platform?.Version;
   } catch {
     return undefined;
@@ -91,7 +300,6 @@ export function supportsNativeContinuousRecognition(
 
 function getPlatformOS(): string {
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const rn = require('react-native');
     if (rn?.Platform?.OS) {
       return rn.Platform.OS;
@@ -105,7 +313,6 @@ function getPlatformOS(): string {
 
 function getSpeechModule() {
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     return require('expo-speech');
   } catch {
     return null;
@@ -114,7 +321,6 @@ function getSpeechModule() {
 
 function getSpeechRecognitionModule() {
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const mod = require('expo-speech-recognition');
     return mod?.ExpoSpeechRecognitionModule ?? null;
   } catch {
@@ -472,15 +678,20 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
     stop: () => void,
     cleanup?: () => void,
     finish?: () => void,
-    errorType: string = 'no-speech',
+    errorType: string | (() => string) = 'no-speech',
     timeoutMs: number = callbacks.continuous ? 120000 : 15000,
   ) => {
     clearWatchdog();
     watchdog = setTimeout(() => {
-      try { stop(); } catch { /* recognizer may already be stopped */ }
+      // Remove native listeners before stopping/aborting so a synchronous
+      // error or end event cannot report a second completion for this turn.
       cleanup?.();
-      callbacks.onError?.(errorType);
+      try { stop(); } catch { /* recognizer may already be stopped */ }
+      // Match the terminal error path: onDone runs first so the UI can clear
+      // the native session before onError decides whether to retry through the
+      // recorded-audio fallback.
       finish?.();
+      callbacks.onError?.(typeof errorType === 'function' ? errorType() : errorType);
     }, timeoutMs);
   };
   const nativeModule = getSpeechRecognitionModule();
@@ -492,20 +703,36 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
     let finished = false;
     let cancelRequested = false;
     let hasReceivedTranscript = false;
+    let retryingWithFallback = false;
     let restartTimer: ReturnType<typeof setTimeout> | null = null;
-    let recognitionLanguage = callbacks.lang ?? 'bn-BD';
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let listenersAttached = false;
+    // True once the current recognizer's start() resolved. The attempt watchdog
+    // uses it to tell a real startup failure from post-start microphone silence.
+    let attemptStarted = false;
+    // Monotonic id for each native recognizer attempt. Listeners capture the
+    // id that was current when they were registered, so a callback already
+    // queued by an abandoned provider cannot finish or fail the retried one.
+    let attemptGeneration = 0;
+    let recognitionLanguage = normalizeSpeechLocale(callbacks.lang ?? 'bn-BD') || 'bn-BD';
+    let recognitionServicePackage: string | undefined;
     let androidLanguageSwitchOptions: AndroidSpeechLanguageSwitchOptions | null = null;
+    let recognitionPlans: AndroidSpeechRecognitionPlan[] | null = null;
+    let planIndex = 0;
     const finish = () => {
       if (finished) return;
       finished = true;
       clearWatchdog();
       if (restartTimer) clearTimeout(restartTimer);
+      if (retryTimer) clearTimeout(retryTimer);
       restartTimer = null;
+      retryTimer = null;
       callbacks.onDone?.();
     };
 
     const subscriptions: Array<{ remove: () => void }> = [];
     const cleanup = () => {
+      listenersAttached = false;
       subscriptions.forEach((sub) => {
         try {
           sub.remove();
@@ -516,213 +743,381 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
       subscriptions.length = 0;
     };
 
+    const currentPlan = (): AndroidSpeechRecognitionPlan => {
+      const plans = recognitionPlans ?? [];
+      return plans[Math.min(planIndex, Math.max(0, plans.length - 1))] ?? {
+        language: recognitionLanguage,
+        languageSwitchOptions: null,
+      };
+    };
+
+    const applyCurrentPlan = () => {
+      const plan = currentPlan();
+      recognitionLanguage = plan.language;
+      recognitionServicePackage = plan.servicePackage;
+      androidLanguageSwitchOptions = plan.languageSwitchOptions;
+    };
+
+    const canAdvanceToFallback = (errorType: string) => {
+      if (finished || cancelRequested || hasReceivedTranscript) return false;
+      if (!['language-not-supported', 'service-not-allowed', 'client', 'start_failed'].includes(errorType)) return false;
+      const plans = recognitionPlans ?? [];
+      return planIndex + 1 < plans.length;
+    };
+
+    const scheduleFallbackAttempt = (reason: string) => {
+      if (!canAdvanceToFallback(reason)) return false;
+      planIndex += 1;
+      retryingWithFallback = true;
+      attemptGeneration += 1;
+      clearWatchdog();
+      if (restartTimer) clearTimeout(restartTimer);
+      if (retryTimer) clearTimeout(retryTimer);
+      restartTimer = null;
+      retryTimer = null;
+      // Detach the abandoned recognizer before aborting. Otherwise a late
+      // `end`/`error` from the previous provider can be mistaken for the next
+      // attempt and silently finish the turn.
+      cleanup();
+      try {
+        nativeModule.abort();
+      } catch {
+        // The previous recognizer may already be closed.
+      }
+      console.warn('[BadboyVoice] Trying the next Android speech provider', {
+        reason,
+        nextService: currentPlan().servicePackage ?? 'system-default',
+        nextLanguage: currentPlan().language,
+      });
+      // Give the previous service time to release the microphone, then
+      // reattach listeners so the retry starts with a clean event history.
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (finished || cancelRequested) return;
+        retryingWithFallback = false;
+        registerNativeListeners();
+        void startCurrentNativeAttempt();
+      }, 300);
+      return true;
+    };
+
     const scheduleNativeRestart = () => {
       if (!shouldRestartContinuousRecognition(Boolean(callbacks.continuous), finished, cancelRequested) || restartTimer) return;
+      clearWatchdog();
+      attemptGeneration += 1;
+      // Detach the finished segment so a late callback cannot fire twice
+      // while the next segment is starting.
+      cleanup();
       restartTimer = setTimeout(() => {
         restartTimer = null;
         if (finished || cancelRequested) return;
-        resetWatchdog(() => nativeModule.abort(), cleanup, finish, 'start_failed', 120000);
-        void invokeSpeechRecognitionStart(() => nativeModule.start({
-          lang: recognitionLanguage,
-          interimResults: true,
-          // Android 13+ supports the platform continuous mode. On older Android,
-          // the end event restarts one-shot recognition without overlapping sessions.
-          continuous: supportsNativeContinuousRecognition(),
-          maxAlternatives: 5,
-          ...(androidLanguageSwitchOptions ?? {}),
-        })).catch((cause: unknown) => {
-          console.warn('[BadboyVoice] Continuous recognition restart failed', {
-            error: cause instanceof Error ? cause.message : String(cause),
-          });
-          finish();
-          callbacks.onError?.('start_failed');
-        });
+        registerNativeListeners();
+        void startCurrentNativeAttempt();
       }, 350);
     };
 
-    const startNative = async () => {
-      // Start the watchdog before locale discovery or permission requests. Both
-      // native calls can stall on some Android speech providers; without this,
-      // the UI can remain in its listening state forever before recognition starts.
-      resetWatchdog(() => nativeModule.abort(), cleanup, finish, 'start_failed');
+    async function startCurrentNativeAttempt(): Promise<void> {
+      if (finished || cancelRequested) return;
+      applyCurrentPlan();
+      attemptStarted = false;
+      // A start that never resolves is a startup failure; once start() resolves,
+      // the same window means the microphone is open but nobody spoke, which
+      // must stay a no-speech result instead of reopening the recorder.
+      resetWatchdog(
+        () => nativeModule.abort(),
+        cleanup,
+        finish,
+        () => (attemptStarted ? NATIVE_SILENCE_TIMEOUT_ERROR : 'start_failed'),
+        callbacks.continuous ? 120000 : 15000,
+      );
       try {
-        // Ask Android's active speech provider which locales it actually supports.
-        // On Android 12 and older this API may be unavailable; in that case keep
-        // the selected locale and let the provider return its normal result/error.
-        let defaultLocaleUnsupported = false;
-        try {
-          if (typeof nativeModule.getSupportedLocales === 'function') {
-            const support = await nativeModule.getSupportedLocales({});
-            if (finished) return;
-            const locales: string[] = Array.isArray(support?.locales) ? support.locales : [];
-            if (locales.length > 0 && !locales.includes(recognitionLanguage)) {
-              const languageBase = recognitionLanguage.split(/[-_]/)[0].toLowerCase();
-              const compatibleLocale =
-                locales.find((locale) => locale.toLowerCase() === languageBase) ??
-                locales.find((locale) => locale.split(/[-_]/)[0].toLowerCase() === languageBase);
-              if (compatibleLocale) {
-                console.warn('[BadboyVoice] Selected locale unavailable; using supported variant', {
-                  requested: recognitionLanguage,
-                  selected: compatibleLocale,
-                });
-                recognitionLanguage = compatibleLocale;
-              } else {
-                defaultLocaleUnsupported = true;
-                console.warn('[BadboyVoice] Selected language is not supported by the default provider; checking the Google on-device fallback', {
-                  requested: recognitionLanguage,
-                  supportedLocaleCount: locales.length,
-                });
-              }
-            }
-          }
-        } catch (localeError) {
-          // Locale discovery is not available on every Android version/provider.
-          console.warn('[BadboyVoice] Could not query supported locales; trying selected locale', {
-            error: localeError instanceof Error ? localeError.message : String(localeError),
-          });
-        }
-
-        // Android 14+ Google on-device recognition can switch between Bengali
-        // and English when both language models are already installed.
-        // If the service or either model is unavailable, retain the selected locale.
-        if (os === 'android' && typeof nativeModule.getSupportedLocales === 'function') {
-          const platformVersion = getPlatformVersion();
-          const apiLevel = typeof platformVersion === 'number'
-            ? platformVersion
-            : Number.parseInt(String(platformVersion), 10);
-          const selectedBase = recognitionLanguage.split(/[-_]/, 1)[0]?.toLowerCase();
-          if (Number.isFinite(apiLevel) && apiLevel >= 34 && (selectedBase === 'bn' || selectedBase === 'en')) {
-            try {
-              const googleSupport = await nativeModule.getSupportedLocales({
-                androidRecognitionServicePackage: 'com.google.android.as',
-              });
-              if (finished) return;
-              const installedLocales: string[] = Array.isArray(googleSupport?.installedLocales)
-                ? googleSupport.installedLocales
-                : [];
-              androidLanguageSwitchOptions = getAndroidSpeechLanguageSwitchOptions(
-                os,
-                platformVersion,
-                recognitionLanguage,
-                installedLocales,
-              );
-              if (androidLanguageSwitchOptions) {
-                const selectedBase = recognitionLanguage.split(/[-_]/, 1)[0]?.toLowerCase();
-                const compatibleGoogleLocale = installedLocales.find(
-                  (locale) => locale.split(/[-_]/, 1)[0]?.toLowerCase() === selectedBase,
-                );
-                if (compatibleGoogleLocale) recognitionLanguage = compatibleGoogleLocale;
-                else androidLanguageSwitchOptions = null;
-              }
-            } catch {
-              androidLanguageSwitchOptions = null;
-            }
-          }
-        }
-
-        if (defaultLocaleUnsupported && !androidLanguageSwitchOptions) {
-          callbacks.onError?.('language-not-supported');
-          finish();
-          return;
-        }
-
-        const perm = await nativeModule.requestPermissionsAsync();
-        if (finished) return;
-        if (!perm.granted) {
-          callbacks.onError?.('permission-denied');
-          finish();
-          return;
-        }
-
-        const resSub = nativeModule.addListener(
-          'result',
-          (event: { results?: Array<{ transcript?: string; confidence?: number }>; isFinal?: boolean }) => {
-            const results = event.results ?? [];
-            if (!results.length) return;
-            const transcript = selectBestRecognitionTranscript(results);
-            const isFinal = event.isFinal ?? false;
-            if (transcript) {
-              hasReceivedTranscript = true;
-              resetWatchdog(() => nativeModule.abort(), cleanup, finish);
-            }
-
-            if (transcript) {
-              const selected = results.find((result) => result?.transcript === transcript);
-              const confidence = typeof selected?.confidence === 'number' && Number.isFinite(selected.confidence)
-                ? selected.confidence
-                : null;
-              callbacks.onConfidence?.(confidence);
-              if (containsWakePhrase(transcript)) {
-                callbacks.onWakeWordDetected?.();
-              }
-              callbacks.onTranscript(transcript, isFinal);
-            }
-
-            if (isFinal && !callbacks.continuous) {
-              try {
-                nativeModule.stop();
-              } catch {
-                // Ignore
-              }
-              cleanup();
-              finish();
-            }
-          },
-        );
-        subscriptions.push(resSub);
-
-        const errSub = nativeModule.addListener('error', (event: { error?: string; message?: string }) => {
-          // Keep diagnostic details in Android logs without logging recognized speech.
-          console.error('[BadboyVoice] Native speech-recognition error', {
-            error: event?.error ?? 'unknown',
-            message: event?.message ?? null,
-            platform: os,
-            language: callbacks.lang ?? 'bn-BD',
-          });
-          // Recover from provider silence/network interruptions in Live Voice mode.
-          // Keep listeners attached and restart only after this recognizer reports its error.
-          const errorType = event?.error ?? 'speech_error';
-          if (callbacks.continuous && !cancelRequested && ['no-speech', 'no_match', 'network', 'speech_timeout'].includes(errorType)) {
-            scheduleNativeRestart();
-            return;
-          }
-          cleanup();
-          if (hasReceivedTranscript && (errorType === 'no-speech' || errorType === 'no_match')) {
-            finish();
-            return;
-          }
-          finish();
-          callbacks.onError?.(errorType);
-        });
-        subscriptions.push(errSub);
-
-        const endSub = nativeModule.addListener('end', () => {
-          if (shouldRestartContinuousRecognition(Boolean(callbacks.continuous), finished, cancelRequested)) {
-            // Android recognizers may terminate a segment after silence/provider limits.
-            // Restart only after the previous native session has emitted end.
-            scheduleNativeRestart();
-            return;
-          }
-          cleanup();
-          finish();
-        });
-        subscriptions.push(endSub);
-
-        resetWatchdog(() => nativeModule.abort(), cleanup, finish);
         // Some native module versions return a promise from start(). Await it so
         // rejected startup errors are caught by this function's error handler.
         await invokeSpeechRecognitionStart(() => nativeModule.start({
           lang: recognitionLanguage,
           interimResults: true,
+          // Android 13+ supports the platform continuous mode. On older Android,
+          // the end event restarts one-shot recognition without overlapping sessions.
           continuous: Boolean(callbacks.continuous && supportsNativeContinuousRecognition()),
           maxAlternatives: 5,
+          ...(recognitionServicePackage && os === 'android' ? { androidRecognitionServicePackage: recognitionServicePackage } : {}),
           ...(androidLanguageSwitchOptions ?? {}),
         }));
+        attemptStarted = true;
+        // Re-arm from the moment the recognizer actually started listening.
+        if (!finished && !cancelRequested) {
+          resetWatchdog(
+            () => nativeModule.abort(),
+            cleanup,
+            finish,
+            NATIVE_SILENCE_TIMEOUT_ERROR,
+            callbacks.continuous ? 120000 : 15000,
+          );
+        }
       } catch (cause) {
+        if (finished || cancelRequested) return;
         console.error('[BadboyVoice] Failed to initialize native speech recognition', {
           error: cause instanceof Error ? cause.message : String(cause),
           platform: os,
-          language: callbacks.lang ?? 'bn-BD',
+          language: recognitionLanguage,
+          service: recognitionServicePackage ?? 'system-default',
+        });
+        if (scheduleFallbackAttempt('start_failed')) return;
+        cleanup();
+        finish();
+        callbacks.onError?.('start_failed');
+      }
+    }
+
+    const readDefaultServicePackage = (): string | undefined => {
+      try {
+        const packageName = nativeModule.getDefaultRecognitionService?.()?.packageName;
+        return typeof packageName === 'string' && packageName.trim() ? packageName.trim() : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+
+    const readAvailableServicePackages = (): string[] => {
+      try {
+        const services = nativeModule.getSpeechRecognitionServices?.();
+        return Array.isArray(services)
+          ? services.filter((pkg): pkg is string => typeof pkg === 'string' && pkg.trim().length > 0)
+          : [];
+      } catch {
+        return [];
+      }
+    };
+
+    const queryProviderLocales = async (
+      servicePackage: string | undefined,
+      allowEmptyAsUnknown: boolean,
+    ): Promise<{ supportedLocales: string[] | null; installedLocales: string[] | null }> => {
+      const apiLevel = getAndroidApiLevel(getPlatformVersion());
+      if (apiLevel === null || apiLevel < 33 || typeof nativeModule.getSupportedLocales !== 'function') {
+        return { supportedLocales: null, installedLocales: null };
+      }
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        const support = await Promise.race([
+          nativeModule.getSupportedLocales(servicePackage ? { androidRecognitionServicePackage: servicePackage } : {}),
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error('locale query timed out')), 1200);
+          }),
+        ]);
+        if (finished) return { supportedLocales: null, installedLocales: null };
+        const installed = Array.isArray(support?.installedLocales)
+          ? support.installedLocales.filter((locale: unknown): locale is string => typeof locale === 'string' && locale.trim().length > 0)
+          : [];
+        const locales = Array.isArray(support?.locales)
+          ? support.locales.filter((locale: unknown): locale is string => typeof locale === 'string' && locale.trim().length > 0)
+          : [];
+        const merged = [...new Set([...locales, ...installed])];
+        if (merged.length === 0 && allowEmptyAsUnknown) {
+          return { supportedLocales: null, installedLocales: installed };
+        }
+        return { supportedLocales: merged, installedLocales: installed };
+      } catch (error) {
+        console.warn('[BadboyVoice] Could not query Android speech provider locales', {
+          service: servicePackage ?? 'system-default',
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return { supportedLocales: null, installedLocales: null };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+
+    const resolveNativePlans = async (): Promise<AndroidSpeechRecognitionPlan[]> => {
+      const requested = normalizeSpeechLocale(callbacks.lang ?? 'bn-BD') || 'bn-BD';
+      if (os !== 'android') {
+        return [{ language: requested, languageSwitchOptions: null }];
+      }
+      const defaultService = readDefaultServicePackage();
+      const availableServices = readAvailableServicePackages();
+      const serviceCandidates = getAndroidSpeechRecognitionServiceCandidates(availableServices);
+      if (defaultService === 'com.google.android.as' && !serviceCandidates.includes('com.google.android.as')) {
+        serviceCandidates.push('com.google.android.as');
+      }
+
+      const services = await Promise.all(serviceCandidates.map(async (servicePackage) => {
+        // For the system default, query the actual default package when known.
+        // Querying `{}` falls back to Android's on-device recognizer, which may
+        // report a different locale set than the online default service.
+        const queryPackage = servicePackage ?? defaultService;
+        const support = await queryProviderLocales(
+          queryPackage,
+          servicePackage === undefined && !defaultService,
+        );
+        return {
+          packageName: servicePackage,
+          supportedLocales: support.supportedLocales,
+          installedLocales: support.installedLocales,
+        };
+      }));
+
+      return buildAndroidSpeechRecognitionPlans({
+        platformOS: os,
+        platformVersion: getPlatformVersion(),
+        selectedLanguage: requested,
+        services,
+      });
+    };
+
+    function registerNativeListeners() {
+      if (listenersAttached) return;
+      listenersAttached = true;
+      const generation = attemptGeneration;
+      const resSub = nativeModule.addListener(
+        'result',
+        (event: { results?: Array<{ transcript?: string; confidence?: number }>; isFinal?: boolean }) => {
+          if (generation !== attemptGeneration || retryingWithFallback || finished || cancelRequested) return;
+          const results = event.results ?? [];
+          if (!results.length) return;
+          const transcript = selectBestRecognitionTranscript(results);
+          const isFinal = event.isFinal ?? false;
+          if (transcript) {
+            hasReceivedTranscript = true;
+            // Continuous voice mode must survive normal pauses between phrases;
+            // one-shot dictation still completes promptly after 15s of silence.
+            resetWatchdog(
+              () => nativeModule.abort(),
+              cleanup,
+              finish,
+              'no-speech',
+              callbacks.continuous ? 120000 : 15000,
+            );
+          }
+
+          if (transcript) {
+            const selected = results.find((result) => result?.transcript === transcript);
+            const confidence = typeof selected?.confidence === 'number' && Number.isFinite(selected.confidence)
+              ? selected.confidence
+              : null;
+            callbacks.onConfidence?.(confidence);
+            if (containsWakePhrase(transcript)) {
+              callbacks.onWakeWordDetected?.();
+            }
+            callbacks.onTranscript(transcript, isFinal);
+          }
+
+          if (isFinal && !callbacks.continuous) {
+            // Detach first: some Android recognizers emit an error/end event
+            // synchronously from stop(), which would otherwise fail a turn that
+            // already delivered its final transcript.
+            cleanup();
+            try {
+              nativeModule.stop();
+            } catch {
+              // Ignore
+            }
+            finish();
+          }
+        },
+      );
+      subscriptions.push(resSub);
+
+      const errSub = nativeModule.addListener('error', (event: { error?: string; message?: string }) => {
+        if (generation !== attemptGeneration || retryingWithFallback || finished || cancelRequested) return;
+        // Keep diagnostic details in Android logs without logging recognized speech.
+        const errorType = event?.error ?? 'speech_error';
+        console.error('[BadboyVoice] Native speech-recognition error', {
+          error: errorType,
+          message: event?.message ?? null,
+          platform: os,
+          language: recognitionLanguage,
+          service: recognitionServicePackage ?? 'system-default',
+        });
+        // A provider that cannot use the selected locale is not a dead end:
+        // retry the next installed service (Google on-device/online) without
+        // showing a false language-not-supported error to the user.
+        if (scheduleFallbackAttempt(errorType)) return;
+        // Recover from provider silence/network interruptions in Live Voice mode.
+        // Keep listeners attached and restart only after this recognizer reports its error.
+        if (callbacks.continuous && !cancelRequested && ['no-speech', 'no_match', 'network', 'speech_timeout'].includes(errorType)) {
+          scheduleNativeRestart();
+          return;
+        }
+        cleanup();
+        if (hasReceivedTranscript && (errorType === 'no-speech' || errorType === 'no_match')) {
+          finish();
+          return;
+        }
+        finish();
+        callbacks.onError?.(errorType);
+      });
+      subscriptions.push(errSub);
+
+      const endSub = nativeModule.addListener('end', () => {
+        if (generation !== attemptGeneration || retryingWithFallback || finished || cancelRequested) return;
+        if (shouldRestartContinuousRecognition(Boolean(callbacks.continuous), finished, cancelRequested)) {
+          // Android recognizers may terminate a segment after silence/provider limits.
+          // Restart only after the previous native session has emitted end.
+          scheduleNativeRestart();
+          return;
+        }
+        cleanup();
+        finish();
+      });
+      subscriptions.push(endSub);
+    }
+
+    const startNative = async () => {
+      // Start the watchdog before provider discovery or permission requests. Both
+      // native calls can stall on some Android speech providers; without this,
+      // the UI can remain in its listening state forever before recognition starts.
+      // The permission dialog is user-paced, so give it a much longer first window
+      // and re-arm a shorter one once permission has been resolved.
+      resetWatchdog(() => nativeModule.abort(), cleanup, finish, 'start_failed', 60000);
+      let permission: { granted?: boolean } | null = null;
+      try {
+        permission = await nativeModule.requestPermissionsAsync();
+      } catch (cause) {
+        if (finished || cancelRequested) return;
+        console.error('[BadboyVoice] Native speech permission request failed', {
+          error: cause instanceof Error ? cause.message : String(cause),
+          platform: os,
+        });
+        cleanup();
+        finish();
+        callbacks.onError?.('permission-denied');
+        return;
+      }
+      if (finished || cancelRequested) return;
+      if (!permission?.granted) {
+        finish();
+        callbacks.onError?.('permission-denied');
+        return;
+      }
+
+      // Provider discovery is bounded by per-service queries; this watchdog is
+      // only a final guard if a native locale API itself never settles.
+      resetWatchdog(() => nativeModule.abort(), cleanup, finish, 'start_failed', 30000);
+      try {
+        recognitionPlans = await resolveNativePlans();
+      } catch (cause) {
+        // Locale discovery is an optimization, never a gate. Always keep one
+        // attempt with the user's selected language.
+        console.warn('[BadboyVoice] Android speech provider discovery failed; trying the selected language', {
+          error: cause instanceof Error ? cause.message : String(cause),
+        });
+        recognitionPlans = [{
+          language: normalizeSpeechLocale(callbacks.lang ?? 'bn-BD') || 'bn-BD',
+          languageSwitchOptions: null,
+        }];
+      }
+      if (finished || cancelRequested) return;
+      try {
+        registerNativeListeners();
+        await startCurrentNativeAttempt();
+      } catch (cause) {
+        // A listener/start failure outside the individual try blocks must not
+        // become an unhandled rejection that leaves the UI spinner running.
+        if (finished || cancelRequested) return;
+        console.error('[BadboyVoice] Failed to start native speech recognition', {
+          error: cause instanceof Error ? cause.message : String(cause),
+          platform: os,
+          language: recognitionLanguage,
         });
         cleanup();
         finish();
@@ -735,13 +1130,17 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
     return () => {
       cancelRequested = true;
       if (restartTimer) clearTimeout(restartTimer);
+      if (retryTimer) clearTimeout(retryTimer);
       restartTimer = null;
+      retryTimer = null;
+      // Detach before aborting so a synchronous native callback cannot report
+      // an error or completion for a turn the user already cancelled.
+      cleanup();
       try {
         nativeModule.abort();
       } catch {
         // Ignore abort error
       }
-      cleanup();
       finish();
     };
   }
@@ -1082,12 +1481,40 @@ export function containsBanglaText(text: string): boolean {
 }
 
 /**
- * Automatic voice selection from the spoken text itself:
- * Bangla text → bn-BD (bn-IN also acceptable), anything else → en-US.
- * The detected text language always wins over default/requested locales.
+ * Automatic voice selection for the primary locales: Bangla text → bn-BD
+ * (bn-IN also acceptable), otherwise → en-US.
  */
 export function detectSpeechVoiceLanguage(text: string): AutoSpeechVoiceLanguage {
   return containsBanglaText(text) ? BANGLA_SPEECH_LANGUAGE : ENGLISH_SPEECH_LANGUAGE;
+}
+
+/**
+ * Resolve the TTS locale without breaking the existing Bangla/English
+ * auto-detection. Any other selected language is honored exactly, because
+ * device TTS engines cannot infer Hindi/French/Arabic text reliably and the
+ * previous English-only fallback made those languages sound wrong.
+ */
+export function resolveSpeechVoiceLanguage(text: string, requestedLanguage?: string): string {
+  const requested = normalizeSpeechLocale(requestedLanguage ?? '');
+  const requestedBase = requested ? getVoiceLanguageGroup(requested) : '';
+
+  // Bangla/English retain the long-standing script auto-detection used by the
+  // quick toggle. Every other selected locale is authoritative: a stray script
+  // sample inside a French/Hindi/Arabic reply must not switch the whole voice.
+  if (!requested) {
+    return containsBanglaText(text) ? BANGLA_SPEECH_LANGUAGE : ENGLISH_SPEECH_LANGUAGE;
+  }
+  if (requestedBase === 'bn') {
+    return containsBanglaText(text)
+      ? (requested === 'bn' ? BANGLA_SPEECH_LANGUAGE : requested)
+      : ENGLISH_SPEECH_LANGUAGE;
+  }
+  if (requestedBase === 'en') {
+    return containsBanglaText(text)
+      ? BANGLA_SPEECH_LANGUAGE
+      : (requested === 'en' ? ENGLISH_SPEECH_LANGUAGE : requested);
+  }
+  return requested;
 }
 
 /** Prefer free cloud TTS; fall back to the existing device/browser TTS on failure. */
@@ -1104,10 +1531,14 @@ export function speak(
     callbacks.onError?.(new Error('পড়ে শোনানোর মতো কোনো লেখা নেই।'));
     return false;
   }
-  // Automatic voice change: pick the voice/language from the text itself,
-  // ignoring any default or requested locale passed as `lang`.
-  void lang;
-  const effectiveLang = detectSpeechVoiceLanguage(clean);
+  const effectiveLang = resolveSpeechVoiceLanguage(clean, lang);
+  // Installed voices are stored per language. Ignore one that belongs to a
+  // different language than the text auto-detected (for example an English
+  // voice while reading a Bangla reply); the system voice for effectiveLang
+  // is the safe choice in that case.
+  const selectedBase = getVoiceLanguageGroup(normalizeSpeechLocale(lang));
+  const effectiveBase = getVoiceLanguageGroup(effectiveLang);
+  const useInstalledVoice = Boolean(voiceIdentifier) && selectedBase === effectiveBase;
   stopSpeaking();
   // Speech playback must not continue unexpectedly after the app moves to background.
   if (getPlatformOS() !== 'web' && getPlatformOS() !== 'node') {
@@ -1169,7 +1600,7 @@ export function speak(
       try {
         speechModule.speak(clean, {
           language: effectiveLang, pitch: 1, rate: 1,
-          ...(voiceIdentifier ? { voice: voiceIdentifier } : {}),
+          ...(useInstalledVoice && voiceIdentifier ? { voice: voiceIdentifier } : {}),
           onStart: () => { if (isCurrent()) callbacks.onStart?.(); },
           onDone: finish, onStopped: finish,
           onError: (error: unknown) => fail(error),
@@ -1181,7 +1612,7 @@ export function speak(
       try {
         const utterance = new SpeechSynthesisUtterance(clean);
         utterance.lang = effectiveLang;
-        if (voiceIdentifier) {
+        if (useInstalledVoice && voiceIdentifier) {
           const selectedVoice = window.speechSynthesis.getVoices().find((voice) => voice.voiceURI === voiceIdentifier || voice.name === voiceIdentifier);
           if (selectedVoice) utterance.voice = selectedVoice;
         }
@@ -1198,7 +1629,7 @@ export function speak(
   void (async () => {
     try {
       // Selected installed voices must use local TTS; cloud TTS cannot guarantee that voice.
-      if (voiceIdentifier) {
+      if (useInstalledVoice) {
         speakLocally();
         return;
       }
