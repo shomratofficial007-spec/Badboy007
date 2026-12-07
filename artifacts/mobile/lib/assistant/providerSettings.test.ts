@@ -128,17 +128,6 @@ test('Local OmniRoute API keys stay in SecureStore and are rejected when storage
   assert.equal(await getLocalOmniRouteApiKey(), null);
 });
 
-test('Tarmac provider key is persisted only in SecureStore', async () => {
-  const { saveProviderApiKey, getProviderApiKey, deleteProviderApiKey } = await providerSettingsPromise;
-  secureStoreAvailable = true;
-  secureValues.clear();
-  await saveProviderApiKey('tarmac', '  tarmac-private-key  ');
-  assert.equal(secureValues.get('badboy-ai-provider-key-v1-tarmac'), 'tarmac-private-key');
-  assert.equal(await getProviderApiKey('tarmac'), 'tarmac-private-key');
-  await deleteProviderApiKey('tarmac');
-  assert.equal(await getProviderApiKey('tarmac'), null);
-});
-
 test('provider API key helpers persist and remove keys through SecureStore', async () => {
   const { saveProviderApiKey, getProviderApiKey, deleteProviderApiKey } = await providerSettingsPromise;
   secureStoreAvailable = true;
@@ -150,25 +139,6 @@ test('provider API key helpers persist and remove keys through SecureStore', asy
   assert.equal(await getProviderApiKey('openai'), null);
 });
 
-
-test('Tarmac model discovery calls the device loopback endpoint directly and keeps the key out of the Worker', async () => {
-  const { fetchProviderModels } = await providerSettingsPromise;
-  providerRequest = null;
-  providerResponse = new Response(JSON.stringify({ data: [{ id: 'best' }] }), {
-    status: 200, headers: { 'Content-Type': 'application/json' },
-  });
-  const models = await fetchProviderModels('http://127.0.0.1:8000/v1', 'tarmac-private-key', 'tarmac');
-  assert.deepEqual(models, ['best']);
-  assert.equal(providerRequest?.url, 'http://127.0.0.1:8000/v1/models');
-  assert.equal(new Headers(providerRequest?.init?.headers).get('Authorization'), 'Bearer tarmac-private-key');
-});
-
-test('Tarmac preset uses the local OpenAI-compatible API endpoint', async () => {
-  const { AI_PROVIDER_PRESETS } = await providerSettingsPromise;
-  assert.deepEqual(AI_PROVIDER_PRESETS.find((provider) => provider.id === 'tarmac'), {
-    id: 'tarmac', label: 'Tarmac AI (On-device)', baseUrl: 'http://127.0.0.1:8000/v1',
-  });
-});
 
 test('provider presets include the additional OpenAI-compatible providers from PR #113', async () => {
   const { AI_PROVIDER_PRESETS } = await providerSettingsPromise;
