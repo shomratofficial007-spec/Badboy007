@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 
-let tarmacKey: string | null = 'provider-key-test';
-
 let fetchHandler: (...args: any[]) => Promise<any> = async () => {
   throw new Error('Unexpected expoFetch call');
 };
@@ -10,6 +8,7 @@ let fileContent = '';
 const requestedFiles: string[] = [];
 let uploadHandler: (...args: any[]) => Promise<any> = async () => ({ status: 201, body: JSON.stringify({ id: '123e4567-e89b-12d3-a456-426614174000', name: 'photo.png', mimeType: 'image/png', size: 9 }) });
 const uploadCalls: any[] = [];
+let chainKeysAvailable = true;
 
 mock.module('expo/fetch', {
   namedExports: { fetch: (...args: any[]) => fetchHandler(...args) },
@@ -35,16 +34,15 @@ mock.module('./ownerJsonRequest.ts', {
 mock.module('./providerSettings.ts', {
   namedExports: {
     AI_PROVIDER_PRESETS: [
-      { id: 'tarmac', label: 'Tarmac AI (On-device)', baseUrl: 'http://127.0.0.1:8000/v1' },
       { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1' },
       { id: 'groq', label: 'Groq', baseUrl: 'https://api.groq.com/openai/v1' },
       { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1' },
       { id: 'gemini', label: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' },
+      { id: 'together', label: 'Together AI', baseUrl: 'https://api.together.xyz/v1' },
     ],
-    getProviderApiKey: async (id: string) => id === 'tarmac' ? tarmacKey : 'provider-key-test',
+    getProviderApiKey: async () => chainKeysAvailable ? 'provider-key-test' : null,
     getLocalOmniRouteApiKey: async () => 'local-key-test',
     normalizeProviderBaseUrl: (value: string) => value.endsWith('/') ? value.slice(0, -1) : value,
-    normalizeTarmacBaseUrl: (value: string) => value.endsWith('/') ? value.slice(0, -1) : value,
   },
 });
 
@@ -82,31 +80,40 @@ function isWorkerRequestUrl(value: string): boolean {
 
 test('streamReply sends owner-authenticated request and parses split SSE frames', async () => {
   const { streamReply } = await apiPromise;
-  let url = '';
-  let sent: any;
-  fetchHandler = async (input, init) => {
-    url = String(input);
-    sent = JSON.parse(String(init.body));
-    assert.equal(authFrom(init), 'Bearer owner-token-test');
-    return streamResponse([
-      'data: {"content":"বাংলা ',
-      'উত্তর"}\n\n',
-      'data: {"content":"সম্পূর্ণ"}\n\n',
-      'data: [DONE]\n\n',
-    ]);
-  };
-  const chunks: string[] = [];
-  await streamReply('হ্যালো', {
-    personality: 'বন্ধুসুলভ',
-    voiceLanguage: 'bn-BD',
-    developerMode: true,
-  } as any, (chunk) => chunks.push(chunk));
-  assert.equal(url, 'https://worker.example/api/assistant/chat');
-  assert.equal(sent.message, 'হ্যালো');
-  assert.equal(sent.developerMode, true);
-  assert.equal(sent.voiceLanguage, 'bn-BD');
-  assert.match(sent.personality, /bn-BD/);
-  assert.deepEqual(chunks, ['বাংলা উত্তর', 'সম্পূর্ণ']);
+  chainKeysAvailable = false;
+  try {
+    let url = '';
+    let sent: any;
+    fetchHandler = async (input, init) => {
+      url = String(input);
+      sent = JSON.parse(String(init.body));
+      assert.equal(authFrom(init), 'Bearer owner-token-test');
+      return streamResponse([
+        'data: {"content":"বাংলা ',
+        'উত্তর"}\n\n',
+        'data: {"content":"সম্পূর্ণ"}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+    };
+    const chunks: string[] = [];
+    await streamReply('হ্যালো', {
+      personality: 'বন্ধুসুলভ',
+      voiceLanguage: 'bn-BD',
+      developerMode: true,
+    } as any, (chunk) => chunks.push(chunk));
+    assert.equal(url, 'https://worker.example/api/assistant/chat');
+    assert.equal(sent.message, 'হ্যালো');
+    assert.equal(sent.developerMode, true);
+    assert.equal(sent.voiceLanguage, 'bn-BD');
+    assert.match(sent.personality, /Language preference: bn-BD/);
+    assert.match(sent.personality, /Reply by default in Bengali \(Bangla\)/);
+    assert.match(sent.personality, /explicitly asks you to reply in a different language/);
+    assert.match(sent.personality, /code, commands, URLs/);
+    assert.match(sent.personality, /Bangla transliteration or a simpler Bangla phrase/);
+    assert.deepEqual(chunks, ['বাংলা উত্তর', 'সম্পূর্ণ']);
+  } finally {
+    chainKeysAvailable = true;
+  }
 });
 
 test('Worker SSE streams fail with a Bangla timeout instead of hanging forever', async () => {
@@ -160,14 +167,19 @@ test('SSE keepalive comments keep a slow agent stage alive until its answer arri
 
 test('streamReply rejects a Worker stream that ends without its completion marker', async () => {
   const { streamReply } = await apiPromise;
-  fetchHandler = async () => streamResponse(['data: {"content":"partial answer"}\n\n']);
-  await assert.rejects(
-    streamReply('hello', { personality: 'helpful', voiceLanguage: 'en-US', developerMode: false } as any, () => undefined),
-    /ended before its completion marker/,
-  );
+  chainKeysAvailable = false;
+  try {
+    fetchHandler = async () => streamResponse(['data: {"content":"partial answer"}\n\n']);
+    await assert.rejects(
+      streamReply('hello', { personality: 'helpful', voiceLanguage: 'en-US', developerMode: false } as any, () => undefined),
+      /ended before its completion marker/,
+    );
+  } finally {
+    chainKeysAvailable = true;
+  }
 });
 
-test('streamReply routes selected-provider traffic through the authenticated Worker', async () => {
+test('streamReply tries Groq first through the authenticated Worker even when OpenAI is selected', async () => {
   const { streamReply } = await apiPromise;
   let url = '';
   let sent: any;
@@ -183,101 +195,39 @@ test('streamReply routes selected-provider traffic through the authenticated Wor
   assert.equal(url, 'https://worker.example/api/assistant/provider-chat');
   assert.equal(headers?.get('Authorization'), 'Bearer owner-token-test');
   assert.equal(headers?.get('X-Provider-Key'), 'provider-key-test');
-  assert.equal(sent.providerId, 'openai');
-  assert.equal(sent.baseUrl, 'https://api.openai.com/v1');
-  assert.equal(sent.model, 'gpt-4o-mini');
+  assert.equal(sent.providerId, 'groq');
+  assert.equal(sent.baseUrl, 'https://api.groq.com/openai/v1');
+  assert.equal(sent.model, 'openai/gpt-oss-20b');
   assert.equal(sent.messages.at(-1).content, 'hello');
   assert.deepEqual(chunks, ['Provider reply']);
 });
 
-test('a fresh install without a Tarmac key uses the authenticated Worker instead of failing the first reply', async () => {
-  const { streamReply } = await apiPromise;
-  tarmacKey = null;
-  try {
-    let url = '';
-    let auth = '';
-    let body: any;
-    fetchHandler = async (input, init) => {
-      url = String(input);
-      auth = new Headers(init?.headers).get('Authorization') ?? '';
-      body = JSON.parse(String(init?.body));
-      return streamResponse([
-        'data: {"content":"Worker reply"}\n\n',
-        'data: [DONE]\n\n',
-      ]);
-    };
-    const chunks: string[] = [];
-    await streamReply('hello', {
-      aiProvider: 'tarmac', aiModel: 'best', aiBaseUrl: 'http://127.0.0.1:8000/v1',
-      personality: 'helpful', voiceLanguage: 'en-US', developerMode: false,
-    } as any, (chunk) => chunks.push(chunk));
-    assert.equal(url, 'https://worker.example/api/assistant/chat');
-    assert.equal(auth, 'Bearer owner-token-test');
-    assert.equal(body.message, 'hello');
-    assert.deepEqual(chunks, ['Worker reply']);
-  } finally {
-    tarmacKey = 'provider-key-test';
-  }
-});
-
-test('agentic chat without a Tarmac key reports the server fallback reason and stays on the Worker', async () => {
-  const { streamAgenticReply } = await apiPromise;
-  tarmacKey = null;
-  try {
-    let url = '';
-    let body: any;
-    fetchHandler = async (input, init) => {
-      url = String(input);
-      body = JSON.parse(String(init?.body));
-      return streamResponse([
-        'data: {"content":"Worker agent reply"}\n\n',
-        'data: [DONE]\n\n',
-      ]);
-    };
-    const routes: any[] = [];
-    const chunks: string[] = [];
-    await streamAgenticReply('hello', {
-      aiProvider: 'tarmac', aiModel: 'best', aiBaseUrl: 'http://127.0.0.1:8000/v1',
-      localOmniRouteEnabled: true,
-      personality: 'helpful', voiceLanguage: 'en-US', developerMode: false,
-    } as any, [], (chunk) => chunks.push(chunk), undefined, undefined, undefined, undefined, (status) => routes.push(status));
-    assert.equal(url, 'https://worker.example/api/assistant/agent');
-    assert.equal(body.provider, undefined);
-    assert.deepEqual(chunks, ['Worker agent reply']);
-    assert.equal(routes[0].route, 'worker');
-    assert.match(routes[0].reason, /Tarmac API Key/);
-  } finally {
-    tarmacKey = 'provider-key-test';
-  }
-});
-
-test('Tarmac chat connects directly to the device loopback endpoint without sending its key to the Worker', async () => {
+test('selected-provider chat injects the live device clock into the Worker-proxied request', async () => {
   const { streamReply } = await apiPromise;
   let url = '';
-  let auth = '';
   let body: any;
   fetchHandler = async (input, init) => {
     url = String(input);
-    auth = new Headers(init?.headers).get('Authorization') ?? '';
     body = JSON.parse(String(init?.body));
     return streamResponse([
-      'data: {"choices":[{"delta":{"content":"Tarmac reply"}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"Provider reply"}}]}\n\n',
       'data: [DONE]\n\n',
     ]);
   };
   const chunks: string[] = [];
   await streamReply('hello', {
-    aiProvider: 'tarmac', aiModel: 'best', aiBaseUrl: 'http://127.0.0.1:8000/v1',
+    aiProvider: 'openai', aiModel: 'gpt-4o-mini', aiBaseUrl: 'https://api.openai.com/v1',
     personality: 'helpful', voiceLanguage: 'fr-FR', developerMode: false,
   } as any, (chunk) => chunks.push(chunk));
-  assert.equal(url, 'http://127.0.0.1:8000/v1/chat/completions');
-  assert.equal(auth, 'Bearer provider-key-test');
+  assert.equal(url, 'https://worker.example/api/assistant/provider-chat');
   assert.match(body.messages[0].content, /Live device clock/);
   assert.match(body.messages[0].content, /Bangla calendar:/);
-  assert.match(body.messages[0].content, /French \(fr-FR\)/);
-  assert.match(body.messages[0].content, /ONLY in French/);
-  assert.deepEqual(chunks, ['Tarmac reply']);
+  assert.match(body.messages[0].content, /Language preference: fr-FR/);
+  assert.match(body.messages[0].content, /Reply by default in French/);
+  assert.match(body.messages[0].content, /explicitly asks you to reply in a different language/);
+  assert.deepEqual(chunks, ['Provider reply']);
 });
+
 test('streamReply rejects a selected-provider stream that ends without its completion marker', async () => {
   const { streamReply } = await apiPromise;
   fetchHandler = async () => streamResponse(['data: {"choices":[{"delta":{"content":"partial answer"}}]}\n\n']);
@@ -305,95 +255,116 @@ test('configured provider streams time out after going silent mid-answer', async
   );
 });
 
-test('selected provider falls back when it accepts a request but does not emit a first token', async () => {
+test('chat chain retries Groq when its first token takes over 12 seconds', async () => {
   const { streamReply } = await apiPromise;
   const providers: string[] = [];
+  let groqAttempts = 0;
   fetchHandler = async (_input, init) => {
     const body = JSON.parse(String(init?.body));
     providers.push(body.providerId);
-    if (body.providerId === 'openai') {
-      const delayed = new ReadableStream<Uint8Array>({
-        start(controller) {
-          setTimeout(() => {
-            try {
-              controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"late primary"}}]}\n\ndata: [DONE]\n\n'));
-              controller.close();
-            } catch { /* The timed-out provider stream may already be cancelled. */ }
-          }, 6_000);
-        },
-      });
-      return new Response(delayed, { headers: { 'Content-Type': 'text/event-stream' } });
+    if (body.providerId === 'groq') {
+      groqAttempts += 1;
+      if (groqAttempts === 1) {
+        const delayed = new ReadableStream<Uint8Array>({
+          start(controller) {
+            setTimeout(() => {
+              try {
+                controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"too late"}}]}\n\ndata: [DONE]\n\n'));
+                controller.close();
+              } catch { /* The timed-out provider stream may already be cancelled. */ }
+            }, 13_000);
+          },
+        });
+        return new Response(delayed, { headers: { 'Content-Type': 'text/event-stream' } });
+      }
     }
     return streamResponse([
-      'data: {"choices":[{"delta":{"content":"fast fallback"}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"Groq retry reply"}}]}\n\n',
       'data: [DONE]\n\n',
     ]);
   };
   const chunks: string[] = [];
   await streamReply('hello', {
-    aiProvider: 'openai',
-    aiModel: 'primary-model',
-    aiBaseUrl: 'https://api.openai.com/v1',
-    aiFallbackProvider: 'groq',
-    aiFallbackModel: 'fallback-model',
     personality: 'helpful',
     voiceLanguage: 'en-US',
     developerMode: false,
   } as any, (chunk) => chunks.push(chunk));
-  assert.deepEqual(providers, ['openai', 'groq']);
-  assert.deepEqual(chunks, ['fast fallback']);
+  assert.deepEqual(providers, ['groq', 'groq']);
+  assert.deepEqual(chunks, ['Groq retry reply']);
 });
 
-test('Tarmac agentic chat stays on-device and applies ordered provider fallbacks before final Tarmac retry', async () => {
-  const { streamAgenticReply } = await apiPromise;
-  const requests: string[] = [];
-  fetchHandler = async (input, init) => {
-    const url = String(input);
-    requests.push(url);
-    const origin = new URL(url).origin;
-    if (origin === 'http://127.0.0.1:8000') return jsonResponse({ error: 'Tarmac unavailable' }, 503);
-    if (origin === 'https://api.groq.com') return jsonResponse({ error: 'Groq unavailable' }, 503);
-    if (origin === 'https://openrouter.ai') return streamResponse([
-      'data: {"choices":[{"delta":{"content":"OpenRouter fallback"}}]}\n\n',
-      'data: [DONE]\n\n',
-    ]);
-    throw new Error('Unexpected route: ' + url);
+test('chat chain does not fall back after Groq has started responding', async () => {
+  const { streamReply } = await apiPromise;
+  const providers: string[] = [];
+  fetchHandler = async (_input, init) => {
+    providers.push(JSON.parse(String(init?.body)).providerId);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'));
+        // Error only after the reader has consumed the first chunk, so the
+        // provider counts as having started responding.
+        setTimeout(() => controller.error(new Error('stream broke mid-answer')), 10);
+      },
+    });
+    return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
   };
   const chunks: string[] = [];
-  await streamAgenticReply('hello', {
-    aiProvider: 'tarmac', aiModel: 'best', aiBaseUrl: 'http://127.0.0.1:8000/v1',
-    personality: 'helpful', voiceLanguage: 'en-US', developerMode: false,
-  } as any, [], (chunk) => chunks.push(chunk));
-  assert.deepEqual(requests, [
-    'http://127.0.0.1:8000/v1/chat/completions',
-    'https://api.groq.com/openai/v1/chat/completions',
-    'https://openrouter.ai/api/v1/chat/completions',
-  ]);
-  assert.deepEqual(chunks, ['OpenRouter fallback']);
+  await assert.rejects(
+    streamReply('hello', { personality: 'helpful', voiceLanguage: 'en-US', developerMode: false } as any, (chunk) => chunks.push(chunk)),
+    /stream broke mid-answer/,
+  );
+  assert.deepEqual(providers, ['groq']);
+  assert.deepEqual(chunks, ['partial']);
 });
 
-test('Tarmac agentic fallback retries Tarmac after Groq, OpenRouter and Gemini fail', async () => {
-  const { streamAgenticReply } = await apiPromise;
-  const requests: string[] = [];
-  fetchHandler = async (input) => {
-    const url = String(input);
-    requests.push(url);
+test('chat chain retries Groq once at the end and then reports every route failed', async () => {
+  const { streamReply } = await apiPromise;
+  const providers: string[] = [];
+  fetchHandler = async (_input, init) => {
+    providers.push(JSON.parse(String(init?.body)).providerId);
     return jsonResponse({ error: 'provider unavailable' }, 503);
   };
-  await assert.rejects(streamAgenticReply('hello', {
-    aiProvider: 'tarmac', aiModel: 'best', aiBaseUrl: 'http://127.0.0.1:8000/v1',
-    personality: 'helpful', voiceLanguage: 'en-US', developerMode: false,
-  } as any, [], () => undefined), /Tarmac → Groq → OpenRouter → Gemini → Tarmac final retry/);
-  assert.deepEqual(requests, [
-    'http://127.0.0.1:8000/v1/chat/completions',
-    'https://api.groq.com/openai/v1/chat/completions',
-    'https://openrouter.ai/api/v1/chat/completions',
-    'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
-    'http://127.0.0.1:8000/v1/chat/completions',
-  ]);
+  await assert.rejects(
+    streamReply('hello', { personality: 'helpful', voiceLanguage: 'en-US', developerMode: false } as any, () => undefined),
+    /Groq → Groq → Gemini → OpenRouter → OpenAI/,
+  );
+  assert.deepEqual(providers, ['groq', 'groq', 'gemini', 'openrouter', 'openai']);
 });
 
-test('streamAgenticReply sends selected provider configuration to the full agentic Worker workflow', async () => {
+test('chat uses Server AI when no chain provider key is saved', async () => {
+  const { streamReply } = await apiPromise;
+  chainKeysAvailable = false;
+  try {
+    let url = '';
+    fetchHandler = async (input) => {
+      url = String(input);
+      return streamResponse(['data: {"content":"Worker reply"}\n\n', 'data: [DONE]\n\n']);
+    };
+    const chunks: string[] = [];
+    await streamReply('hello', { personality: 'helpful', voiceLanguage: 'en-US', developerMode: false } as any, (chunk) => chunks.push(chunk));
+    assert.equal(url, 'https://worker.example/api/assistant/chat');
+    assert.deepEqual(chunks, ['Worker reply']);
+  } finally {
+    chainKeysAvailable = true;
+  }
+});
+
+test('non-chain provider selection keeps its manual provider path', async () => {
+  const { streamReply } = await apiPromise;
+  let sent: any;
+  fetchHandler = async (_input, init) => {
+    sent = JSON.parse(String(init?.body));
+    return streamResponse(['data: {"choices":[{"delta":{"content":"Together reply"}}]}\n\n', 'data: [DONE]\n\n']);
+  };
+  const chunks: string[] = [];
+  await streamReply('hello', { aiProvider: 'together', aiModel: 'meta-llama/Llama-3-70b', aiBaseUrl: 'https://api.together.xyz/v1', personality: 'helpful', voiceLanguage: 'en-US', developerMode: false } as any, (chunk) => chunks.push(chunk));
+  assert.equal(sent.providerId, 'together');
+  assert.equal(sent.model, 'meta-llama/Llama-3-70b');
+  assert.equal(sent.baseUrl, 'https://api.together.xyz/v1');
+  assert.deepEqual(chunks, ['Together reply']);
+});
+
+test('streamAgenticReply tries Groq first with the saved chain key in the full agentic Worker workflow', async () => {
   const { streamAgenticReply } = await apiPromise;
   let sent: any;
   let headers: Headers | undefined;
@@ -411,7 +382,7 @@ test('streamAgenticReply sends selected provider configuration to the full agent
   } as any, [], (chunk) => chunks.push(chunk));
   assert.equal(url, 'https://worker.example/api/assistant/agent');
   assert.equal(headers?.get('X-Provider-Key'), 'provider-key-test');
-  assert.deepEqual(sent.provider, { providerId: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' });
+  assert.deepEqual(sent.provider, { providerId: 'groq', baseUrl: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-20b' });
   assert.equal(sent.mode, 'multi');
   assert.equal(sent.voiceLanguage, 'en-US');
   assert.deepEqual(chunks, ['orchestrated']);
@@ -501,72 +472,98 @@ test('streamAgenticReply sends only validated owner attachment references to the
   );
 });
 
-test('streamAgenticReply uses configured fallback only when primary fails before final text', async () => {
+test('agentic chat chain tries Groq twice, then Gemini, until one answers', async () => {
   const { streamAgenticReply } = await apiPromise;
-  const requests: Array<{ providerId: string; model: string; key: string | null }> = [];
+  const requests: Array<{ providerId: string; model: string; key: string | null; personality: string }> = [];
   fetchHandler = async (_input, init) => {
     const body = JSON.parse(String(init.body));
-    requests.push({ providerId: body.provider?.providerId ?? 'server', model: body.provider?.model ?? '', key: new Headers(init.headers).get('X-Provider-Key') });
-    if (requests.length === 1) return jsonResponse({ error: 'rate limited' }, 429);
-    return streamResponse(['data: {"content":"fallback answer"}\n\n', 'data: [DONE]\n\n']);
+    requests.push({ providerId: body.provider?.providerId ?? 'server', model: body.provider?.model ?? '', key: new Headers(init.headers).get('X-Provider-Key'), personality: body.personality ?? '' });
+    if (body.provider?.providerId === 'gemini') return streamResponse(['data: {"content":"fallback answer"}\n\n', 'data: [DONE]\n\n']);
+    return jsonResponse({ error: 'provider unavailable' }, 503);
   };
   const chunks: string[] = [];
   await streamAgenticReply('hello', {
-    aiProvider: 'openai', aiModel: 'primary-model', aiBaseUrl: 'https://api.openai.com/v1',
-    aiFallbackProvider: 'groq', aiFallbackModel: 'fallback-model',
     personality: 'helpful', voiceLanguage: 'en-US', developerMode: false,
   } as any, [], (chunk) => chunks.push(chunk));
   assert.deepEqual(requests.map(({ providerId, model }) => ({ providerId, model })), [
-    { providerId: 'openai', model: 'primary-model' },
-    { providerId: 'groq', model: 'fallback-model' },
+    { providerId: 'groq', model: 'openai/gpt-oss-20b' },
+    { providerId: 'groq', model: 'openai/gpt-oss-20b' },
+    { providerId: 'gemini', model: 'gemini-2.5-flash' },
   ]);
   assert.ok(requests.every((request) => request.key === 'provider-key-test'));
+  assert.match(requests[0].personality, /Language preference: en-US/);
+  assert.match(requests[0].personality, /Reply by default in English/);
+  assert.match(requests[0].personality, /explicitly asks you to reply in a different language/);
   assert.deepEqual(chunks, ['fallback answer']);
 });
 
-test('Tarmac runs the on-device multi-agent workflow directly with the saved SecureStore key', async () => {
+test('agentic chat chain reaches OpenAI as the last stop', async () => {
   const { streamAgenticReply } = await apiPromise;
-  const calls: Array<{ url: string; auth: string | null; body: any }> = [];
-  fetchHandler = async (input, init) => {
+  const providers: string[] = [];
+  fetchHandler = async (_input, init) => {
     const body = JSON.parse(String(init?.body));
-    const url = String(input);
-    const auth = new Headers(init?.headers).get('Authorization');
-    calls.push({ url, auth, body });
-    if (body.stream) {
-      return streamResponse([
-        'data: {"choices":[{"delta":{"content":"Tarmac agentic answer"}}]}\n\n',
-        'data: [DONE]\n\n',
-      ]);
-    }
-    const system = String(body.messages[0]?.content ?? '');
-    if (system.includes('Badboy Planner')) {
-      return jsonResponse({ choices: [{ message: { content: JSON.stringify({
-        goal: 'পরীক্ষা', steps: [{ id: '1', task: 'অনুরোধ বিশ্লেষণ', success_criteria: 'উত্তর প্রস্তুত' }], risks: [],
-      }) } }] });
-    }
-    if (system.includes('Badboy Tool Calling Agent')) {
-      return jsonResponse({ choices: [{ message: { role: 'assistant', content: 'Tarmac execution result', tool_calls: [] } }] });
-    }
-    if (system.includes('Badboy Reviewer')) {
-      return jsonResponse({ choices: [{ message: { role: 'assistant', content: 'Tarmac review passed' } }] });
-    }
-    throw new Error('Unexpected Tarmac agentic stage');
+    providers.push(body.provider?.providerId ?? 'server');
+    if (body.provider?.providerId === 'openai') return streamResponse(['data: {"content":"OpenAI answer"}\n\n', 'data: [DONE]\n\n']);
+    return jsonResponse({ error: 'provider unavailable' }, 503);
   };
   const chunks: string[] = [];
-  const routes: any[] = [];
-  await streamAgenticReply('hello', {
-    aiProvider: 'tarmac', aiModel: 'best', aiBaseUrl: 'http://127.0.0.1:8000/v1',
-    localOmniRouteEnabled: false, personality: 'helpful', voiceLanguage: 'en-US', developerMode: true,
-  } as any, [], (chunk) => chunks.push(chunk), '', '', [], [], (status) => routes.push(status));
-  assert.equal(calls.length, 4);
-  assert.ok(calls.every((call) => call.url === 'http://127.0.0.1:8000/v1/chat/completions'));
-  assert.ok(calls.every((call) => call.auth === 'Bearer provider-key-test'));
-  assert.ok(calls.every((call) => call.body.model === 'best'));
-  assert.deepEqual(chunks, ['Tarmac agentic answer']);
-  assert.equal(routes[0].provider, 'Tarmac AI');
-  assert.ok(calls.some((call) => String(call.body.messages[0]?.content).includes('Badboy Planner')));
-  assert.ok(calls.some((call) => String(call.body.messages[0]?.content).includes('Badboy Reviewer')));
+  await streamAgenticReply('hello', { personality: 'helpful', voiceLanguage: 'en-US', developerMode: false } as any, [], (chunk) => chunks.push(chunk));
+  assert.deepEqual(providers, ['groq', 'groq', 'gemini', 'openrouter', 'openai']);
+  assert.deepEqual(chunks, ['OpenAI answer']);
 });
+
+test('agentic chat chain times out a stop whose first token takes over its deadline', async () => {
+  const { streamAgenticReply } = await apiPromise;
+  const providers: string[] = [];
+  fetchHandler = async (_input, init) => {
+    const body = JSON.parse(String(init?.body));
+    const providerId = body.provider?.providerId ?? 'server';
+    providers.push(providerId);
+    if (providerId === 'openai') {
+      const delayed = new ReadableStream<Uint8Array>({
+        start(controller) {
+          setTimeout(() => {
+            try {
+              controller.enqueue(new TextEncoder().encode('data: {"content":"too late"}\n\ndata: [DONE]\n\n'));
+              controller.close();
+            } catch { /* The timed-out provider stream may already be cancelled. */ }
+          }, 6_000);
+        },
+      });
+      return new Response(delayed, { headers: { 'Content-Type': 'text/event-stream' } });
+    }
+    return jsonResponse({ error: 'provider unavailable' }, 503);
+  };
+  await assert.rejects(
+    streamAgenticReply('hello', { personality: 'helpful', voiceLanguage: 'en-US', developerMode: false } as any, [], () => undefined),
+    /Groq → Groq → Gemini → OpenRouter → OpenAI/,
+  );
+  assert.deepEqual(providers, ['groq', 'groq', 'gemini', 'openrouter', 'openai']);
+});
+
+test('agentic chat uses Server AI when no chain provider key is saved', async () => {
+  const { streamAgenticReply } = await apiPromise;
+  chainKeysAvailable = false;
+  try {
+    let url = '';
+    let sent: any;
+    fetchHandler = async (input, init) => {
+      url = String(input);
+      sent = JSON.parse(String(init?.body));
+      return streamResponse(['data: {"content":"Worker agent reply"}\n\n', 'data: [DONE]\n\n']);
+    };
+    const routes: any[] = [];
+    const chunks: string[] = [];
+    await streamAgenticReply('hello', { personality: 'helpful', voiceLanguage: 'en-US', developerMode: false } as any, [], (chunk) => chunks.push(chunk), undefined, undefined, undefined, undefined, (status) => routes.push(status));
+    assert.equal(url, 'https://worker.example/api/assistant/agent');
+    assert.equal(sent.provider, undefined);
+    assert.deepEqual(chunks, ['Worker agent reply']);
+    assert.deepEqual(routes, [{ route: 'worker', provider: 'Server AI' }]);
+  } finally {
+    chainKeysAvailable = true;
+  }
+});
+
 test('streamAgenticReply runs every Agentic stage directly through Local OmniRoute and executes tools on-device', async () => {
   const { streamAgenticReply } = await apiPromise;
   const requests: Array<{ url: string; auth: string | null; body: any }> = [];
@@ -823,30 +820,40 @@ test('streamAgenticReply sends owner-authenticated bounded history and consumes 
 
 test('streamReply rejects HTTP errors and provider error events', async () => {
   const { streamReply } = await apiPromise;
-  fetchHandler = async () => jsonResponse({ error: 'owner denied' }, 401);
-  await assert.rejects(
-    streamReply('hello', { personality: '', voiceLanguage: 'en-US' } as any, () => {}),
-    /owner denied/,
-  );
-  fetchHandler = async () => streamResponse(['data: {"error":"upstream failed"}\n\n']);
-  await assert.rejects(
-    streamReply('hello', { personality: '', voiceLanguage: 'en-US' } as any, () => {}),
-    /upstream failed/,
-  );
+  chainKeysAvailable = false;
+  try {
+    fetchHandler = async () => jsonResponse({ error: 'owner denied' }, 401);
+    await assert.rejects(
+      streamReply('hello', { personality: '', voiceLanguage: 'en-US' } as any, () => {}),
+      /owner denied/,
+    );
+    fetchHandler = async () => streamResponse(['data: {"error":"upstream failed"}\n\n']);
+    await assert.rejects(
+      streamReply('hello', { personality: '', voiceLanguage: 'en-US' } as any, () => {}),
+      /upstream failed/,
+    );
+  } finally {
+    chainKeysAvailable = true;
+  }
 });
 
 test('streamReply rejects missing response streams and malformed SSE JSON', async () => {
   const { streamReply } = await apiPromise;
-  fetchHandler = async () => new Response(null, { status: 200 });
-  await assert.rejects(
-    streamReply('hello', { personality: '', voiceLanguage: 'en-US' } as any, () => {}),
-    /response stream is unavailable/,
-  );
-  fetchHandler = async () => streamResponse(['data: {broken json}\n\n']);
-  await assert.rejects(
-    streamReply('hello', { personality: '', voiceLanguage: 'en-US' } as any, () => {}),
-    SyntaxError,
-  );
+  chainKeysAvailable = false;
+  try {
+    fetchHandler = async () => new Response(null, { status: 200 });
+    await assert.rejects(
+      streamReply('hello', { personality: '', voiceLanguage: 'en-US' } as any, () => {}),
+      /response stream is unavailable/,
+    );
+    fetchHandler = async () => streamResponse(['data: {broken json}\n\n']);
+    await assert.rejects(
+      streamReply('hello', { personality: '', voiceLanguage: 'en-US' } as any, () => {}),
+      SyntaxError,
+    );
+  } finally {
+    chainKeysAvailable = true;
+  }
 });
 
 test('streamDeveloperAnalysis returns task metadata and streams analysis chunks', async () => {

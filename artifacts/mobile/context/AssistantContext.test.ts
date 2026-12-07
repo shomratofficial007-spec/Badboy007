@@ -150,7 +150,7 @@ test('AssistantProvider preserves an explicitly saved server provider', async ()
   assert.equal(restored.settings.aiBaseUrl, '');
 });
 
-test('AssistantProvider preserves an explicitly saved tarmac provider', async () => {
+test('AssistantProvider migrates an explicitly saved legacy tarmac provider to Server AI', async () => {
   resetHarness();
   await loadModule();
   loadedState = {
@@ -166,9 +166,9 @@ test('AssistantProvider preserves an explicitly saved tarmac provider', async ()
   await flushEffects();
   const restored = renderProvider();
   assert.equal(restored.ready, true);
-  assert.equal(restored.settings.aiProvider, 'tarmac');
-  assert.equal(restored.settings.aiModel, 'best');
-  assert.equal(restored.settings.aiBaseUrl, 'http://127.0.0.1:8000/v1');
+  assert.equal(restored.settings.aiProvider, 'server');
+  assert.equal(restored.settings.aiModel, 'openrouter/free');
+  assert.equal(restored.settings.aiBaseUrl, '');
 });
 
 test('useAssistant rejects access outside AssistantProvider', async () => {

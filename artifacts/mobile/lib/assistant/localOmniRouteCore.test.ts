@@ -46,7 +46,7 @@ test('free fallback accepts only explicit OpenRouter free model identifiers', ()
   assert.equal(isFreeOpenRouterModel(''), false);
 });
 
-test('selected locale names the response language and strictly excludes other languages', () => {
+test('selected locale names the response language and keeps one pure language', () => {
   assert.equal(resolveLocalResponseLanguage(''), 'Bengali (Bangla)');
   assert.equal(resolveLocalResponseLanguage('bn-BD'), 'Bengali (Bangla)');
   assert.equal(resolveLocalResponseLanguage('en-GB'), 'English');
@@ -54,17 +54,22 @@ test('selected locale names the response language and strictly excludes other la
   assert.equal(resolveLocalResponseLanguage('ar-SA'), 'Arabic');
 
   const bangla = buildSelectedLanguageInstruction('bn-BD');
-  assert.match(bangla, /Bengali \(Bangla\) \(bn-BD\)/);
-  assert.match(bangla, /ONLY in Bengali/);
+  assert.match(bangla, /Language preference: bn-BD/);
+  assert.match(bangla, /Reply by default in Bengali \(Bangla\)/);
+  assert.match(bangla, /explicitly asks you to reply in a different language/);
+  assert.match(bangla, /Never mix multiple languages/);
+  assert.match(bangla, /code, commands, URLs/);
   assert.match(bangla, /Bangla transliteration or a simpler Bangla phrase/);
-  assert.match(bangla, /code, commands, URLs, file paths, API names/);
   assert.doesNotMatch(bangla, /English word/);
 
   const french = buildSelectedLanguageInstruction('fr-FR');
-  assert.match(french, /French \(fr-FR\)/);
-  assert.match(french, /ONLY in French/);
-  assert.match(french, /code, commands, URLs, file paths, API names/);
-  assert.doesNotMatch(french, /English word/);
+  assert.match(french, /Language preference: fr-FR/);
+  assert.match(french, /Reply by default in French/);
+  assert.match(french, /explicitly asks you to reply in a different language/);
+  assert.match(french, /Never mix multiple languages/);
+  assert.match(french, /code, commands, URLs/);
+  assert.match(french, /plain word in that same language/);
+  assert.doesNotMatch(french, /Bangla transliteration/);
 });
 
 test('a non-Bangla locale drives planner, tool, reviewer, and final prompts', async () => {

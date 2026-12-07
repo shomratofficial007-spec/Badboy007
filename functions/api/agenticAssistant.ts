@@ -538,11 +538,12 @@ export function validateAgenticPayload(body: unknown): AgenticValidation {
 }
 
 /**
- * STRICT RULE added at the very top of every system prompt: no language bleeding.
- * Applies to EVERY language (Bengali, English, or any other), not just Bangla/English. Do not weaken.
+ * Language policy at the top of every system prompt: default to the selected
+ * language in pure form, but honor an explicit user request to switch for
+ * that reply. Applies to EVERY language, not just Bangla/English.
  */
-export const STRICT_LANGUAGE_RULE =
-  "STRICT RULE: You must respond ONLY in one pure language — always the user's selected language, whether Bengali, English, or ANY other language. Except for code blocks, inline code, commands, file paths, URLs, API/technical identifiers, and proper nouns, do NOT output any characters from any other language. If you do not know a word in the selected language, use a plain word in that same language instead of foreign characters. Never mix languages in prose.";
+export const LANGUAGE_POLICY_RULE =
+  "LANGUAGE RULE: By default, respond ONLY in the user's selected language, in pure form, even when the user writes in another language. EXCEPTION: If the user explicitly asks you to reply in a specific different language, honor that request for that reply. Never mix multiple languages in prose; code, commands, URLs, file paths, API identifiers, and proper nouns may stay in their original form.";
 
 /**
  * Keep only well-formed BCP-47-ish locales. The value is embedded in model
@@ -586,17 +587,17 @@ function systemPrompt(personality: string, developerMode: boolean, voiceLanguage
   const responseLanguage = resolveResponseLanguage(selected);
   const languageInstruction = [
     `LANGUAGE SETTING: The user has selected "${selected || "bn-BD"}" in the app.`,
-    `You MUST always respond ONLY in ${responseLanguage} (${selected || "bn-BD"}), in pure form, regardless of which language the user writes in (including mixed-language input). Never mix any other language or foreign characters into your prose; code, commands, URLs, file paths, API names, and proper nouns may stay in their original form.`,
+    `By default, answer in ${responseLanguage} (${selected || "bn-BD"}), in pure form, regardless of which language the user writes in (including mixed-language input). If the user explicitly asks you to reply in a different language, reply in that requested language instead. Never mix multiple languages in prose; code, commands, URLs, file paths, API identifiers, and proper nouns may stay in their original form.`,
     responseLanguage === "Bengali (Bangla)"
-      ? "If the user selected Bangla (Bengali, e.g. bn-BD/bn-IN), answer ONLY in pure Bangla even when the user writes in English. If you do not know a Bangla word, use a Bangla transliteration or a simpler Bangla phrase instead of foreign characters."
-      : `Answer ONLY in pure ${responseLanguage}. If you do not know a word in ${responseLanguage}, use a plain word in that same language instead of foreign characters.`,
+      ? "If the user selected Bangla (Bengali, e.g. bn-BD/bn-IN), answer in pure Bangla by default even when the user writes in English, unless the user explicitly asks for another language. If you do not know a Bangla word, use a Bangla transliteration or a simpler Bangla phrase instead of foreign characters."
+      : `Answer in pure ${responseLanguage} by default unless the user explicitly asks for another language. If you do not know a word in ${responseLanguage}, use a plain word in that same language instead of foreign characters.`,
   ].join(" ");
   const developer = developerMode
     ? "Developer mode: help with software architecture, code reasoning, testing, and safe implementation plans. Never claim repository changes, builds, or deployments unless an authorized tool actually completed them."
     : "";
-  // The selected-language instruction is last so a custom personality or a
-  // stale in-app language preference cannot override it.
-  return [STRICT_LANGUAGE_RULE, base, formatTemporalContextForPrompt(), developer, personality.slice(0, 1000), languageInstruction].filter(Boolean).join("\n\n");
+  // Keep the selected-language instruction last so a custom personality or a
+  // stale in-app language preference cannot override the approved policy.
+  return [LANGUAGE_POLICY_RULE, base, formatTemporalContextForPrompt(), developer, personality.slice(0, 1000), languageInstruction].filter(Boolean).join("\n\n");
 }
 
 function modelErrorMessage(payload: CompletionResponse, status: number): string {

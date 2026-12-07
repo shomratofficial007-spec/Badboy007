@@ -7,7 +7,7 @@ import React, {
   useState,
 } from 'react';
 import { readLocalState, persistMessages, persistSettings, removeMemoryNote, storeMemoryNote, updateMemoryNote } from '@/lib/assistant/storage';
-import { DEFAULT_SETTINGS, type AssistantSettings, type ChatMessage, type MemoryNote } from '@/lib/assistant/types';
+import { DEFAULT_SETTINGS, mergeAssistantSettings, type AssistantSettings, type ChatMessage, type MemoryNote } from '@/lib/assistant/types';
 
 interface AssistantContextValue {
   ready: boolean;
@@ -55,7 +55,7 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
         if (!mounted) return;
         setMessagesState(state.messages);
         setMemories(state.memories);
-        setSettings({ ...DEFAULT_SETTINGS, ...state.settings, roadmap: { ...DEFAULT_SETTINGS.roadmap, ...state.settings.roadmap } });
+        setSettings(mergeAssistantSettings(state.settings));
         setStorageError(state.storageError ?? null);
         setReady(true);
       })
@@ -94,7 +94,7 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const updateSettings = useCallback((update: Partial<AssistantSettings>) => {
-    setSettings((current) => ({ ...current, ...update }));
+    setSettings((current) => mergeAssistantSettings({ ...current, ...update }));
   }, []);
 
   const saveMemory = useCallback(

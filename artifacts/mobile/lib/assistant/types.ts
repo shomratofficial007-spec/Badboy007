@@ -29,8 +29,8 @@ export type DeveloperEngineMode = 'native' | 'copilot' | 'auto';
 export type ThemeName = 'badboy' | 'neon' | 'ocean' | 'purple' | 'emerald' | 'sunset' | 'light';
 
 export interface AssistantSettings {
-  /** Fresh installs use the authenticated Worker (Server AI); persisted provider selections remain authoritative. */
-  aiProvider: 'server' | 'tarmac' | 'openai' | 'openrouter' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia' | 'custom';
+  /** Fresh installs use the authenticated Worker (Server AI). The retired on-device provider maps to Server AI on load. */
+  aiProvider: 'server' | 'openai' | 'openrouter' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia' | 'custom';
   aiModel: string;
   aiBaseUrl: string;
   aiFallbackProvider: 'none' | 'openai' | 'openrouter' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia';
@@ -49,15 +49,12 @@ export interface AssistantSettings {
   voiceProcessingConsent: boolean;
   voiceInputEnabled: boolean;
   voiceOutputEnabled: boolean;
-  /** Read each completed text-chat reply aloud when Voice Output is enabled. */
   autoSpeakReplies: boolean;
   wakeWordEnabled: boolean;
   floatingAssistantEnabled: boolean;
   autoSubmitVoice: boolean;
   voiceLanguage: string;
-  /** Installed device/browser TTS voice; null uses the default/cloud voice. */
   voiceIdentifier?: string | null;
-  /** Last selected installed TTS voice for each language family (e.g. en, bn). */
   voiceIdentifiersByLanguage?: Record<string, string>;
   roadmap: {
     webDevelopment: boolean;
@@ -79,8 +76,8 @@ export const DEFAULT_SETTINGS: AssistantSettings = {
   aiProvider: 'server',
   aiModel: 'openrouter/free',
   aiBaseUrl: '',
-  aiFallbackProvider: 'none',
-  aiFallbackModel: '',
+  aiFallbackProvider: 'openrouter',
+  aiFallbackModel: 'openrouter/free',
   localOmniRouteEnabled: false,
   localOmniRouteBaseUrl: '',
   localOmniRouteModel: '',
@@ -116,3 +113,22 @@ export const DEFAULT_SETTINGS: AssistantSettings = {
     localMemoryControls: true,
   },
 };
+
+/** Merge persisted settings; retired `tarmac` maps to Server AI. */
+export function mergeAssistantSettings(
+  partial: Partial<AssistantSettings> & { aiProvider?: string } = {},
+): AssistantSettings {
+  const roadmap = { ...DEFAULT_SETTINGS.roadmap, ...(partial.roadmap ?? {}) };
+  const merged: AssistantSettings = {
+    ...DEFAULT_SETTINGS,
+    ...partial,
+    roadmap,
+    aiProvider: (partial.aiProvider as AssistantSettings['aiProvider']) ?? DEFAULT_SETTINGS.aiProvider,
+  };
+  if (String(partial.aiProvider ?? '') === 'tarmac' || String(merged.aiProvider) === 'tarmac') {
+    merged.aiProvider = 'server';
+    if (!partial.aiModel || partial.aiModel === 'best') merged.aiModel = 'openrouter/free';
+    merged.aiBaseUrl = '';
+  }
+  return merged;
+}

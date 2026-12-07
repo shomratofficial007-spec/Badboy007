@@ -294,8 +294,11 @@ test("onRequestPost - chat reply language honors every selected voice locale", a
     } as any);
     assert.strictEqual(response.status, 200);
     assert.match(systemPrompt, /fr-FR/);
-    assert.match(systemPrompt, /French/);
-    assert.match(systemPrompt, /STRICT RULE/);
+    assert.match(systemPrompt, /By default, answer in French \(fr-FR\)/);
+    assert.match(systemPrompt, /explicitly asks you to reply in a different language/);
+    assert.match(systemPrompt, /Never mix multiple languages/);
+    assert.match(systemPrompt, /code, commands, URLs/);
+    assert.match(systemPrompt, /plain word in that same language/);
     assert.doesNotMatch(systemPrompt, /Reply strictly in natural Bangla/);
   } finally {
     globalThis.fetch = originalFetch;
