@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  buildFinalAnswerCandidates,
   evaluateSafeExpression,
   executeAgentTool,
   handleAgenticAssistantRequest,
   normalizeStructuredAgentPlan,
   rankFastModelCandidates,
   selectAgentModels,
+  toGeminiChatMessages,
   validateAgenticPayload,
 } from "./agenticAssistant.ts";
 
@@ -543,6 +545,133 @@ test("fast chat retries a free model when the first model misses the first-token
     assert.ok(attempted.every((item) => item.model === "openrouter/free" || item.model.endsWith(":free")));
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test("final answer candidates order Groq before Gemini before OpenRouter free models", () => {
+  assert.deepEqual(
+    buildFinalAnswerCandidates({
+      groqModel: "openai/gpt-oss-20b",
+      geminiModel: "gemini-3.5-flash-lite",
+      openRouterModels: ["openrouter/free", "paid/model", "meta/llama:free", "openrouter/free"],
+    }),
+    [
+      { provider: "groq", model: "openai/gpt-oss-20b" },
+      { provider: "gemini", model: "gemini-3.5-flash-lite" },
+      { provider: "openrouter", model: "openrouter/free" },
+      { provider: "openrouter", model: "meta/llama:free" },
+    ],
+  );
+  assert.deepEqual(
+    buildFinalAnswerCandidates({ openRouterModels: ["paid/model"] }),
+    [],
+    "a deployment without any free model has no OpenRouter candidate",
+  );
+  assert.deepEqual(
+    buildFinalAnswerCandidates({ groqModel: "openai/gpt-oss-20b", openRouterModels: [] }),
+    [{ provider: "groq", model: "openai/gpt-oss-20b" }],
+  );
+});
+
+test("gemini message conversion keeps text parts and downgrades tool turns", () => {
+  assert.deepEqual(
+    toGeminiChatMessages([
+      { role: "system", content: "rules" },
+      { role: "tool", content: "tool output" },
+      { role: "user", content: [{ type: "text", text: "hello" }, { type: "text", text: "world" }] },
+    ]),
+    [
+      { role: "system", content: "rules" },
+      { role: "user", content: "tool output" },
+      { role: "user", content: "hello\nworld" },
+    ],
+  );
+});
+
+test("single-pass chat works with only a Groq key and never calls OpenRouter", async () => {
+  const calls: Array<{ url: string; authorization: string | null; model: string; maxTokens: unknown; body: Record<string, unknown> }> = [];
+  globalThis.fetch = async (input, init) => {
+    const payload = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    calls.push({
+      url: String(input),
+      authorization: new Headers(init?.headers).get("Authorization"),
+      model: String(payload.model),
+      maxTokens: payload.max_completion_tokens,
+      body: payload,
+    });
+    return finalStream();
+  };
+  try {
+    const response = await handleAgenticAssistantRequest(agentRequest({ message: "হ্যালো", mode: "single" }), {
+      GROQ_API_KEY: "groq-server-key",
+    });
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.match(body, /চূড়ান্ত/);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "https://api.groq.com/openai/v1/chat/completions");
+    assert.equal(calls[0].authorization, "Bearer groq-server-key");
+    assert.equal(calls[0].model, "openai/gpt-oss-20b");
+    assert.equal(calls[0].maxTokens, 1400, "Groq uses max_completion_tokens");
+    assert.equal(calls[0].body.max_tokens, undefined);
+    assert.equal(calls[0].body.stream_options, undefined, "OpenRouter-only stream options must not leak to Groq");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("single-pass chat falls back from a rate-limited Groq to Gemini", async () => {
+  const calls: Array<{ url: string; model: string; authorization: string | null; geminiKey: string | null }> = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const payload = JSON.parse(String(init?.body)) as { model: string };
+    const headers = new Headers(init?.headers);
+    calls.push({
+      url,
+      model: payload.model,
+      authorization: headers.get("Authorization"),
+      geminiKey: headers.get("x-goog-api-key"),
+    });
+    if (url.startsWith("https://api.groq.com/")) {
+      return Response.json({ error: { message: "rate limited" } }, { status: 429 });
+    }
+    if (url.startsWith("https://generativelanguage.googleapis.com/")) {
+      return new Response(
+        'data: {"candidates":[{"content":{"parts":[{"text":"ঠিক আছে"}]}}]}\n\n',
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    }
+    throw new Error(`Unexpected provider call: ${url}`);
+  };
+  try {
+    const response = await handleAgenticAssistantRequest(agentRequest({ message: "হ্যালো", mode: "single" }), {
+      OPENROUTER_API_KEY: "openrouter-key",
+      GROQ_API_KEY: "groq-key",
+      GEMINI_API_KEY: "gemini-key",
+    });
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.match(body, /ঠিক আছে/);
+    assert.equal(calls.length, 2, "OpenRouter must not be touched after Gemini answers");
+    assert.equal(calls[0].authorization, "Bearer groq-key");
+    assert.match(calls[1].url, /streamGenerateContent\?alt=sse/);
+    assert.equal(calls[1].geminiKey, "gemini-key");
+    assert.equal(calls[1].authorization, null, "the Groq key must never be sent to Gemini");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("tool and multi-agent modes still require the OpenRouter key", async () => {
+  for (const mode of ["tools", "multi"] as const) {
+    const response = await handleAgenticAssistantRequest(
+      agentRequest({ message: "হ্যালো", mode }),
+      { GROQ_API_KEY: "groq-key", GEMINI_API_KEY: "gemini-key" },
+    );
+    assert.equal(response.status, 503);
+    const payload = await response.json() as { code: string; error: string };
+    assert.equal(payload.code, "AI_NOT_CONFIGURED");
+    assert.match(payload.error, /OpenRouter/);
   }
 });
 

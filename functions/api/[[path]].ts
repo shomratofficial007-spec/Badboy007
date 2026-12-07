@@ -5,7 +5,7 @@ import { authenticatePersonalOwner } from "./personalAuth.ts";
 import { handleDeveloperDataRequest } from "./developerData.ts";
 import { createAgentStorage, type D1Database } from "./agentStorage.ts";
 import { attemptGeminiChatFallback, fetchGeminiChat, getGeminiModel, transcribeAudioWithGemini } from "./geminiProvider.ts";
-import { transcribeAudioWithGroq } from "./groqProvider.ts";
+import { getGroqChatModel, transcribeAudioWithGroq } from "./groqProvider.ts";
 import { handleAgenticAssistantRequest } from "./agenticAssistant.ts";
 import { handleAgentMemorySearchRequest } from "./agentMemory.ts";
 import { handleIntegrationRequest, type IntegrationEnv } from "./integrationHub.ts";
@@ -138,13 +138,6 @@ async function fetchChatWithFreeFallbacks(
 
 type ChatProvider = "openrouter" | "gemini" | "groq";
 
-function getGroqModel(configuredModel?: string): string {
-  const candidate = configuredModel?.trim() || "openai/gpt-oss-20b";
-  return /^[a-zA-Z0-9._/-]{1,120}$/.test(candidate)
-    ? candidate
-    : "openai/gpt-oss-20b";
-}
-
 function shouldFallbackProvider(status: number): boolean {
   return RETRYABLE_UPSTREAM_STATUSES.has(status) || status === 401 || status === 403;
 }
@@ -244,7 +237,7 @@ export async function fetchChatWithProviderFallbacks(
   }
 
   if (groqApiKey && !signal?.aborted) {
-    const model = getGroqModel(env.GROQ_MODEL);
+    const model = getGroqChatModel(env.GROQ_MODEL);
     try {
       const response = await fetchGroqChat(groqApiKey, messages, model, signal);
       if (response.ok && response.body) {
@@ -1377,7 +1370,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
             : geminiConfigured
               ? getGeminiModel(env.GEMINI_MODEL)
               : groqConfigured
-                ? getGroqModel(env.GROQ_MODEL)
+                ? getGroqChatModel(env.GROQ_MODEL)
                 : OPENROUTER_MODEL_ID,
           fallbackCount: OPENROUTER_FREE_FALLBACKS.length,
         },

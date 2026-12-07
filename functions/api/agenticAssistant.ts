@@ -3,6 +3,8 @@ import { bytesToBase64, loadOwnerAttachments } from "./attachments.ts";
 import type { D1Database } from "./agentStorage.ts";
 import { OPENROUTER_FREE_MODELS, OPENROUTER_FREE_ROUTER } from "./openrouterModels.ts";
 import { buildTemporalContext, formatTemporalContextForPrompt } from "./temporalContext.ts";
+import { fetchGeminiChat, getGeminiModel } from "./geminiProvider.ts";
+import { GROQ_CHAT_COMPLETIONS_URL, getGroqChatModel } from "./groqProvider.ts";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 const [FREE_LIGHTNING, FREE_ULTRA, FREE_FLINT, FREE_PARTICLE] = OPENROUTER_FREE_MODELS;
@@ -18,6 +20,43 @@ const MAX_TOOL_RESULT_CHARS = 4_000;
 
 type ModelLatencyObservation = { averageFirstTokenMs: number; samples: number; failures: number };
 const recentModelLatency = new Map<string, ModelLatencyObservation>();
+
+export type FinalAnswerProvider = "groq" | "gemini" | "openrouter";
+export interface FinalAnswerCandidate {
+  provider: FinalAnswerProvider;
+  model: string;
+}
+
+/** Only the dynamic free router and explicitly free model IDs are allowed on OpenRouter. */
+function isAllowedOpenRouterModel(model: string): boolean {
+  return model === OPENROUTER_FREE_ROUTER || model.endsWith(":free");
+}
+
+/**
+ * Ordered answer-provider candidates for ordinary chat and voice turns.
+ *
+ * Owner-approved order: Groq (fastest first token) → Gemini → OpenRouter's
+ * latency-ranked free models as the last resort. A candidate only exists when
+ * its server-side key is configured, so a single-provider deployment keeps its
+ * current behaviour. Tool/agent and Developer turns keep the existing
+ * OpenRouter chain because their tool-calling format must not change here.
+ */
+export function buildFinalAnswerCandidates(input: {
+  groqModel?: string;
+  geminiModel?: string;
+  openRouterModels?: string[];
+}): FinalAnswerCandidate[] {
+  const candidates: FinalAnswerCandidate[] = [];
+  if (input.groqModel) candidates.push({ provider: "groq", model: getGroqChatModel(input.groqModel) });
+  if (input.geminiModel) candidates.push({ provider: "gemini", model: getGeminiModel(input.geminiModel) });
+  for (const model of input.openRouterModels ?? []) {
+    if (!isAllowedOpenRouterModel(model)) continue;
+    candidates.push({ provider: "openrouter", model });
+  }
+  return candidates.filter((candidate, index) =>
+    candidates.findIndex((item) => item.provider === candidate.provider && item.model === candidate.model) === index,
+  );
+}
 
 export function rankFastModelCandidates(
   preferred: string[],
@@ -588,16 +627,20 @@ export function selectAgentModels(messages: ChatMessage[]): string[] {
 async function requestCompletion(
   apiKey: string,
   messages: ChatMessage[],
-  options: { tools?: boolean; toolDefinitions?: readonly unknown[]; stream?: boolean; maxTokens?: number; responseFormat?: "json_object"; signal?: AbortSignal; timeoutMs?: number; modelOverride?: string; maxAttempts?: number } = {},
+  options: { tools?: boolean; toolDefinitions?: readonly unknown[]; stream?: boolean; maxTokens?: number; responseFormat?: "json_object"; signal?: AbortSignal; timeoutMs?: number; modelOverride?: string; maxAttempts?: number; groq?: boolean } = {},
   provider?: AgenticPayload["provider"],
 ): Promise<Response> {
   let lastStatus = 503;
   const models = (options.modelOverride ? [options.modelOverride] : provider ? [provider.model] : selectAgentModels(messages))
     .slice(0, options.maxAttempts ?? 5);
-  const endpoint = provider ? provider.baseUrl + "/chat/completions" : OPENROUTER_URL;
+  const endpoint = options.groq
+    ? GROQ_CHAT_COMPLETIONS_URL
+    : provider
+      ? provider.baseUrl + "/chat/completions"
+      : OPENROUTER_URL;
   for (const model of models) {
-    // Only the dynamic free router and explicitly free model IDs are allowed.
-    if (!provider && model !== "openrouter/free" && !model.endsWith(":free")) continue;
+    // OpenRouter only serves the dynamic free router and explicitly free model IDs.
+    if (!provider && !options.groq && !isAllowedOpenRouterModel(model)) continue;
     const timeoutController = new AbortController();
     const timeoutHandle = setTimeout(() => timeoutController.abort(), options.timeoutMs ?? 20_000);
     const signal = options.signal
@@ -607,11 +650,13 @@ async function requestCompletion(
     const requestBody = JSON.stringify({
       model,
       messages,
-      max_tokens: options.maxTokens ?? 1800,
+      ...(options.groq
+        ? { max_completion_tokens: options.maxTokens ?? 1800 }
+        : { max_tokens: options.maxTokens ?? 1800 }),
       ...(options.tools ? { tools: options.toolDefinitions ?? TOOL_DEFINITIONS, tool_choice: "auto", parallel_tool_calls: false } : {}),
       ...(options.responseFormat ? { response_format: { type: options.responseFormat } } : {}),
       stream: options.stream === true,
-      ...(options.stream && !provider ? { stream_options: { include_usage: true } } : {}),
+      ...(options.stream && !provider && !options.groq ? { stream_options: { include_usage: true } } : {}),
     });
     const requestHeaders = {
       Authorization: `Bearer ${apiKey}`,
@@ -843,18 +888,95 @@ function parseOpenRouterDeltas(event: string): {
   return { content, done, ...(usage ? { usage } : {}) };
 }
 
+export interface FinalAnswerProviders {
+  groq?: { apiKey: string; model: string };
+  gemini?: { apiKey: string; model: string };
+  /** False when the deployment has no OpenRouter key, so OpenRouter candidates are skipped. */
+  openRouterEnabled?: boolean;
+}
+
+/**
+ * Flatten chat messages into the plain-text shape Gemini's REST payload expects.
+ * Text parts are preserved; image parts are dropped because this path only
+ * handles ordinary text turns.
+ */
+export function toGeminiChatMessages(
+  messages: ChatMessage[],
+): Array<{ role: "system" | "user" | "assistant"; content: string }> {
+  return messages.map((message) => ({
+    role: message.role === "tool" ? "user" : message.role,
+    content: typeof message.content === "string"
+      ? message.content
+      : (message.content ?? [])
+        .filter((part): part is { type: "text"; text: string } => part.type === "text")
+        .map((part) => part.text)
+        .join("\n"),
+  }));
+}
+
+/** Fetch one final-answer candidate from its own provider. */
+async function requestFinalAnswerCandidate(
+  candidate: FinalAnswerCandidate,
+  context: {
+    apiKey: string;
+    messages: ChatMessage[];
+    signal: AbortSignal;
+    provider?: AgenticPayload["provider"];
+    maxTokens: number;
+    answerProviders?: FinalAnswerProviders;
+  },
+): Promise<Response> {
+  // A user-selected provider keeps its exact previous behaviour.
+  if (context.provider) {
+    return requestCompletion(
+      context.apiKey,
+      context.messages,
+      { stream: true, maxTokens: context.maxTokens, signal: context.signal, timeoutMs: 8_000, modelOverride: candidate.model },
+      context.provider,
+    );
+  }
+  if (candidate.provider === "gemini") {
+    const gemini = context.answerProviders?.gemini;
+    if (!gemini) return jsonResponse({ error: "Gemini is not configured." }, 503);
+    return fetchGeminiChat(gemini.apiKey, toGeminiChatMessages(context.messages), candidate.model, fetch, context.signal);
+  }
+  if (candidate.provider === "groq") {
+    const groq = context.answerProviders?.groq;
+    if (!groq) return jsonResponse({ error: "Groq is not configured." }, 503);
+    // Groq is the fastest candidate, so it gets a shorter connect deadline; a
+    // provider that has not answered by then is skipped for Gemini/OpenRouter.
+    return requestCompletion(
+      groq.apiKey,
+      context.messages,
+      { stream: true, maxTokens: context.maxTokens, signal: context.signal, timeoutMs: 4_000, modelOverride: candidate.model, groq: true },
+    );
+  }
+  return requestCompletion(
+    context.apiKey,
+    context.messages,
+    { stream: true, maxTokens: context.maxTokens, signal: context.signal, timeoutMs: 8_000, modelOverride: candidate.model },
+  );
+}
+
 async function streamFinalAnswer(
   apiKey: string,
   messages: ChatMessage[],
   signal?: AbortSignal,
   provider?: AgenticPayload["provider"],
   maxTokens = 2400,
+  answerProviders?: FinalAnswerProviders,
 ): Promise<Response> {
   const encoder = new TextEncoder();
   const firstTokenTimeoutMs = 5_000;
-  const candidates = provider
-    ? [provider.model]
-    : rankFastModelCandidates(selectAgentModels(messages).slice(0, 3), recentModelLatency);
+  const candidates: FinalAnswerCandidate[] = provider
+    ? [{ provider: "openrouter", model: provider.model }]
+    : buildFinalAnswerCandidates({
+        ...(answerProviders?.groq ? { groqModel: answerProviders.groq.model } : {}),
+        ...(answerProviders?.gemini ? { geminiModel: answerProviders.gemini.model } : {}),
+        openRouterModels: answerProviders?.openRouterEnabled === false
+          ? []
+          : rankFastModelCandidates(selectAgentModels(messages).slice(0, 3), recentModelLatency),
+      });
   let closed = false;
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -871,7 +993,12 @@ async function streamFinalAnswer(
       };
       let lastError = "No fast model returned a response.";
       for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex += 1) {
-        const model = candidates[candidateIndex];
+        const candidate = candidates[candidateIndex];
+        const model = candidate.model;
+        // Keep OpenRouter's latency bookkeeping keyed by model id exactly as
+        // before; other providers get a namespaced label so the ranking of
+        // OpenRouter free models is never polluted by Groq/Gemini timings.
+        const modelLabel = candidate.provider === "openrouter" ? model : `${candidate.provider}:${model}`;
         const attemptController = new AbortController();
         const attemptSignal = signal
           ? AbortSignal.any([signal, attemptController.signal])
@@ -883,16 +1010,18 @@ async function streamFinalAnswer(
         let pending = "";
         const startedAt = Date.now();
         try {
-          const upstream = await requestCompletion(
+          const upstream = await requestFinalAnswerCandidate(candidate, {
             apiKey,
             messages,
-            { stream: true, maxTokens, signal: attemptSignal, timeoutMs: 8_000, modelOverride: model },
+            signal: attemptSignal,
             provider,
-          );
+            maxTokens,
+            answerProviders,
+          });
           if (!upstream.ok || !upstream.body) {
             const body = await upstream.json().catch(() => ({})) as CompletionResponse;
             lastError = modelErrorMessage(body, upstream.status);
-            recordModelFailure(model);
+            recordModelFailure(modelLabel);
             if (![400, 404, 408, 429, 500, 502, 503, 504].includes(upstream.status)) break;
             continue;
           }
@@ -907,11 +1036,12 @@ async function streamFinalAnswer(
             for (const content of parsed.content) {
               if (!emittedContent) {
                 firstTokenMs = Date.now() - startedAt;
-                recordModelFirstToken(model, firstTokenMs);
+                recordModelFirstToken(modelLabel, firstTokenMs);
                 console.info(JSON.stringify({
                   component: "badboy-fast-chat",
                   event: "first_token",
-                  model,
+                  model: modelLabel,
+                  provider: candidate.provider,
                   attempt: candidateIndex + 1,
                   firstTokenMs,
                 }));
@@ -978,11 +1108,12 @@ async function streamFinalAnswer(
             closed = true;
             return;
           }
-          recordModelFailure(model);
+          recordModelFailure(modelLabel);
           console.warn(JSON.stringify({
             component: "badboy-fast-chat",
             event: "model_fallback",
-            model,
+            model: modelLabel,
+            provider: candidate.provider,
             attempt: candidateIndex + 1,
             reason: lastError.slice(0, 120),
           }));
@@ -1018,7 +1149,14 @@ async function streamFinalAnswer(
   });
 }
 
-export interface AgenticAssistantEnv extends IntegrationEnv { OPENROUTER_API_KEY?: string; AGENT_DB?: D1Database; }
+export interface AgenticAssistantEnv extends IntegrationEnv {
+  OPENROUTER_API_KEY?: string;
+  GEMINI_API_KEY?: string;
+  GEMINI_MODEL?: string;
+  GROQ_API_KEY?: string;
+  GROQ_MODEL?: string;
+  AGENT_DB?: D1Database;
+}
 
 export async function handleAgenticAssistantRequest(request: Request, env: AgenticAssistantEnv, ownerId = ""): Promise<Response> {
   const rawBody = await readRequestBody(request);
@@ -1030,8 +1168,25 @@ export async function handleAgenticAssistantRequest(request: Request, env: Agent
   if (provider && (!suppliedProviderKey || suppliedProviderKey.length > 4096 || /[\r\n]/.test(suppliedProviderKey))) {
     return jsonResponse({ code: "PROVIDER_KEY_REQUIRED", error: "The selected provider API key is missing or invalid." }, 401);
   }
-  const apiKey = provider ? suppliedProviderKey : env.OPENROUTER_API_KEY?.trim();
-  if (!apiKey) return jsonResponse({ code: "AI_NOT_CONFIGURED", error: "OpenRouter is not configured on the server." }, 503);
+  const openRouterKey = env.OPENROUTER_API_KEY?.trim() ?? "";
+  const groqKey = env.GROQ_API_KEY?.trim() ?? "";
+  const geminiKey = env.GEMINI_API_KEY?.trim() ?? "";
+  const apiKey = provider ? suppliedProviderKey : openRouterKey;
+  if (!apiKey && !groqKey && !geminiKey) {
+    return jsonResponse({ code: "AI_NOT_CONFIGURED", error: "Configure at least one server-side AI provider (OpenRouter, Gemini, or Groq)." }, 503);
+  }
+  if (!apiKey && validation.value.mode !== "single") {
+    // Planner/executor/reviewer and tool calling keep the OpenRouter chain, so
+    // those modes still require its key; ordinary chat can run on Groq/Gemini.
+    return jsonResponse({ code: "AI_NOT_CONFIGURED", error: "OpenRouter is required for tool and multi-agent modes." }, 503);
+  }
+  const answerProviders: FinalAnswerProviders | undefined = provider
+    ? undefined
+    : {
+        ...(groqKey ? { groq: { apiKey: groqKey, model: getGroqChatModel(env.GROQ_MODEL) } } : {}),
+        ...(geminiKey ? { gemini: { apiKey: geminiKey, model: getGeminiModel(env.GEMINI_MODEL) } } : {}),
+        openRouterEnabled: Boolean(openRouterKey),
+      };
 
   const { message, personality, voiceLanguage, developerMode, mode, history, enabledPlugins, memoryContext, skillContext, attachments } = validation.value;
   const attachmentParts: ChatContentPart[] = [];
@@ -1174,6 +1329,9 @@ export async function handleAgenticAssistantRequest(request: Request, env: Agent
           requestSignal,
           provider,
           mode === "single" ? 1400 : mode === "tools" ? 1800 : 2400,
+          // Fast/quiet chat and Voice may use Groq → Gemini → OpenRouter.
+          // Developer Mode and tool workflows keep the untouched OpenRouter chain.
+          mode === "single" ? answerProviders : undefined,
         );
         if (!finalResponse.ok || !finalResponse.body) {
           const body = await finalResponse.text();

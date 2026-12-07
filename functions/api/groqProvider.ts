@@ -1,5 +1,20 @@
 const DEFAULT_GROQ_WHISPER_MODEL = "whisper-large-v3";
+const DEFAULT_GROQ_CHAT_MODEL = "openai/gpt-oss-20b";
 const GROQ_TRANSCRIBE_URL = "https://api.groq.com/openai/v1/audio/transcriptions";
+/** OpenAI-compatible Groq chat completions endpoint; the streaming shape matches OpenRouter's. */
+export const GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions";
+
+/**
+ * Resolve the configured Groq chat model. Kept in one place so the ordinary
+ * chat route and the agentic route can never disagree about the model.
+ */
+export function getGroqChatModel(configuredModel?: string): string {
+  const candidate = configuredModel?.trim() || DEFAULT_GROQ_CHAT_MODEL;
+  return /^[a-zA-Z0-9._/-]{1,120}$/.test(candidate)
+    ? candidate
+    : DEFAULT_GROQ_CHAT_MODEL;
+}
+
 
 const GROQ_AUDIO_MIME_TYPES: Record<string, string> = {
   wav: "audio/wav",
