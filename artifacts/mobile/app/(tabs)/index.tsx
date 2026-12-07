@@ -46,6 +46,8 @@ import {
   isDictationAvailable,
   speak,
   stopSpeaking,
+  shouldFallbackToRecordedDictation,
+  shouldUseNativeAndroidDictation,
   shouldStopVoiceRecordingForSilence,
   toggleQuickVoiceLanguage,
   updateVoiceRecordingLifecycle,
@@ -77,6 +79,7 @@ import {
   shouldContinueVoiceSession,
   shouldSpeakAssistantReply,
   shouldExpireWakeWordFollowup,
+  getWakeResumeDecision,
   VOICE_MAX_RECORDING_MS,
   WAKE_WORD_FOLLOWUP_TIMEOUT_MS,
   VOICE_STANDBY_NOTIFICATION_TEXT,
@@ -166,6 +169,12 @@ export default function ChatScreen() {
   const transcriptionInFlightRef = useRef(false);
   const voiceTurnFinalizingRef = useRef(false);
   const voiceCaptureStartingRef = useRef(false);
+  // Set when native Android dictation cannot serve this device/locale; the next
+  // capture attempt must use recorded-audio cloud transcription instead.
+  const forceRecordedVoiceRef = useRef(false);
+  // One-shot timer that retries the failed native turn through the recorded
+  // path; stopping the session must cancel it so it cannot open the microphone.
+  const forceRecordedRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const speechDetectedRef = useRef(false);
   const lastVoiceActivityAtRef = useRef(0);
   const voiceActivityFramesRef = useRef(0);
@@ -324,12 +333,16 @@ export default function ChatScreen() {
       // An effect restart/settings change owns the newer generation; do not
       // let this older resume sequence start a listener for it.
       if (!wakeWordLifecycle.isCurrent(resumeGeneration)) return;
-      if (!wakeWordAllowedRef.current) {
+      // A restored voice session (for example the recorded fallback after a
+      // native error) owns the microphone now. Never let this older wake
+      // resume clear its active flag and cancel the fallback.
+      const decision = getWakeResumeDecision(voiceSessionModeRef.current, wakeWordAllowedRef.current);
+      if (decision === 'session-active') return;
+      if (decision === 'disabled') {
         voiceSessionActiveRef.current = false;
         setWakeWordReady(false);
         return;
       }
-      if (voiceSessionModeRef.current !== null) return;
 
       setWakeWordReady(false);
       const outcome = await runWakeWordRetry({
@@ -391,6 +404,14 @@ export default function ChatScreen() {
     setVoiceSessionMode(mode);
     if (mode !== null) setVoiceStandbyOffline(false);
     voiceSessionActiveRef.current = mode !== null;
+    if (mode === null) {
+      // An explicit stop cancels a pending recorded-fallback retry.
+      forceRecordedVoiceRef.current = false;
+      if (forceRecordedRetryTimerRef.current) {
+        clearTimeout(forceRecordedRetryTimerRef.current);
+        forceRecordedRetryTimerRef.current = null;
+      }
+    }
     clearWakeFollowupTimer();
   }, [clearWakeFollowupTimer]);
 
@@ -440,7 +461,18 @@ export default function ChatScreen() {
   }, []);
 
   const startVoiceCapture = useCallback(async (mode: 'wake' | 'manual' | 'live') => {
-    if (!shouldContinueVoiceConversation(mode, voiceSessionActiveRef.current) || voiceSessionModeRef.current !== mode) return;
+    const forceRecorded = forceRecordedVoiceRef.current;
+    // A native-recognition failure can end the original session while the
+    // wake listener is re-armed. The forced recorded fallback is allowed to
+    // continue that same session, but only if the user has not stopped it.
+    if (!shouldContinueVoiceConversation(mode, voiceSessionActiveRef.current, forceRecorded) || voiceSessionModeRef.current !== mode) {
+      // The session was stopped or superseded, so discard the fallback request
+      // instead of arming an unrelated future capture.
+      forceRecordedVoiceRef.current = false;
+      return;
+    }
+    forceRecordedVoiceRef.current = false;
+    if (forceRecorded) voiceSessionActiveRef.current = true;
     if (
       voiceCaptureStartingRef.current ||
       transcriptionInFlightRef.current ||
@@ -451,15 +483,17 @@ export default function ChatScreen() {
     voiceCaptureStartingRef.current = true;
     clearWakeFollowupTimer();
     try {
-      if (mode !== 'wake') {
+      if (mode !== 'wake' || forceRecorded) {
         // The offline wake listener owns an AudioRecord; stop it before the
         // conversation recorder opens so only one component owns the mic.
         // This stop shares the wake-word FIFO queue with every effect start.
+        // A wake-triggered turn that fell back from native dictation also needs
+        // this stop because onDone may have re-armed the wake listener.
         await wakeWordLifecycle.enqueueStop().catch(() => undefined);
       }
       const permissionGranted = await ensureVoiceMicrophonePermission();
       if (!permissionGranted) throw new Error(getVoiceErrorMessage('permission_denied'));
-      if (Platform.OS === 'android' && isDictationAvailable()) {
+      if (!forceRecorded && shouldUseNativeAndroidDictation(Platform.OS, selectedLang, isDictationAvailable())) {
         // Android SpeechRecognizer is the single microphone owner in this path.
         // It supplies partial transcripts and its platform VAD; do not open Expo AudioRecorder too.
         voiceConfidenceRef.current = null;
@@ -522,7 +556,23 @@ export default function ChatScreen() {
               }
             });
           },
-          onError: (errorType) => { setError(getVoiceErrorMessage(errorType)); },
+          onError: (errorType) => {
+            if (shouldFallbackToRecordedDictation(errorType)) {
+              // Native Android dictation cannot handle this locale/service on
+              // this device. Restore the active session and reuse the recorded
+              // cloud path so the user gets a transcript instead of an error.
+              forceRecordedVoiceRef.current = true;
+              setVoiceSession(mode);
+              setError(null);
+              if (forceRecordedRetryTimerRef.current) clearTimeout(forceRecordedRetryTimerRef.current);
+              forceRecordedRetryTimerRef.current = setTimeout(() => {
+                forceRecordedRetryTimerRef.current = null;
+                void startVoiceCapture(mode);
+              }, 400);
+              return;
+            }
+            setError(getVoiceErrorMessage(errorType));
+          },
           onDone: () => {
             setListening(false);
             stopDictationRef.current = null;
@@ -836,7 +886,7 @@ export default function ChatScreen() {
     let suggestion = '';
     try {
       await streamReply(
-        `Based only on this user's current message, suggest one concise optional change to my communication style. Return only the suggestion in Bangla. User message: ${lastUserMessage.content}`,
+        `Based only on this user's current message, suggest one concise optional change to my communication style. Return only the suggestion in the language selected in settings (locale: ${settings.voiceLanguage}). User message: ${lastUserMessage.content}`,
         settings,
         (chunk) => { suggestion += chunk; },
       );
@@ -876,7 +926,10 @@ export default function ChatScreen() {
       if (!recordingUri) throw new Error('অডিও রেকর্ডিং সম্পূর্ণ হয়নি। আবার চেষ্টা করুন।');
       if (!speechDetectedRef.current && voiceSessionModeRef.current !== null) throw new Error('পর্যাপ্ত স্পষ্ট কণ্ঠ শনাক্ত হয়নি। মাইক্রোফোনের কাছে থেকে আবার বলুন।');
 
-      const transcript = await transcribeRecordedAudio(recordingUri);
+      // Forward the selected locale so Bangla keeps the Worker's Gemini-first
+      // quality path; getTranscriptionLanguageCode leaves unsupported bases
+      // (for example Cantonese `yue`) to provider auto-detection.
+      const transcript = await transcribeRecordedAudio(recordingUri, selectedLang);
       if (!transcript.trim()) throw new Error('কোনো কথা শনাক্ত করা যায়নি। আবার চেষ্টা করুন।');
       await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
       setListening(false);
@@ -971,6 +1024,11 @@ export default function ChatScreen() {
         clearTimeout(wakeFollowupTimerRef.current);
         wakeFollowupTimerRef.current = null;
       }
+      if (forceRecordedRetryTimerRef.current) {
+        clearTimeout(forceRecordedRetryTimerRef.current);
+        forceRecordedRetryTimerRef.current = null;
+      }
+      forceRecordedVoiceRef.current = false;
       voiceSessionModeRef.current = null;
       voiceSessionActiveRef.current = false;
       if (!audioRecordingStartedRef.current) return;

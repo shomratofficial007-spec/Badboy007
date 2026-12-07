@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ExpoAudio from 'expo-audio';
 import React from 'react';
@@ -11,7 +11,13 @@ import {
   startBrowserRecording,
 } from '@/lib/assistant/browserRecording';
 import type { ChatMessage } from '@/lib/assistant/types';
-import { getVoiceErrorMessage, stopSpeaking } from '@/lib/assistant/voice';
+import {
+  dictateOnce,
+  getVoiceErrorMessage,
+  isDictationAvailable,
+  shouldUseNativeAndroidDictation,
+  stopSpeaking,
+} from '@/lib/assistant/voice';
 import { shouldContinueVoiceConversation } from '@/lib/assistant/voiceConversation';
 
 import {
@@ -93,18 +99,23 @@ jest.mock('react-native-keyboard-controller', () => {
   };
 });
 
+// Shared recorder stub so the recorded-fallback test can assert that the
+// microphone was reopened through the recorded path after native dictation
+// rejected the selected locale.
+const mockAudioRecorder = {
+  isRecording: false,
+  uri: null as string | null,
+  prepareToRecordAsync: jest.fn(async () => {}),
+  record: jest.fn(),
+  stop: jest.fn(async () => {}),
+};
+
 jest.mock('expo-audio', () => ({
   RecordingPresets: { HIGH_QUALITY: { android: {} } },
   getRecordingPermissionsAsync: jest.fn(async () => ({ granted: false })),
   requestRecordingPermissionsAsync: jest.fn(async () => ({ granted: false })),
   setAudioModeAsync: jest.fn(async () => {}),
-  useAudioRecorder: () => ({
-    isRecording: false,
-    uri: null,
-    prepareToRecordAsync: jest.fn(async () => {}),
-    record: jest.fn(),
-    stop: jest.fn(async () => {}),
-  }),
+  useAudioRecorder: () => mockAudioRecorder,
   useAudioRecorderState: () => ({ metering: undefined, isRecording: false }),
 }));
 
@@ -169,6 +180,8 @@ jest.mock('@/lib/assistant/voice', () => ({
   isDictationAvailable: jest.fn(() => false),
   speak: jest.fn(() => true),
   stopSpeaking: jest.fn(async () => {}),
+  shouldUseNativeAndroidDictation: jest.fn(() => false),
+  shouldFallbackToRecordedDictation: jest.fn((errorType?: string) => errorType === 'language-not-supported'),
   shouldStopVoiceRecordingForSilence: jest.fn(() => false),
   toggleQuickVoiceLanguage: jest.fn((code: string) => code),
   updateVoiceRecordingLifecycle: jest.fn(),
@@ -180,6 +193,8 @@ jest.mock('@/lib/assistant/voiceConversation', () => ({
   shouldAutoSubmitVoiceTranscript: jest.fn(() => false),
   shouldAutoSpeakTextReply: jest.fn(() => false),
   shouldContinueVoiceConversation: jest.fn(() => false),
+  getWakeResumeDecision: jest.fn((mode: string | null, allowed: boolean) =>
+    mode !== null ? 'session-active' : allowed ? 'resume' : 'disabled'),
   shouldContinueVoiceSession: jest.fn(() => false),
   shouldSpeakAssistantReply: jest.fn(() => false),
   shouldExpireWakeWordFollowup: jest.fn(() => false),
@@ -497,6 +512,60 @@ describe('ChatScreen UI', () => {
       ).toBeOnTheScreen();
     });
     expect(alertSpy).toHaveBeenCalled();
+  });
+
+  it('retries a locale-rejected native dictation through recorded transcription', async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = 'android';
+    const dictateMock = jest.mocked(dictateOnce);
+    dictateMock.mockClear();
+    mockAudioRecorder.record.mockClear();
+    mockAudioRecorder.prepareToRecordAsync.mockClear();
+    try {
+      jest.mocked(isDictationAvailable).mockReturnValue(true);
+      jest.mocked(shouldUseNativeAndroidDictation).mockReturnValue(true);
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(true);
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockResolvedValue({
+        granted: true,
+      } as never);
+
+      await render(
+        <AssistantMockProvider
+          initialSettings={{ voiceProcessingConsent: true, voiceInputEnabled: true }}
+        >
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+
+      await fireEvent.press(screen.getByLabelText('ভয়েস অন করুন'));
+      await waitFor(() => expect(dictateMock).toHaveBeenCalledTimes(1));
+      expect(dictateMock.mock.calls[0][0]).toMatchObject({ lang: 'bn-BD' });
+
+      // The native recognizer reports a locale/service rejection after its own
+      // onDone teardown, which is exactly the order the real bridge uses.
+      const nativeCallbacks = dictateMock.mock.calls[0][0];
+      await act(async () => {
+        nativeCallbacks.onDone?.();
+        nativeCallbacks.onError?.('language-not-supported');
+      });
+
+      // The turn must continue through the recorded path and reopen only the
+      // recorder, not show a language-not-supported error to the user.
+      await waitFor(() => expect(mockAudioRecorder.record).toHaveBeenCalled(), {
+        timeout: 3000,
+      });
+      expect(mockAudioRecorder.prepareToRecordAsync).toHaveBeenCalled();
+      expect(getVoiceErrorMessage).not.toHaveBeenCalledWith('language-not-supported');
+      expect(screen.getByLabelText('ভয়েস গ্রহণ বন্ধ করুন')).toBeOnTheScreen();
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+      jest.mocked(isDictationAvailable).mockReturnValue(false);
+      jest.mocked(shouldUseNativeAndroidDictation).mockReturnValue(false);
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(false);
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockResolvedValue({
+        granted: false,
+      } as never);
+    }
   });
 
   it('transcribes a Firefox-style recording into the composer', async () => {

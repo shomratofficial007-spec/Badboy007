@@ -28,12 +28,34 @@ export function shouldExpireWakeWordFollowup(
   return mode === 'wake' && !speechDetected;
 }
 
-/** A follow-up capture may restart only while the originating voice session is still active. */
+/**
+ * A follow-up capture may restart only while the originating voice session is
+ * still active. A forced recorded fallback may restart after the native
+ * recognizer already ended the session, as long as the user has not stopped it
+ * (mode is still set).
+ */
 export function shouldContinueVoiceConversation(
   mode: VoiceConversationMode,
   active: boolean,
+  force = false,
 ): boolean {
-  return active && mode !== null;
+  return mode !== null && (active || force);
+}
+
+/**
+ * Decide whether a queued wake-word resume may run. A non-null mode means a
+ * voice session (including the recorded fallback restored after a native
+ * error) owns the microphone, so the stale resume must not clear its active
+ * flag. Returning `disabled` is the only case that may deactivate standby.
+ */
+export type WakeResumeDecision = 'session-active' | 'disabled' | 'resume';
+
+export function getWakeResumeDecision(
+  mode: VoiceConversationMode,
+  wakeWordAllowed: boolean,
+): WakeResumeDecision {
+  if (mode !== null) return 'session-active';
+  return wakeWordAllowed ? 'resume' : 'disabled';
 }
 
 /**

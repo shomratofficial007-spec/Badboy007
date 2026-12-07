@@ -6,7 +6,13 @@ import { handleDeveloperDataRequest } from "./developerData.ts";
 import { createAgentStorage, type D1Database } from "./agentStorage.ts";
 import { attemptGeminiChatFallback, fetchGeminiChat, getGeminiModel, transcribeAudioWithGemini } from "./geminiProvider.ts";
 import { getGroqChatModel, transcribeAudioWithGroq } from "./groqProvider.ts";
-import { handleAgenticAssistantRequest } from "./agenticAssistant.ts";
+import {
+  detectSelectedLanguage,
+  handleAgenticAssistantRequest,
+  normalizeVoiceLanguage,
+  resolveResponseLanguage,
+  STRICT_LANGUAGE_RULE,
+} from "./agenticAssistant.ts";
 import { handleAgentMemorySearchRequest } from "./agentMemory.ts";
 import { handleIntegrationRequest, type IntegrationEnv } from "./integrationHub.ts";
 import { handleAttachmentRequest } from "./attachments.ts";
@@ -418,13 +424,24 @@ async function readJsonBody(
   }
 }
 
-function systemInstruction(personality: string, developerMode: boolean) {
+function systemInstruction(personality: string, developerMode: boolean, voiceLanguage = "") {
+  const selected = detectSelectedLanguage(personality, voiceLanguage) || "bn-BD";
+  const responseLanguage = resolveResponseLanguage(selected);
+  const languageInstruction = [
+    `LANGUAGE SETTING: The user selected "${selected}" in the app.`,
+    `You MUST always respond ONLY in ${responseLanguage} (${selected}), in pure form, regardless of which language the user writes in. Never mix any other language or foreign characters into your prose; code, commands, URLs, file paths, API names, and proper nouns may stay in their original form.`,
+    responseLanguage === "Bengali (Bangla)"
+      ? "If you do not know a Bangla word, use a Bangla transliteration or a simpler Bangla phrase instead of foreign characters."
+      : `If you do not know a word in ${responseLanguage}, use a plain word in that same language instead of foreign characters.`,
+  ].join(" ");
   const base =
-    "You are Badboy, a highly intelligent, polite personal AI assistant with smart reasoning capabilities. Reply strictly in natural Bangla (Bengali) language by default. You also understand Banglish (Bengali written in English alphabet) and English. If the user explicitly speaks or requests English, reply in clear English. For complex questions or tasks, structure your response using these 5 points where appropriate: 1. Direct Answer, 2. Explanation, 3. Sources/Evidence, 4. Limitations, 5. Next Practical Step. When the user asks to play a song or open YouTube, confirm politely in Bangla and state that YouTube search results will open on their device. Never claim that music or video is playing inside the chat unless verified. Ask before sensitive data changes or external actions.";
+    "You are Badboy, a highly intelligent, polite personal AI assistant with smart reasoning capabilities. For complex questions or tasks, structure your response using these 5 points where appropriate: 1. Direct Answer, 2. Explanation, 3. Sources/Evidence, 4. Limitations, 5. Next Practical Step. When the user asks to play a song or open YouTube, confirm politely in the selected language and state that YouTube search results will open on their device. Never claim that music or video is playing inside the chat unless verified. Ask before sensitive data changes or external actions.";
   const developer =
     "Developer Mode Enabled: Assist the user in building, refining, and executing feature development for their Voice Memory Assistant. Parse feature requests across Web Development, Android App & APK Builder, Auto QA, Project Brain, and Self Development. Generate structured step-by-step development plans, detail file paths, write clean TS/TSX code, outline tests/typechecks, and guide GitHub branch & Pull Request workflows without claiming unverified PR creation or automatic production deployments.";
   const custom = personality.trim().slice(0, 1000);
-  return [base, formatTemporalContextForPrompt(), developerMode ? developer : "", custom]
+  // The selected-language instruction comes last so a custom personality or a
+  // stale in-app language preference cannot override it.
+  return [base, formatTemporalContextForPrompt(), developerMode ? developer : "", custom, `${STRICT_LANGUAGE_RULE} ${languageInstruction}`]
     .filter(Boolean)
     .join("\n\n");
 }
@@ -1440,10 +1457,11 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
   const parsedBody = await readJsonBody(request, MAX_CHAT_REQUEST_BYTES);
   if ("response" in parsedBody) return parsedBody.response;
 
-  const { message, personality = "", developerMode = false } = (parsedBody.body ?? {}) as {
+  const { message, personality = "", developerMode = false, voiceLanguage = "" } = (parsedBody.body ?? {}) as {
     message?: unknown;
     personality?: unknown;
     developerMode?: unknown;
+    voiceLanguage?: unknown;
   };
 
   if (
@@ -1451,7 +1469,10 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
     message.trim().length === 0 ||
     message.length > 4000 ||
     typeof personality !== "string" ||
-    typeof developerMode !== "boolean"
+    typeof developerMode !== "boolean" ||
+    typeof voiceLanguage !== "string" ||
+    voiceLanguage.length > 35 ||
+    (voiceLanguage.trim().length > 0 && !normalizeVoiceLanguage(voiceLanguage))
   ) {
     return jsonResponse({ error: "Invalid assistant message payload." }, 400);
   }
@@ -1478,7 +1499,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
     const routed = await fetchChatWithProviderFallbacks(env, [
       {
         role: "system",
-        content: systemInstruction(personality, developerMode),
+        content: systemInstruction(personality, developerMode, normalizeVoiceLanguage(voiceLanguage)),
       },
       { role: "user", content: message.trim() },
     ], upstreamAbort.signal);

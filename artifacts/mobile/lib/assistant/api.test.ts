@@ -104,8 +104,58 @@ test('streamReply sends owner-authenticated request and parses split SSE frames'
   assert.equal(url, 'https://worker.example/api/assistant/chat');
   assert.equal(sent.message, 'হ্যালো');
   assert.equal(sent.developerMode, true);
+  assert.equal(sent.voiceLanguage, 'bn-BD');
   assert.match(sent.personality, /bn-BD/);
   assert.deepEqual(chunks, ['বাংলা উত্তর', 'সম্পূর্ণ']);
+});
+
+test('Worker SSE streams fail with a Bangla timeout instead of hanging forever', async () => {
+  const { streamSseResponse } = await apiPromise;
+  const stalled = new ReadableStream<Uint8Array>({
+    start() {
+      // Keep the stream open without emitting data, like a dead provider socket.
+    },
+  });
+  await assert.rejects(
+    streamSseResponse(new Response(stalled, { status: 200 }), () => undefined, Date.now(), {
+      firstEventMs: 20,
+      idleMs: 20,
+      totalMs: 200,
+    }),
+    /AI উত্তর শুরু হতে দেরি হচ্ছে/,
+  );
+});
+
+test('SSE keepalive comments keep a slow agent stage alive until its answer arrives', async () => {
+  const { streamSseResponse } = await apiPromise;
+  const encoder = new TextEncoder();
+  const heartbeats = [0, 25, 50, 75];
+  const slow = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const delay of heartbeats) {
+        setTimeout(() => {
+          try { controller.enqueue(encoder.encode(': keepalive\n\n')); } catch { /* closed */ }
+        }, delay);
+      }
+      setTimeout(() => {
+        try { controller.enqueue(encoder.encode('data: {"content":"ধীর কিন্তু সচল"}\n\n')); } catch { /* closed */ }
+      }, 100);
+      setTimeout(() => {
+        try {
+          controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+          controller.close();
+        } catch { /* closed */ }
+      }, 120);
+    },
+  });
+  const chunks: string[] = [];
+  await streamSseResponse(
+    new Response(slow, { status: 200 }),
+    (chunk) => chunks.push(chunk),
+    Date.now(),
+    { firstEventMs: 50, idleMs: 80, totalMs: 1_000 },
+  );
+  assert.deepEqual(chunks, ['ধীর কিন্তু সচল']);
 });
 
 test('streamReply rejects a Worker stream that ends without its completion marker', async () => {
@@ -218,12 +268,14 @@ test('Tarmac chat connects directly to the device loopback endpoint without send
   const chunks: string[] = [];
   await streamReply('hello', {
     aiProvider: 'tarmac', aiModel: 'best', aiBaseUrl: 'http://127.0.0.1:8000/v1',
-    personality: 'helpful', voiceLanguage: 'en-US', developerMode: false,
+    personality: 'helpful', voiceLanguage: 'fr-FR', developerMode: false,
   } as any, (chunk) => chunks.push(chunk));
   assert.equal(url, 'http://127.0.0.1:8000/v1/chat/completions');
   assert.equal(auth, 'Bearer provider-key-test');
   assert.match(body.messages[0].content, /Live device clock/);
   assert.match(body.messages[0].content, /Bangla calendar:/);
+  assert.match(body.messages[0].content, /French \(fr-FR\)/);
+  assert.match(body.messages[0].content, /ONLY in French/);
   assert.deepEqual(chunks, ['Tarmac reply']);
 });
 test('streamReply rejects a selected-provider stream that ends without its completion marker', async () => {
@@ -232,6 +284,24 @@ test('streamReply rejects a selected-provider stream that ends without its compl
   await assert.rejects(
     streamReply('hello', { aiProvider: 'openai', aiModel: 'gpt-4o-mini', aiBaseUrl: 'https://api.openai.com/v1', personality: 'helpful', voiceLanguage: 'en-US', developerMode: false } as any, () => undefined),
     /ended before its completion marker/,
+  );
+});
+
+test('configured provider streams time out after going silent mid-answer', async () => {
+  const { streamOpenAICompatibleResponse } = await apiPromise;
+  const stalled = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"start"}}]}\n\n'));
+      // Keep the HTTP stream open without sending the completion marker.
+    },
+  });
+  await assert.rejects(
+    streamOpenAICompatibleResponse(
+      new Response(stalled, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+      () => undefined,
+      { firstTokenMs: 100, idleMs: 20 },
+    ),
+    /stopped sending data/,
   );
 });
 
@@ -343,6 +413,7 @@ test('streamAgenticReply sends selected provider configuration to the full agent
   assert.equal(headers?.get('X-Provider-Key'), 'provider-key-test');
   assert.deepEqual(sent.provider, { providerId: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' });
   assert.equal(sent.mode, 'multi');
+  assert.equal(sent.voiceLanguage, 'en-US');
   assert.deepEqual(chunks, ['orchestrated']);
 });
 

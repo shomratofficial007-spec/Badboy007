@@ -4,7 +4,7 @@ import type { AssistantSettings, ChatAttachmentReference } from '@/lib/assistant
 import { getTranscriptionLanguageCode } from './transcriptionLanguage';
 import { getOwnerToken } from './ownerAuth';
 import { AI_PROVIDER_PRESETS, getLocalOmniRouteApiKey, getProviderApiKey, normalizeProviderBaseUrl, normalizeTarmacBaseUrl } from './providerSettings';
-import { evaluateSafeExpression, isFreeOpenRouterModel, LocalAgenticWorkflowError, normalizeLocalOmniRouteBaseUrl, runLocalAgenticWorkflow, type LocalAgentCompletion, type LocalAgentMessage, type LocalAgentStage } from './localOmniRouteCore';
+import { buildSelectedLanguageInstruction, evaluateSafeExpression, isFreeOpenRouterModel, LocalAgenticWorkflowError, normalizeLocalOmniRouteBaseUrl, runLocalAgenticWorkflow, type LocalAgentCompletion, type LocalAgentMessage, type LocalAgentStage } from './localOmniRouteCore';
 
 // This repository deploys its own Worker; do not send native APK traffic to the
 // unrelated legacy Voice-Memory-Assistant Worker.
@@ -97,10 +97,30 @@ export async function downloadAgentAttachment(reference: ChatAttachmentReference
   throw new Error('এই attachment format Local OmniRoute-এর জন্য সমর্থিত নয়।');
 }
 
-async function streamSseResponse(
+export interface WorkerStreamTimeouts {
+  /** Maximum silence before the first byte arrives. */
+  firstEventMs?: number;
+  /** Maximum silence between later stream chunks. */
+  idleMs?: number;
+  /** Hard limit for the complete stream, including provider/tool work. */
+  totalMs?: number;
+}
+
+const DEFAULT_WORKER_STREAM_TIMEOUTS: Required<WorkerStreamTimeouts> = {
+  // Agent turns may plan or run tools before the first visible token. Idle
+  // detection catches a dead socket; the total ceiling must not cut a healthy
+  // multi-agent run that keeps making progress.
+  firstEventMs: 30_000,
+  idleMs: 45_000,
+  totalMs: 300_000,
+};
+
+/** Consume the Worker SSE stream with bounded waits instead of an indefinite reader.read(). */
+export async function streamSseResponse(
   response: Response,
   onChunk: (chunk: string) => void,
   requestStartedAt = Date.now(),
+  timeouts: WorkerStreamTimeouts = {},
 ) {
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as {
@@ -143,10 +163,42 @@ async function streamSseResponse(
     }
   };
 
+  const firstEventMs = Math.max(1, timeouts.firstEventMs ?? DEFAULT_WORKER_STREAM_TIMEOUTS.firstEventMs);
+  const idleMs = Math.max(1, timeouts.idleMs ?? DEFAULT_WORKER_STREAM_TIMEOUTS.idleMs);
+  const totalMs = Math.max(1, timeouts.totalMs ?? DEFAULT_WORKER_STREAM_TIMEOUTS.totalMs);
+  let receivedAnyBytes = false;
+  const readNext = async (): Promise<ReadableStreamReadResult<Uint8Array>> => {
+    const elapsedMs = Date.now() - requestStartedAt;
+    const remainingTotalMs = totalMs - elapsedMs;
+    if (remainingTotalMs <= 0) {
+      throw new Error('AI উত্তর সময়সীমা ছাড়িয়ে গেছে। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।');
+    }
+    const timeoutMs = Math.min(receivedAnyBytes ? idleMs : firstEventMs, remainingTotalMs);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let outcome: { kind: 'read'; value: ReadableStreamReadResult<Uint8Array> } | { kind: 'timeout' };
+    try {
+      outcome = await Promise.race([
+        reader.read().then((value) => ({ kind: 'read' as const, value })),
+        new Promise<{ kind: 'timeout' }>((resolve) => {
+          timer = setTimeout(() => resolve({ kind: 'timeout' }), timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    if (outcome.kind === 'timeout') {
+      throw new Error(receivedAnyBytes
+        ? 'AI উত্তর আসা মাঝপথে বন্ধ হয়ে গেছে। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।'
+        : 'AI উত্তর শুরু হতে দেরি হচ্ছে। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।');
+    }
+    return outcome.value;
+  };
+
   try {
     while (!complete) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readNext();
       if (done) break;
+      receivedAnyBytes = true;
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split('\n');
       buffer = lines.pop() ?? '';
@@ -178,7 +230,18 @@ async function streamSseResponse(
   }
 }
 
-async function streamOpenAICompatibleResponse(response: Response, onChunk: (chunk: string) => void): Promise<void> {
+export interface ProviderStreamTimeouts {
+  /** Maximum wait for the first visible token. */
+  firstTokenMs?: number;
+  /** Maximum silence between later stream chunks. */
+  idleMs?: number;
+}
+
+export async function streamOpenAICompatibleResponse(
+  response: Response,
+  onChunk: (chunk: string) => void,
+  timeouts: ProviderStreamTimeouts = {},
+): Promise<void> {
   if (!response.ok) {
     const payload = await response.json().catch(() => ({})) as {
       error?: { message?: string } | string;
@@ -196,6 +259,8 @@ async function streamOpenAICompatibleResponse(response: Response, onChunk: (chun
   let complete = false;
   let emittedContent = false;
   const startedAt = Date.now();
+  const firstTokenTimeoutMs = Math.max(1, timeouts.firstTokenMs ?? 5_000);
+  const idleTimeoutMs = Math.max(1, timeouts.idleMs ?? 45_000);
   let firstTokenMs: number | null = null;
   const emitLine = (line: string) => {
     if (!line.startsWith('data:')) return;
@@ -227,18 +292,29 @@ async function streamOpenAICompatibleResponse(response: Response, onChunk: (chun
     while (!complete) {
       let result: ReadableStreamReadResult<Uint8Array>;
       if (!emittedContent) {
-        const remaining = 5_000 - (Date.now() - startedAt);
-        if (remaining <= 0) throw new Error('AI Provider did not emit a first token within 5 seconds.');
+        const remaining = firstTokenTimeoutMs - (Date.now() - startedAt);
+        if (remaining <= 0) throw new Error('AI Provider did not emit a first token in time.');
         let timer: ReturnType<typeof setTimeout> | undefined;
         const outcome = await Promise.race([
           reader.read().then((value) => ({ kind: 'read' as const, value })),
           new Promise<{ kind: 'timeout' }>((resolve) => { timer = setTimeout(() => resolve({ kind: 'timeout' }), remaining); }),
         ]);
         if (timer) clearTimeout(timer);
-        if (outcome.kind === 'timeout') throw new Error('AI Provider did not emit a first token within 5 seconds.');
+        if (outcome.kind === 'timeout') throw new Error('AI Provider did not emit a first token in time.');
         result = outcome.value;
       } else {
-        result = await reader.read();
+        // A provider can keep the HTTP stream open after its first token and
+        // then die silently. Bound the wait so the chat spinner cannot hang.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const outcome = await Promise.race([
+          reader.read().then((value) => ({ kind: 'read' as const, value })),
+          new Promise<{ kind: 'timeout' }>((resolve) => { timer = setTimeout(() => resolve({ kind: 'timeout' }), idleTimeoutMs); }),
+        ]);
+        if (timer) clearTimeout(timer);
+        if (outcome.kind === 'timeout') {
+          throw new Error('AI Provider stopped sending data. Check the internet and try again.');
+        }
+        result = outcome.value;
       }
       if (result.done) break;
       buffer += decoder.decode(result.value, { stream: true }).replace(/\r\n/g, '\n');
@@ -279,7 +355,7 @@ async function streamConfiguredProviderReply(message: string, settings: Assistan
   // the current date or Bengali calendar date.
   const temporalContext = formatDeviceClockForPrompt(buildDeviceClock());
   const messages = [
-    { role: 'system', content: settings.personality + '\n\n' + temporalContext + '\n\nLanguage preference: ' + settings.voiceLanguage + (settings.developerMode ? '\nDeveloper mode is enabled. Preserve existing behavior and explain code changes clearly.' : '') + (memoryContext ? '\n\nRelevant project memory:\n' + memoryContext.slice(0, 5000) : '') + (skillContext ? '\n\nLocal skill guidance:\n' + skillContext.slice(0, 4000) : '') },
+    { role: 'system', content: settings.personality + '\n\n' + temporalContext + (settings.developerMode ? '\nDeveloper mode is enabled. Preserve existing behavior and explain code changes clearly.' : '') + (memoryContext ? '\n\nRelevant project memory:\n' + memoryContext.slice(0, 5000) : '') + (skillContext ? '\n\nLocal skill guidance:\n' + skillContext.slice(0, 4000) : '') + '\n\n' + buildSelectedLanguageInstruction(settings.voiceLanguage) },
     ...history.slice(-8).map(({ role, content }) => ({ role, content: content.slice(0, 3000) })),
     { role: 'user', content: message.trim() },
   ];
@@ -384,11 +460,16 @@ export async function streamReply(
     },
     body: JSON.stringify({
       message,
-      personality: `${settings.personality}\n\nLanguage preference: Reply in the language selected for voice input/output (locale: ${settings.voiceLanguage}). Keep the response in that language unless the user explicitly asks for another language.`,
+      personality: `${settings.personality}\n\nLanguage preference: ${settings.voiceLanguage}.`,
       developerMode: settings.developerMode,
+      voiceLanguage: settings.voiceLanguage,
     }),
   });
-  await streamSseResponse(response, onChunk);
+  // The Worker permits up to 90s of upstream work before its first token and
+  // does not emit keepalive comments on this single-pass route. Give the
+  // client a slightly longer window than the Worker budget instead of cutting
+  // a healthy reply off at the 30s agent default.
+  await streamSseResponse(response, onChunk, Date.now(), { firstEventMs: 100_000 });
 }
 
 function parseLocalToolArguments(rawArguments: string): Record<string, unknown> {
@@ -727,6 +808,9 @@ export async function streamAgenticReply(
         message,
         ...(providerId ? { provider: { providerId, baseUrl, model } } : {}),
         personality: `${personalityWithTemporalContext}\n\nLanguage preference: ${settings.voiceLanguage}.`,
+        // Send the locale explicitly. The Worker validates it and uses it as the
+        // authoritative reply-language setting instead of parsing personality.
+        voiceLanguage: settings.voiceLanguage,
         memoryContext: safeMemoryContext,
         skillContext: safeSkillContext,
         developerMode: settings.developerMode,
@@ -740,7 +824,9 @@ export async function streamAgenticReply(
         })),
       }),
     });
-    await streamSseResponse(response, onText, requestStartedAt);
+    // The Worker emits keepalive comments during planner/executor work. Keep a
+    // generous fallback idle window for networks that buffer comment frames.
+    await streamSseResponse(response, onText, requestStartedAt, { idleMs: 90_000 });
   };
 
   if (selectedProvider === 'tarmac' || (settings.localOmniRouteEnabled && !providerSetupFallbackReason)) {
