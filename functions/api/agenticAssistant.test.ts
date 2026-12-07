@@ -13,6 +13,7 @@ import {
   selectAgentModels,
   toGeminiChatMessages,
   validateAgenticPayload,
+  withConnectDeadline,
 } from "./agenticAssistant.ts";
 
 const originalFetch = globalThis.fetch;
@@ -750,6 +751,70 @@ test("tool and multi-agent modes still require the OpenRouter key", async () => 
     const payload = await response.json() as { code: string; error: string };
     assert.equal(payload.code, "AI_NOT_CONFIGURED");
     assert.match(payload.error, /OpenRouter/);
+  }
+});
+
+test("connect deadline aborts a stalled direct provider but not a live one", async () => {
+  const expired = withConnectDeadline(new AbortController().signal, 5);
+  assert.equal(expired.aborted, false);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(expired.aborted, true, "the deadline must abort a stalled call");
+
+  const upstream = new AbortController();
+  const combined = withConnectDeadline(upstream.signal, 60_000);
+  assert.equal(combined.aborted, false);
+  upstream.abort();
+  assert.equal(combined.aborted, true, "a client disconnect must still abort the provider call");
+
+  const noUpstream = withConnectDeadline(undefined, 60_000);
+  assert.equal(noUpstream.aborted, false);
+});
+
+test("single-pass Gemini replies honour the single-mode token budget", async () => {
+  const bodies: Array<Record<string, unknown>> = [];
+  globalThis.fetch = async (_input, init) => {
+    bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+    return new Response(
+      'data: {"candidates":[{"content":{"parts":[{"text":"ঠিক আছে"}]}}]}\n\ndata: [DONE]\n\n',
+      { headers: { "content-type": "text/event-stream" } },
+    );
+  };
+  try {
+    const response = await handleAgenticAssistantRequest(agentRequest({ message: "হ্যালো", mode: "single" }), {
+      GEMINI_API_KEY: "gemini-key",
+    });
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /ঠিক আছে/);
+    assert.equal(bodies.length, 1);
+    const config = bodies[0].generationConfig as { maxOutputTokens: number };
+    assert.equal(config.maxOutputTokens, 1400, "Gemini must not ignore the single-mode cap");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("an aborted Gemini call falls through to OpenRouter", async () => {
+  const attempted: string[] = [];
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    attempted.push(url);
+    if (url.startsWith("https://generativelanguage.googleapis.com/")) {
+      throw new DOMException("The operation was aborted.", "AbortError");
+    }
+    return finalStream();
+  };
+  try {
+    const response = await handleAgenticAssistantRequest(agentRequest({ message: "হ্যালো", mode: "single" }), {
+      OPENROUTER_API_KEY: "openrouter-key",
+      GEMINI_API_KEY: "gemini-key",
+    });
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.match(body, /চূড়ান্ত/);
+    assert.equal(attempted.length, 2);
+    assert.match(attempted[1], /openrouter\.ai/);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
 

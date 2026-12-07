@@ -7,6 +7,8 @@ import { fetchGeminiChat, getGeminiModel } from "./geminiProvider.ts";
 import { GROQ_CHAT_COMPLETIONS_URL, getGroqChatModel } from "./groqProvider.ts";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
+/** Connect/first-response deadline for the direct Gemini call, matching OpenRouter's. */
+const GEMINI_CONNECT_TIMEOUT_MS = 8_000;
 const [FREE_LIGHTNING, FREE_ULTRA, FREE_FLINT, FREE_PARTICLE] = OPENROUTER_FREE_MODELS;
 const FREE_MODELS = [
   OPENROUTER_FREE_ROUTER,
@@ -935,6 +937,16 @@ export function toGeminiChatMessages(
   }));
 }
 
+/**
+ * Combine a caller's abort signal with a connect deadline. Used for providers
+ * that are called directly (Gemini) instead of through `requestCompletion`, so
+ * a connection that opens but never answers cannot hold the reply hostage.
+ */
+export function withConnectDeadline(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+  const deadline = AbortSignal.timeout(Math.max(1, Math.floor(timeoutMs)));
+  return signal ? AbortSignal.any([signal, deadline]) : deadline;
+}
+
 /** Fetch one final-answer candidate from its own provider. */
 async function requestFinalAnswerCandidate(
   candidate: FinalAnswerCandidate,
@@ -959,7 +971,17 @@ async function requestFinalAnswerCandidate(
   if (candidate.provider === "gemini") {
     const gemini = context.answerProviders?.gemini;
     if (!gemini) return jsonResponse({ error: "Gemini is not configured." }, 503);
-    return fetchGeminiChat(gemini.apiKey, toGeminiChatMessages(context.messages), candidate.model, fetch, context.signal);
+    // Gemini is called directly (no requestCompletion wrapper), so it needs its
+    // own connect deadline and the same reply-length cap as the other
+    // providers; otherwise it would ignore the single-mode token budget.
+    return fetchGeminiChat(
+      gemini.apiKey,
+      toGeminiChatMessages(context.messages),
+      candidate.model,
+      fetch,
+      withConnectDeadline(context.signal, GEMINI_CONNECT_TIMEOUT_MS),
+      context.maxTokens,
+    );
   }
   if (candidate.provider === "groq") {
     const groq = context.answerProviders?.groq;

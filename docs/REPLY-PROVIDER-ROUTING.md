@@ -12,7 +12,7 @@ providers in this order:
 | Order | Provider | Endpoint | Notes |
 | --- | --- | --- | --- |
 | 1 | Groq | `https://api.groq.com/openai/v1/chat/completions` | Fastest first token. Default model `openai/gpt-oss-20b`, overridable with `GROQ_MODEL`. Connect deadline 4 s. |
-| 2 | Gemini | `streamGenerateContent?alt=sse` | Only when `GEMINI_API_KEY` exists. Default model `gemini-3.5-flash-lite`, overridable with `GEMINI_MODEL`. |
+| 2 | Gemini | `streamGenerateContent?alt=sse` | Only when `GEMINI_API_KEY` exists. Default model `gemini-3.5-flash-lite`, overridable with `GEMINI_MODEL`. Connect deadline 8 s, and the same reply-length cap as the other providers (`maxOutputTokens`). |
 | 3 | OpenRouter | `/chat/completions` | Latency-ranked free models (`openrouter/free` and `:free` ids only). Unchanged from before. |
 
 Rules:
@@ -21,8 +21,8 @@ Rules:
   single-provider deployment behaves exactly as before.
 - The first candidate that returns a usable stream wins. A retryable status
   (`400`, `404`, `408`, `429`, `500`, `502`, `503`, `504`), a missing first token
-  within 5 s, a malformed stream, or a network failure moves to the next
-  candidate.
+  within 5 s, a malformed stream, a provider connect deadline (Groq 4 s,
+  Gemini/OpenRouter 8 s), or a network failure moves to the next candidate.
 - A user-selected provider in Settings (`provider` in the request body) is used
   alone and keeps its previous behaviour; the server chain is not entered.
 - If only Groq and/or Gemini are configured (no `OPENROUTER_API_KEY`), ordinary

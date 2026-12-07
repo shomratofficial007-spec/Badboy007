@@ -151,6 +151,7 @@ export async function fetchGeminiChat(
   model = DEFAULT_GEMINI_MODEL,
   fetcher: typeof fetch = fetch,
   signal?: AbortSignal,
+  maxOutputTokens = 8192,
 ): Promise<Response> {
   const selectedModel = model.trim() || DEFAULT_GEMINI_MODEL;
   if (!/^[a-zA-Z0-9._-]{1,100}$/.test(selectedModel)) {
@@ -173,7 +174,7 @@ export async function fetchGeminiChat(
       signal,
       body: JSON.stringify({
         ...payload,
-        generationConfig: { maxOutputTokens: 8192 },
+        generationConfig: { maxOutputTokens: Math.max(1, Math.floor(maxOutputTokens)) },
       }),
     },
   );
