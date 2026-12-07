@@ -18,5 +18,9 @@ export function resolveLanguageName(voiceLanguage: string): string {
  */
 export function buildLanguageInstruction(voiceLanguage: string): string {
   const locale = voiceLanguage.trim() || 'bn-BD';
-  return 'Language preference: ' + locale + '. Reply by default in ' + resolveLanguageName(locale) + ', the language for this locale, in pure form, even if the user writes in another language. If the user explicitly asks you to reply in a different language, follow that request for that reply. Never mix multiple languages in one response.';
+  const language = resolveLanguageName(locale);
+  const fallback = locale.toLowerCase().split(/[-_]/)[0] === 'bn'
+    ? 'If you do not know a Bangla word, use a Bangla transliteration or a simpler Bangla phrase instead of foreign characters.'
+    : `If you do not know a word in ${language}, use a plain word in that same language instead of foreign characters.`;
+  return 'Language preference: ' + locale + '. Reply by default in ' + language + ', in pure form, even if the user writes in another language. If the user explicitly asks you to reply in a different language, follow that request for that reply. Never mix multiple languages in prose; code, commands, URLs, file paths, API identifiers, and proper nouns may stay in their original form. ' + fallback;
 }

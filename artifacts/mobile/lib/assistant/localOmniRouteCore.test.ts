@@ -58,12 +58,18 @@ test('selected locale names the response language and keeps one pure language', 
   assert.match(bangla, /Reply by default in Bengali \(Bangla\)/);
   assert.match(bangla, /explicitly asks you to reply in a different language/);
   assert.match(bangla, /Never mix multiple languages/);
+  assert.match(bangla, /code, commands, URLs/);
+  assert.match(bangla, /Bangla transliteration or a simpler Bangla phrase/);
+  assert.doesNotMatch(bangla, /English word/);
 
   const french = buildSelectedLanguageInstruction('fr-FR');
   assert.match(french, /Language preference: fr-FR/);
   assert.match(french, /Reply by default in French/);
   assert.match(french, /explicitly asks you to reply in a different language/);
   assert.match(french, /Never mix multiple languages/);
+  assert.match(french, /code, commands, URLs/);
+  assert.match(french, /plain word in that same language/);
+  assert.doesNotMatch(french, /Bangla transliteration/);
 });
 
 test('a non-Bangla locale drives planner, tool, reviewer, and final prompts', async () => {

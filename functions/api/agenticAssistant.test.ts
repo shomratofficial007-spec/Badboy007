@@ -415,6 +415,8 @@ test("multi-agent endpoint plans, executes allowlisted tools, reviews, and strea
     assert.match(String(calls[3].messages[0].content), /review notes in Bengali \(Bangla\)/);
     assert.match(String(calls[4].messages[0].content), /LANGUAGE RULE/);
     assert.match(String(calls[4].messages[0].content), /explicitly asks you to reply in a specific different language/);
+    assert.match(String(calls[4].messages[0].content), /code, commands, URLs/);
+    assert.match(String(calls[4].messages[0].content), /Bangla transliteration or a simpler Bangla phrase/);
     assert.equal(calls.every((call) => call.model === "openrouter/free" || call.model.endsWith(":free")), true);
     assert.equal(calls[0].stream, false);
     assert.equal(calls[4].stream, true);

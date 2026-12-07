@@ -435,9 +435,9 @@ function systemInstruction(personality: string, developerMode: boolean, voiceLan
   const responseLanguage = resolveResponseLanguage(selected);
   const languageInstruction = [
     `LANGUAGE SETTING: The user selected "${selected}" in the app.`,
-    `By default, answer in ${responseLanguage} (${selected}), in pure form, even if the user writes in another language. If the user explicitly asks you to reply in a different language, follow that request for that reply. Never mix multiple languages in one response.`,
+    `By default, answer in ${responseLanguage} (${selected}), in pure form, even if the user writes in another language. If the user explicitly asks you to reply in a different language, follow that request for that reply. Never mix multiple languages in prose; code, commands, URLs, file paths, API identifiers, and proper nouns may stay in their original form.`,
     responseLanguage === "Bengali (Bangla)"
-      ? "If the user selected Bangla (Bengali, e.g. bn-BD/bn-IN), answer in pure Bangla by default even when the user writes in English, unless the user explicitly asks for another language. If you do not know a Bangla word, use a plain word in that same language instead of foreign characters."
+      ? "If the user selected Bangla (Bengali, e.g. bn-BD/bn-IN), answer in pure Bangla by default even when the user writes in English, unless the user explicitly asks for another language. If you do not know a Bangla word, use a Bangla transliteration or a simpler Bangla phrase instead of foreign characters."
       : `Answer in pure ${responseLanguage} by default unless the user explicitly asks for another language. If you do not know a word in ${responseLanguage}, use a plain word in that same language instead of foreign characters.`,
   ].join(" ");
   const base =

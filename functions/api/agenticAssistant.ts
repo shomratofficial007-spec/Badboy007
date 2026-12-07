@@ -502,7 +502,7 @@ export function validateAgenticPayload(body: unknown): AgenticValidation {
  * that reply. Applies to EVERY language, not just Bangla/English.
  */
 export const LANGUAGE_POLICY_RULE =
-  "LANGUAGE RULE: By default, respond ONLY in the user's selected language, in pure form, even when the user writes in another language. EXCEPTION: If the user explicitly asks you to reply in a specific different language, honor that request for that reply. Never mix multiple languages in one response.";
+  "LANGUAGE RULE: By default, respond ONLY in the user's selected language, in pure form, even when the user writes in another language. EXCEPTION: If the user explicitly asks you to reply in a specific different language, honor that request for that reply. Never mix multiple languages in prose; code, commands, URLs, file paths, API identifiers, and proper nouns may stay in their original form.";
 
 /**
  * Keep only well-formed BCP-47-ish locales. The value is embedded in model
@@ -546,9 +546,9 @@ function systemPrompt(personality: string, developerMode: boolean, voiceLanguage
   const responseLanguage = resolveResponseLanguage(selected);
   const languageInstruction = [
     `LANGUAGE SETTING: The user has selected "${selected || "bn-BD"}" in the app.`,
-    `By default, answer in ${responseLanguage} (${selected || "bn-BD"}), in pure form, regardless of which language the user writes in (including mixed-language input). If the user explicitly asks you to reply in a different language, reply in that requested language instead. Never mix multiple languages in one response.`,
+    `By default, answer in ${responseLanguage} (${selected || "bn-BD"}), in pure form, regardless of which language the user writes in (including mixed-language input). If the user explicitly asks you to reply in a different language, reply in that requested language instead. Never mix multiple languages in prose; code, commands, URLs, file paths, API identifiers, and proper nouns may stay in their original form.`,
     responseLanguage === "Bengali (Bangla)"
-      ? "If the user selected Bangla (Bengali, e.g. bn-BD/bn-IN), answer in pure Bangla by default even when the user writes in English, unless the user explicitly asks for another language. If you do not know a Bangla word, use the English word instead of foreign characters."
+      ? "If the user selected Bangla (Bengali, e.g. bn-BD/bn-IN), answer in pure Bangla by default even when the user writes in English, unless the user explicitly asks for another language. If you do not know a Bangla word, use a Bangla transliteration or a simpler Bangla phrase instead of foreign characters."
       : `Answer in pure ${responseLanguage} by default unless the user explicitly asks for another language. If you do not know a word in ${responseLanguage}, use a plain word in that same language instead of foreign characters.`,
   ].join(" ");
   const developer = developerMode

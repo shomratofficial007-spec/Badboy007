@@ -108,6 +108,8 @@ test('streamReply sends owner-authenticated request and parses split SSE frames'
     assert.match(sent.personality, /Language preference: bn-BD/);
     assert.match(sent.personality, /Reply by default in Bengali \(Bangla\)/);
     assert.match(sent.personality, /explicitly asks you to reply in a different language/);
+    assert.match(sent.personality, /code, commands, URLs/);
+    assert.match(sent.personality, /Bangla transliteration or a simpler Bangla phrase/);
     assert.deepEqual(chunks, ['বাংলা উত্তর', 'সম্পূর্ণ']);
   } finally {
     chainKeysAvailable = true;
