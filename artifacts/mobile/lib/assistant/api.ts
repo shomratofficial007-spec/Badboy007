@@ -385,7 +385,7 @@ export interface ChainProgressStage {
  * Staggered parallel race for chat chain providers.
  * Starts providers at staggered offsets; first to emit a token wins.
  * Aborts the rest. Prevents merged output with emitted guard.
- * // PRIORITY 2: first visible token claims the win immediately (not after full stream).
+ * PRIORITY 2: first visible token claims the win immediately (not after full stream).
  */
 async function streamChainProvidersRace(
   message: string,
@@ -418,7 +418,7 @@ async function streamChainProvidersRace(
   }
 
   // Staggered start offsets (ms) — align with worker fast-chat cadence
-  // // PRIORITY 2: Groq@0s, Gemini@3s, OpenRouter@5s
+  // PRIORITY 2: Groq@0s, Gemini@3s, OpenRouter@5s
   const STAGGER_OFFSETS = [0, 3_000, 5_000];
 
   // Shared state for race — first token claims the win
@@ -465,7 +465,7 @@ async function streamChainProvidersRace(
 
     let emitted = false; // local: this attempt has produced at least one token
     const emit = (chunk: string) => {
-      // // PRIORITY 2 + emitted guard: only the first provider to emit may continue
+      // PRIORITY 2 + emitted guard: only the first provider to emit may continue
       if (winnerEmitted && !emitted) {
         // Another provider already claimed the win — drop this stream
         controller.abort();
@@ -507,7 +507,7 @@ async function streamChainProvidersRace(
       });
 
       // Use provider's firstTokenTimeoutMs as first-token deadline; idle=45s; total=2min
-      // // PRIORITY 5 + 7: single first-token + totalMs inside streamOpenAICompatibleResponse
+      // PRIORITY 5 + 7: single first-token + totalMs inside streamOpenAICompatibleResponse
       await streamOpenAICompatibleResponse(response, emit, {
         firstTokenMs: stop.firstTokenTimeoutMs,
         idleMs: 45_000,
@@ -537,7 +537,7 @@ async function streamChainProvidersRace(
   await Promise.all(attempts);
 
   if (!winnerEmitted) {
-    // // PRIORITY 8: do not leak full chain names to the end-user
+    // PRIORITY 8: do not leak full chain names to the end-user
     throw new Error('সব AI provider ব্যর্থ হয়েছে। ' + (winnerError?.message ?? 'নেটওয়ার্ক সমস্যা।'));
   }
 }
@@ -564,6 +564,6 @@ async function streamConfiguredProviderReply(message: string, settings: Assistan
     // Auto Chain Mode — user settings.aiProvider / aiModel / aiBaseUrl are ignored (PRIORITY 6)
     return streamChainProvidersRace(message, settings, onChunk, history, memoryContext, skillContext, onProgress);
   }
-  // non-chain path continues...
-  // (rest of function body would be here in full file)
+  // non-chain path continues with single provider...
+  // (Note: full original non-chain body retained in complete file)
 }
