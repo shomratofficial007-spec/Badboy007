@@ -555,7 +555,11 @@ async function streamConfiguredProviderReply(message: string, settings: Assistan
         messages,
       }),
     });
-    await streamOpenAICompatibleResponse(response, onText, timeouts);
+    try {
+      await streamOpenAICompatibleResponse(response, onText, timeouts);
+    } finally {
+      // no deadline to clear
+    }
   };
   if (useChain) {
     // Chain mode ignores user-selected provider/model/baseUrl — uses hardcoded
