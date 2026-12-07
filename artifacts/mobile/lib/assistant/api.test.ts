@@ -168,6 +168,8 @@ test('selected-provider chat injects the live device clock into the Worker-proxi
   assert.equal(url, 'https://worker.example/api/assistant/provider-chat');
   assert.match(body.messages[0].content, /Live device clock/);
   assert.match(body.messages[0].content, /Bangla calendar:/);
+  assert.match(body.messages[0].content, /Language preference: en-US/);
+  assert.match(body.messages[0].content, /explicitly asks you to reply in a different language/);
   assert.deepEqual(chunks, ['Provider reply']);
 });
 
@@ -398,10 +400,10 @@ test('streamAgenticReply sends only validated owner attachment references to the
 
 test('agentic chat chain tries Groq twice, then Gemini, until one answers', async () => {
   const { streamAgenticReply } = await apiPromise;
-  const requests: Array<{ providerId: string; model: string; key: string | null }> = [];
+  const requests: Array<{ providerId: string; model: string; key: string | null; personality: string }> = [];
   fetchHandler = async (_input, init) => {
     const body = JSON.parse(String(init.body));
-    requests.push({ providerId: body.provider?.providerId ?? 'server', model: body.provider?.model ?? '', key: new Headers(init.headers).get('X-Provider-Key') });
+    requests.push({ providerId: body.provider?.providerId ?? 'server', model: body.provider?.model ?? '', key: new Headers(init.headers).get('X-Provider-Key'), personality: body.personality ?? '' });
     if (body.provider?.providerId === 'gemini') return streamResponse(['data: {"content":"fallback answer"}\n\n', 'data: [DONE]\n\n']);
     return jsonResponse({ error: 'provider unavailable' }, 503);
   };
@@ -415,6 +417,8 @@ test('agentic chat chain tries Groq twice, then Gemini, until one answers', asyn
     { providerId: 'gemini', model: 'gemini-2.5-flash' },
   ]);
   assert.ok(requests.every((request) => request.key === 'provider-key-test'));
+  assert.match(requests[0].personality, /Language preference: en-US/);
+  assert.match(requests[0].personality, /explicitly asks you to reply in a different language/);
   assert.deepEqual(chunks, ['fallback answer']);
 });
 

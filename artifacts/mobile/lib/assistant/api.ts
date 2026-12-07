@@ -11,6 +11,7 @@ import { evaluateSafeExpression, isFreeOpenRouterModel, LocalAgenticWorkflowErro
 import { apiUrl } from "./ownerJsonRequest";
 import { DEFAULT_AGENT_PLUGIN_IDS, type AgentPluginId } from "./pluginCatalog";
 import { buildDeviceClock, formatDeviceClockForPrompt } from "./liveClock";
+import { buildLanguageInstruction } from "./languagePolicy";
 async function ownerAuthorizationHeader(): Promise<string> {
   const token = await getOwnerToken();
   if (!token) {
@@ -319,7 +320,7 @@ async function streamConfiguredProviderReply(message: string, settings: Assistan
   // guess the current date or Bengali calendar date.
   const temporalContext = formatDeviceClockForPrompt(buildDeviceClock());
   const messages = [
-    { role: 'system', content: settings.personality + '\n\n' + temporalContext + '\n\nLanguage preference: ' + settings.voiceLanguage + (settings.developerMode ? '\nDeveloper mode is enabled. Preserve existing behavior and explain code changes clearly.' : '') + (memoryContext ? '\n\nRelevant project memory:\n' + memoryContext.slice(0, 5000) : '') + (skillContext ? '\n\nLocal skill guidance:\n' + skillContext.slice(0, 4000) : '') },
+    { role: 'system', content: settings.personality + '\n\n' + temporalContext + '\n\n' + buildLanguageInstruction(settings.voiceLanguage) + (settings.developerMode ? '\nDeveloper mode is enabled. Preserve existing behavior and explain code changes clearly.' : '') + (memoryContext ? '\n\nRelevant project memory:\n' + memoryContext.slice(0, 5000) : '') + (skillContext ? '\n\nLocal skill guidance:\n' + skillContext.slice(0, 4000) : '') },
     ...history.slice(-8).map(({ role, content }) => ({ role, content: content.slice(0, 3000) })),
     { role: 'user', content: message.trim() },
   ];
@@ -430,7 +431,7 @@ export async function streamReply(
     },
     body: JSON.stringify({
       message,
-      personality: `${settings.personality}\n\nLanguage preference: Reply in the language selected for voice input/output (locale: ${settings.voiceLanguage}). Keep the response in that language unless the user explicitly asks for another language.`,
+      personality: `${settings.personality}\n\n${buildLanguageInstruction(settings.voiceLanguage)}`,
       developerMode: settings.developerMode,
     }),
   });
@@ -736,7 +737,7 @@ export async function streamAgenticReply(
         body: JSON.stringify({
           message,
           ...(providerId ? { provider: { providerId, baseUrl, model } } : {}),
-          personality: `${personalityWithTemporalContext}\n\nLanguage preference: ${settings.voiceLanguage}.`,
+          personality: `${personalityWithTemporalContext}\n\n${buildLanguageInstruction(settings.voiceLanguage)}`,
           memoryContext: safeMemoryContext,
           skillContext: safeSkillContext,
           developerMode: settings.developerMode,
