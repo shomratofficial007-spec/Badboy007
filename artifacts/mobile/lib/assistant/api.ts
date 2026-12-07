@@ -540,31 +540,22 @@ async function streamConfiguredProviderReply(message: string, settings: Assistan
     if (!apiKey) throw new Error('Provider ' + id + ' এর API Key Secure Storage-এ নেই।');
     // No AbortController deadline here — streamOpenAICompatibleResponse handles
     // first-token deadline. AbortController kept only for user cancel (not used).
-    let response: Response;
-    try {
-      response = await expoFetch(apiUrl('/assistant/provider-chat'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'text/event-stream',
-          Authorization: await ownerAuthorizationHeader(),
-          'X-Provider-Key': apiKey,
-        },
-        body: JSON.stringify({
-          providerId: id,
-          baseUrl: endpoint,
-          model: selectedModel,
-          messages,
-        }),
-      });
-    } catch (error) {
-      throw error;
-    }
-    try {
-      await streamOpenAICompatibleResponse(response, onText, timeouts);
-    } finally {
-      // no deadline to clear
-    }
+    const response = await expoFetch(apiUrl('/assistant/provider-chat'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+        Authorization: await ownerAuthorizationHeader(),
+        'X-Provider-Key': apiKey,
+      },
+      body: JSON.stringify({
+        providerId: id,
+        baseUrl: endpoint,
+        model: selectedModel,
+        messages,
+      }),
+    });
+    await streamOpenAICompatibleResponse(response, onText, timeouts);
   };
   if (useChain) {
     // Chain mode ignores user-selected provider/model/baseUrl — uses hardcoded
