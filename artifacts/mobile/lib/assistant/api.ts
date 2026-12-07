@@ -97,6 +97,32 @@ export async function downloadAgentAttachment(reference: ChatAttachmentReference
   throw new Error('এই attachment format Local OmniRoute-এর জন্য সমর্থিত নয়।');
 }
 
+/**
+ * Reads the next stream chunk. Before the first chunk arrives, the read races
+ * against the provider's first-token deadline; once text has started the read
+ * is unbounded so long answers are never cut off.
+ */
+async function readStreamChunk(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  emittedContent: boolean,
+  startedAt: number,
+  firstTokenTimeoutMs: number | undefined,
+  providerLabel: string,
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  if (emittedContent || firstTokenTimeoutMs === undefined) return reader.read();
+  const timeoutMessage = providerLabel + ' did not emit a first token within ' + Math.round(firstTokenTimeoutMs / 1000) + ' seconds.';
+  const remaining = firstTokenTimeoutMs - (Date.now() - startedAt);
+  if (remaining <= 0) throw new Error(timeoutMessage);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const outcome = await Promise.race([
+    reader.read().then((value) => ({ kind: 'read' as const, value })),
+    new Promise<{ kind: 'timeout' }>((resolve) => { timer = setTimeout(() => resolve({ kind: 'timeout' }), remaining); }),
+  ]);
+  if (timer) clearTimeout(timer);
+  if (outcome.kind === 'timeout') throw new Error(timeoutMessage);
+  return outcome.value;
+}
+
 async function streamSseResponse(
   response: Response,
   onChunk: (chunk: string) => void,
@@ -146,21 +172,7 @@ async function streamSseResponse(
 
   try {
     while (!complete) {
-      let result: ReadableStreamReadResult<Uint8Array>;
-      if (!emittedContent && firstTokenTimeoutMs) {
-        const remaining = firstTokenTimeoutMs - (Date.now() - requestStartedAt);
-        if (remaining <= 0) throw new Error('Assistant did not emit a first token within ' + Math.round(firstTokenTimeoutMs / 1000) + ' seconds.');
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const outcome = await Promise.race([
-          reader.read().then((value) => ({ kind: 'read' as const, value })),
-          new Promise<{ kind: 'timeout' }>((resolve) => { timer = setTimeout(() => resolve({ kind: 'timeout' }), remaining); }),
-        ]);
-        if (timer) clearTimeout(timer);
-        if (outcome.kind === 'timeout') throw new Error('Assistant did not emit a first token within ' + Math.round(firstTokenTimeoutMs / 1000) + ' seconds.');
-        result = outcome.value;
-      } else {
-        result = await reader.read();
-      }
+      const result = await readStreamChunk(reader, emittedContent, requestStartedAt, firstTokenTimeoutMs, 'Assistant');
       const { done, value } = result;
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
@@ -241,21 +253,7 @@ async function streamOpenAICompatibleResponse(response: Response, onChunk: (chun
 
   try {
     while (!complete) {
-      let result: ReadableStreamReadResult<Uint8Array>;
-      if (!emittedContent) {
-        const remaining = firstTokenTimeoutMs - (Date.now() - startedAt);
-        if (remaining <= 0) throw new Error('AI Provider did not emit a first token within ' + Math.round(firstTokenTimeoutMs / 1000) + ' seconds.');
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const outcome = await Promise.race([
-          reader.read().then((value) => ({ kind: 'read' as const, value })),
-          new Promise<{ kind: 'timeout' }>((resolve) => { timer = setTimeout(() => resolve({ kind: 'timeout' }), remaining); }),
-        ]);
-        if (timer) clearTimeout(timer);
-        if (outcome.kind === 'timeout') throw new Error('AI Provider did not emit a first token within ' + Math.round(firstTokenTimeoutMs / 1000) + ' seconds.');
-        result = outcome.value;
-      } else {
-        result = await reader.read();
-      }
+      const result = await readStreamChunk(reader, emittedContent, startedAt, firstTokenTimeoutMs, 'AI Provider');
       if (result.done) break;
       buffer += decoder.decode(result.value, { stream: true }).replace(/\r\n/g, '\n');
       const lines = buffer.split('\n');
