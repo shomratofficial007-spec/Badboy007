@@ -1,3 +1,5 @@
+import { buildLanguageInstruction, resolveLanguageName } from './languagePolicy';
+
 export type LocalAgentStage = 'planner' | 'tool-calling' | 'executor' | 'reviewer' | 'synthesizer';
 export type LocalAgentRole = 'system' | 'user' | 'assistant' | 'tool';
 
@@ -269,33 +271,12 @@ export function normalizeStructuredAgentPlan(content: string): string | null {
 
 /** Human-readable response language for any app-selected locale. */
 export function resolveLocalResponseLanguage(locale: string): string {
-  const selected = (typeof locale === 'string' ? locale.trim() : '') || 'bn-BD';
-  const base = selected.split(/[-_]/, 1)[0]?.toLowerCase() ?? '';
-  if (base === 'bn') return 'Bengali (Bangla)';
-  if (base === 'en') return 'English';
-  try {
-    const name = new Intl.DisplayNames(['en'], { type: 'language' }).of(base);
-    if (name && name.toLowerCase() !== base) return name;
-  } catch {
-    // Hermes builds without Intl.DisplayNames use the locale code below.
-  }
-  return base || 'Bengali (Bangla)';
+  return resolveLanguageName(locale);
 }
 
-/**
- * The selected locale is authoritative for every local/Tarmac reply, including
- * generated agent plans, tool answers, reviews, and the final synthesizer.
- */
+/** Selected-locale instruction shared by every local agent stage. */
 export function buildSelectedLanguageInstruction(locale: string): string {
-  const selected = (typeof locale === 'string' ? locale.trim() : '') || 'bn-BD';
-  const language = resolveLocalResponseLanguage(selected);
-  return [
-    `LANGUAGE SETTING: The user selected "${selected}" in the app.`,
-    `You MUST always respond ONLY in ${language} (${selected}), in pure form, regardless of which language the user writes in. Never mix any other language or foreign characters into your prose; code, commands, URLs, file paths, API names, and proper nouns may stay in their original form.`,
-    language === 'Bengali (Bangla)'
-      ? 'If you do not know a Bangla word, use a Bangla transliteration or a simpler Bangla phrase instead of foreign characters.'
-      : `If you do not know a word in ${language}, use a plain word in that same language instead of foreign characters.`,
-  ].join(' ');
+  return buildLanguageInstruction(locale);
 }
 
 function buildSystemPrompt(personality: string, developerMode: boolean, voiceLanguage: string, temporalContext = ''): string {
@@ -311,7 +292,7 @@ function buildSystemPrompt(personality: string, developerMode: boolean, voiceLan
     base,
     developer,
     personality.slice(0, 1000),
-    buildSelectedLanguageInstruction(voiceLanguage),
+    buildLanguageInstruction(voiceLanguage),
     temporalContext,
   ].filter(Boolean).join('\n\n');
 }
@@ -343,7 +324,7 @@ export async function runLocalAgenticWorkflow(input: LocalAgenticWorkflowInput):
   let toolCallsExecuted = 0;
   const notify = (name: LocalAgentStage, status: 'started' | 'completed' | 'failed') => input.onStage?.(name, status);
   const selectedLanguage = (typeof input.voiceLanguage === 'string' ? input.voiceLanguage.trim() : '') || 'bn-BD';
-  const responseLanguage = resolveLocalResponseLanguage(selectedLanguage);
+  const responseLanguage = resolveLanguageName(selectedLanguage);
   const system = buildSystemPrompt(input.personality, input.developerMode, selectedLanguage, input.temporalContext);
   const userContent: string | LocalAgentContentPart[] = input.attachments.length
     ? [{ type: 'text', text: input.message }, ...input.attachments]
