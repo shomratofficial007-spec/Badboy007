@@ -372,15 +372,15 @@ interface ChatChainStop {
   firstTokenTimeoutMs: number;
 }
 
-// Owner decision 2026-12-08: Groq keeps all four free chat models. The qwen
-// pair stays first (qwen3.8 @0s, qwen3.6 @2s) and the two earlier gpt-oss
-// models join at 0s, except the last of that pair at 2s. PRIORITY 2 schedule
-// still anchors Gemini@3s, OpenRouter@5s, OpenAI@8s. No duplicate model IDs.
+// Owner decision 2026-12-08: Groq keeps every free chat model that is still
+// live: qwen3.8 @0s, gpt-oss-120b @0s, gpt-oss-20b @2s. qwen/qwen3.6-27b is
+// NOT used because Groq decommissioned it on 2026-09-14 (replacement
+// qwen/qwen3.8-27b) - see console.groq.com/docs/deprecations. PRIORITY 2
+// schedule still anchors Gemini@3s, OpenRouter@5s, OpenAI@8s.
 const CHAT_PROVIDER_CHAIN: readonly ChatChainStop[] = [
   { id: 'groq', model: 'qwen/qwen3.8-27b', staggerMs: 0, firstTokenTimeoutMs: 12_000 },
   { id: 'groq', model: 'openai/gpt-oss-120b', staggerMs: 0, firstTokenTimeoutMs: 12_000 },
   { id: 'groq', model: 'openai/gpt-oss-20b', staggerMs: 2_000, firstTokenTimeoutMs: 12_000 },
-  { id: 'groq', model: 'qwen/qwen3.6-27b', staggerMs: 2_000, firstTokenTimeoutMs: 12_000 },
   { id: 'gemini', model: 'gemini-2.5-flash', staggerMs: 3_000, firstTokenTimeoutMs: 11_000 },
   { id: 'openrouter', model: 'openrouter/free', staggerMs: 5_000, firstTokenTimeoutMs: 20_000 },
   { id: 'openai', model: 'gpt-4o-mini', staggerMs: 8_000, firstTokenTimeoutMs: 20_000 },

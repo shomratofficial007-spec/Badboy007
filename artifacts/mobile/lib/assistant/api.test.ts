@@ -360,7 +360,7 @@ test('chat chain reports every route failed without leaking the provider list', 
     streamReply('hello', { personality: 'helpful', voiceLanguage: 'en-US', developerMode: false } as any, () => undefined),
     /সব AI provider ব্যর্থ হয়েছে/,
   );
-  assert.deepEqual(providers, ['groq', 'groq', 'groq', 'groq', 'gemini', 'openrouter', 'openai']);
+  assert.deepEqual(providers, ['groq', 'groq', 'groq', 'gemini', 'openrouter', 'openai']);
 });
 
 test('chat uses Server AI when no chain provider key is saved', async () => {
@@ -522,7 +522,6 @@ test('agentic chat chain tries both Groq models, then Gemini, until one answers'
     { providerId: 'groq', model: 'qwen/qwen3.8-27b' },
     { providerId: 'groq', model: 'openai/gpt-oss-120b' },
     { providerId: 'groq', model: 'openai/gpt-oss-20b' },
-    { providerId: 'groq', model: 'qwen/qwen3.6-27b' },
     { providerId: 'gemini', model: 'gemini-2.5-flash' },
   ]);
   assert.ok(requests.every((request) => request.key === 'provider-key-test'));
@@ -543,7 +542,7 @@ test('agentic chat chain reaches OpenRouter as the last stop', async () => {
   };
   const chunks: string[] = [];
   await streamAgenticReply('hello', { personality: 'helpful', voiceLanguage: 'en-US', developerMode: false } as any, [], (chunk) => chunks.push(chunk));
-  assert.deepEqual(providers, ['groq', 'groq', 'groq', 'groq', 'gemini', 'openrouter']);
+  assert.deepEqual(providers, ['groq', 'groq', 'groq', 'gemini', 'openrouter']);
   assert.deepEqual(chunks, ['OpenRouter answer']);
 });
 
@@ -573,7 +572,7 @@ test('agentic chat chain times out a stop whose first token takes over its deadl
     streamAgenticReply('hello', { personality: 'helpful', voiceLanguage: 'en-US', developerMode: false } as any, [], () => undefined),
     /সব AI provider ব্যর্থ হয়েছে/,
   );
-  assert.deepEqual(providers, ['groq', 'groq', 'groq', 'groq', 'gemini', 'openrouter', 'openai']);
+  assert.deepEqual(providers, ['groq', 'groq', 'groq', 'gemini', 'openrouter', 'openai']);
 });
 
 test('agentic chat uses Server AI when no chain provider key is saved', async () => {
