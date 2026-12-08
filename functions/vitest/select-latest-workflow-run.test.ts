@@ -15,6 +15,9 @@ const prApkWorkflowPath = fileURLToPath(
 const freeApkWorkflowPath = fileURLToPath(
   new URL("../../.github/workflows/android-apk-free.yml", import.meta.url),
 );
+const requiredValidationPath = fileURLToPath(
+  new URL("../../.github/workflows/required-validation.yml", import.meta.url),
+);
 
 function selectLatest(runs: Array<Record<string, unknown>>, name = "Build and Test") {
   const output = execFileSync(
@@ -143,5 +146,21 @@ describe("APK workflow path scope", () => {
     expect(releaseApkWorkflow).not.toContain("pull_request:");
     expect(releaseApkWorkflow).toContain("push:");
     expect(releaseApkWorkflow).toContain("branches: [main]");
+  });
+
+  it("skips the APK build for draft PRs and runs it once marked ready", () => {
+    const waiter = readFileSync(multiWorkflowWaiterPath, "utf8");
+    expect(waiter).toContain("pr_is_draft");
+    expect(waiter).toContain("skipping the APK build requirement");
+    expect(waiter).toContain("android_scope=false");
+
+    const prApkWorkflow = readFileSync(prApkWorkflowPath, "utf8");
+    expect(prApkWorkflow).toContain("ready_for_review");
+    expect(prApkWorkflow).toContain("converted_to_draft");
+    expect(prApkWorkflow).toContain("github.event.pull_request.draft == false");
+
+    const requiredValidation = readFileSync(requiredValidationPath, "utf8");
+    expect(requiredValidation).toContain("ready_for_review");
+    expect(requiredValidation).toContain("converted_to_draft");
   });
 });

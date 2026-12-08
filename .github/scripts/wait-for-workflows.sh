@@ -12,6 +12,13 @@ source .github/scripts/apk-workflow-decision.sh
 
 api_url="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${PR_HEAD_SHA}&event=pull_request&per_page=100"
 files_url="https://api.github.com/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files"
+pr_url="https://api.github.com/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}"
+pr_response="$(curl --silent --show-error --fail \
+  -H "Authorization: Bearer ${GH_TOKEN}" \
+  -H "Accept: application/vnd.github+json" \
+  -H "X-GitHub-Api-Version: 2022-11-28" \
+  "${pr_url}")"
+pr_is_draft="$(jq -r '.draft // false' <<< "${pr_response}")"
 changed_files=""
 for page in $(seq 1 10); do
   page_response="$(curl --silent --show-error --fail \
@@ -36,6 +43,11 @@ if grep -Eq '^(artifacts/mobile/|functions/|wrangler\.json$|artifacts/mobile/wra
 fi
 if grep -Eq '^(artifacts/mobile/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.github/workflows/android-apk\.yml$)' <<< "${changed_files}"; then
   android_scope=true
+fi
+# Draft PRs skip android-apk.yml, so do not wait for an APK run that will not build.
+if [[ "${pr_is_draft}" == "true" ]]; then
+  echo "Pull request #${PR_NUMBER} is a draft; skipping the APK build requirement until it is marked ready for review."
+  android_scope=false
 fi
 
 IFS=';' read -r -a configured_workflows <<< "${WORKFLOW_NAMES}"
