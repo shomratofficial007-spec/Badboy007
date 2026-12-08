@@ -32,6 +32,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           WORKFLOW_NAMES: Build and Test;Mobile checks;SonarCloud Coverage Analysis;Semgrep Security Scan;Detekt Kotlin Analysis;OWASP ZAP Baseline;Mobile SBOM;AI SDK validation;CodeQL Advanced
           APK_WORKFLOW_NAMES: Android APK (automatic + manual)|Build Android APK (Free GitHub Runner)
+          # Draft PRs run fast checks only; these heavier gates are deferred to ready-for-review.
+          DRAFT_SKIP_WORKFLOW_NAMES: CodeQL Advanced;SonarCloud Coverage Analysis;OWASP ZAP Baseline
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
 
@@ -82,6 +84,7 @@ jobs:
 
   sonarcloud-analysis:
     name: SonarCloud Coverage Analysis
+    if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -121,6 +124,7 @@ jobs:
 
   owasp-zap-baseline:
     name: OWASP ZAP Baseline
+    if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -351,6 +355,8 @@ jobs:
   coverage-validation:
     name: Coverage Validation
     needs: upstream-workflows
+    # SonarCloud coverage is deferred on drafts, so this gate runs on ready PRs only.
+    if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:

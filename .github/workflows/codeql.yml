@@ -9,7 +9,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
     branches: [main, feat/agentic-tool-calling-multi-agent]
   schedule:
     - cron: "43 13 * * 1"
@@ -17,6 +17,8 @@ on:
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
+    # Draft PRs defer CodeQL; it runs on ready-for-review PRs, main pushes, and the schedule.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     permissions:
       security-events: write
