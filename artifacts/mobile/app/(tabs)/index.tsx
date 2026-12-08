@@ -155,6 +155,8 @@ export default function ChatScreen() {
   const [attachmentBusy, setAttachmentBusy] = useState(false);
   const [agentRouteStatus, setAgentRouteStatus] = useState<AgentRouteStatus | null>(null);
   const [agentStageStatus, setAgentStageStatus] = useState<AgentStageStatus | null>(null);
+  // PRIORITY 9: live chain provider label for the "Badboy ভাবছে… (Groq)" status.
+  const [chainProviderLabel, setChainProviderLabel] = useState<string | null>(null);
   const [awaitingSongName, setAwaitingSongName] = useState(false);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const listRef = useRef<FlatList<ChatMessage>>(null);
@@ -723,6 +725,7 @@ export default function ChatScreen() {
     let working = [...messages, userMessage, answer];
     setMessages(working);
     setBusy(true);
+    setChainProviderLabel(null);
 
     if (awaitingSongName) {
       setAwaitingSongName(false);
@@ -839,6 +842,7 @@ export default function ChatScreen() {
           attachmentsToSend,
           (status) => {
             setAgentRouteStatus(status);
+            setChainProviderLabel(status.route === 'worker' ? status.provider ?? null : null);
             if (status.route !== 'local') setAgentStageStatus(null);
           },
           setAgentStageStatus,
@@ -858,6 +862,7 @@ export default function ChatScreen() {
       );
     } finally {
       setBusy(false);
+      setChainProviderLabel(null);
       if (voiceSessionActiveRef.current) {
         await speakVoiceReply(answer.content);
         const activeMode = voiceSessionModeRef.current;
@@ -1457,6 +1462,7 @@ export default function ChatScreen() {
     let working = [...messages.slice(0, index), replacement];
     setMessages(working);
     setBusy(true);
+    setChainProviderLabel(null);
     setError(null);
     setAgentRouteStatus(null);
     setAgentStageStatus(null);
@@ -1476,6 +1482,7 @@ export default function ChatScreen() {
         previousUser.attachments ?? [],
         (status) => {
           setAgentRouteStatus(status);
+          setChainProviderLabel(status.route === 'worker' ? status.provider ?? null : null);
           if (status.route !== 'local') setAgentStageStatus(null);
         },
         setAgentStageStatus,
@@ -1485,6 +1492,7 @@ export default function ChatScreen() {
       setError(cause instanceof Error ? cause.message : 'নতুন উত্তর পাওয়া যায়নি।');
     } finally {
       setBusy(false);
+      setChainProviderLabel(null);
     }
   }, [busy, messages, setMessages, settings]);
 
@@ -1535,7 +1543,7 @@ export default function ChatScreen() {
     if (transcribing) return 'কথা লেখা হচ্ছে…';
     if (listening) return wakeDetected ? 'Hey Badboy সনাক্ত হয়েছে!' : 'শুনছি…';
     if (speakingMessageId) return 'Badboy বলছে…';
-    if (busy) return 'Badboy ভাবছে…';
+    if (busy) return chainProviderLabel ? `Badboy ভাবছে… (${chainProviderLabel})` : 'Badboy ভাবছে…';
     if (voiceSessionMode === 'wake' || voiceSessionMode === 'live') return 'লাইভ ভয়েস চালু · কথা বলুন';
     if (!settings.onlineAI) return 'অফলাইন মোড';
     return 'Badboy প্রস্তুত';

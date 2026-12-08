@@ -51,6 +51,11 @@ const mockStreamAgenticReply = jest.fn(
     _settings: unknown,
     _history: unknown,
     onChunk: (chunk: string) => void,
+    _memoryContext?: string,
+    _skillContext?: string,
+    _pluginIds?: unknown,
+    _attachments?: unknown,
+    _onRouteStatus?: (status: { route: string; provider?: string }) => void,
   ) => {
     onChunk('মক উত্তর');
   },
@@ -696,6 +701,41 @@ describe('ChatScreen UI', () => {
 
     await waitFor(() => expect(screen.queryByText('notes.txt ×')).not.toBeOnTheScreen());
     expect(deleteAttachment).toHaveBeenCalledWith('attachment-1');
+  });
+
+  it('shows the live chain provider in the thinking status while streaming', async () => {
+    let releaseReply!: () => void;
+    mockStreamAgenticReply.mockImplementationOnce(
+      async (
+        _text: string,
+        _settings: unknown,
+        _history: unknown,
+        _onChunk: (chunk: string) => void,
+        _memoryContext?: string,
+        _skillContext?: string,
+        _pluginIds?: unknown,
+        _attachments?: unknown,
+        onRouteStatus?: (status: { route: string; provider?: string }) => void,
+      ) => {
+        onRouteStatus?.({ route: 'worker', provider: 'Groq' });
+        await new Promise<void>((resolve) => {
+          releaseReply = resolve;
+        });
+      },
+    );
+
+    await render(
+      <AssistantMockProvider>
+        <ChatScreen />
+      </AssistantMockProvider>,
+    );
+
+    await fireEvent.changeText(screen.getByLabelText('আপনার প্রশ্ন'), 'ভাবছ কেন?');
+    await fireEvent.press(screen.getByLabelText('পাঠান'));
+
+    await waitFor(() => expect(screen.getByText('Badboy ভাবছে… (Groq)')).toBeOnTheScreen());
+    releaseReply();
+    await waitFor(() => expect(screen.queryByText('Badboy ভাবছে… (Groq)')).not.toBeOnTheScreen());
   });
 
   it('renders streamed chunks as they arrive', async () => {
