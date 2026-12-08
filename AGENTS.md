@@ -79,6 +79,25 @@ A PR may be merged only when:
 - architecture rules remain intact;
 - the Owner has given explicit merge approval. Ask the Owner before merging; never merge automatically.
 
+### Draft PR vs Ready for review (required CI stages)
+
+- Open every PR as a **draft** while iterating. Draft PRs run only the fast checks
+  (roughly 5–8 minutes): Build and Test, Mobile checks, Semgrep, Detekt, Mobile SBOM,
+  AI SDK validation, Secret Scan, Dependency Review, License Compliance,
+  API Security Tests, D1 Migration Validation, and Authentication Tests.
+- Before marking a PR ready, know what Ready will run. Marking ready runs the full
+  gate: CodeQL, SonarCloud Quality Gate + coverage, OWASP ZAP, the debug APK with
+  native tests, and the release APK (R8/ProGuard), in addition to the fast checks.
+- APK checks have no path filter on pull requests, so every Ready PR reports both
+  APK checks even when no mobile file changed.
+- A draft can never be treated as Ready. Skipped draft runs are not results: the
+  required gate ignores a skipped run and waits for the ready-for-review run on the
+  same head commit. A draft PR cannot be merged; only a Ready PR whose every
+  required check is green on the latest commit, with explicit Owner approval, may
+  be merged.
+- Never mark a PR ready to "see if it merges". Ready means you are requesting the
+  full gate and Owner review.
+
 Always work on a dedicated branch; never commit directly to main.
 
 Whenever Owner information or permission is needed, explain the details clearly and ask before acting. Local development, code edits, local testing, dedicated-branch work, draft PR creation, and non-production validation are permitted.

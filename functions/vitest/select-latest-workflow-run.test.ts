@@ -181,6 +181,30 @@ describe("APK requirement scope", () => {
     expect(requiredValidation).toContain("converted_to_draft");
   });
 
+  it("ignores skipped draft runs while the PR is ready", () => {
+    const waiter = readFileSync(multiWorkflowWaiterPath, "utf8");
+    expect(waiter).toContain("was skipped on the draft run");
+    expect(waiter).toContain("skipped draft run; waiting for the ready-for-review run");
+
+    // The APK loop must discard a skipped draft artifact before counting it.
+    const apkLoopStart = waiter.indexOf('for workflow_name in "${apk_workflows[@]}"');
+    const skipIndex = waiter.indexOf("skipped draft run; waiting for the ready-for-review run");
+    const foundIndex = waiter.indexOf("apk_found=$((apk_found + 1))", apkLoopStart);
+    expect(apkLoopStart).toBeGreaterThan(-1);
+    expect(skipIndex).toBeGreaterThan(apkLoopStart);
+    expect(foundIndex).toBeGreaterThan(skipIndex);
+  });
+
+  it("documents the draft/ready CI stages in the rulebook mirrors", () => {
+    const rulebooks = ["CONTRIBUTING.md", "AGENTS.md", "CLAUDE.md", "replit.md"].map((name) =>
+      readFileSync(fileURLToPath(new URL(`../../${name}`, import.meta.url)), "utf8"),
+    );
+    for (const rulebook of rulebooks) {
+      expect(rulebook).toContain("Draft PR vs Ready for review (required CI stages)");
+      expect(rulebook).toContain("A draft can never be treated as Ready.");
+    }
+  });
+
   it("defers CodeQL, SonarCloud, and OWASP ZAP on drafts and runs them on ready", () => {
     const waiter = readFileSync(multiWorkflowWaiterPath, "utf8");
     expect(waiter).toContain("DRAFT_SKIP_WORKFLOW_NAMES");

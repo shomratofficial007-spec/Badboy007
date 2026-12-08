@@ -111,6 +111,15 @@ for attempt in $(seq 1 360); do
     run_url="$(jq -r '.html_url' <<< "${run}")"
     echo "${workflow_name}: status=${status}, conclusion=${conclusion}, url=${run_url}"
 
+    # A draft run skips the deferred workflows. Those skipped runs are not
+    # results for a ready PR, so wait for the ready-for-review run instead of
+    # passing or failing on the draft artifact.
+    if [[ "${pr_is_draft}" != "true" && "${status}" == "completed" && "${conclusion}" == "skipped" ]]; then
+      echo "'${workflow_name}' was skipped on the draft run; waiting for the ready-for-review run on ${PR_HEAD_SHA}."
+      pending=$((pending + 1))
+      continue
+    fi
+
     if [[ "${status}" != "completed" ]]; then
       pending=$((pending + 1))
     elif [[ "${conclusion}" != "success" ]]; then
@@ -132,10 +141,19 @@ for attempt in $(seq 1 360); do
         continue
       fi
 
-      apk_found=$((apk_found + 1))
       status="$(jq -r '.status' <<< "${run}")"
       conclusion="$(jq -r '.conclusion // empty' <<< "${run}")"
       run_url="$(jq -r '.html_url' <<< "${run}")"
+
+      # Draft runs skip the APK job. Never count a skipped draft artifact for a
+      # ready PR; wait for the ready-for-review build on the same commit.
+      if [[ "${pr_is_draft}" != "true" && "${status}" == "completed" && "${conclusion}" == "skipped" ]]; then
+        echo "APK ${workflow_name}: skipped draft run; waiting for the ready-for-review run."
+        apk_pending=$((apk_pending + 1))
+        continue
+      fi
+
+      apk_found=$((apk_found + 1))
       echo "APK alternative ${workflow_name}: status=${status}, conclusion=${conclusion}, url=${run_url}"
 
       if [[ "${status}" != "completed" ]]; then
