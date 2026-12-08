@@ -135,26 +135,28 @@ describe("multi-workflow waiter integration", () => {
 
 
 
-describe("APK workflow path scope", () => {
-  it("scopes the gate to the pull-request APK workflow", () => {
+describe("APK requirement scope", () => {
+  it("requires the pull-request APK workflows for every ready PR", () => {
     const waiter = readFileSync(multiWorkflowWaiterPath, "utf8");
-    const scopeMatch = waiter.match(/if grep -Eq '([^']+)' <<< "\$\{changed_files\}"; then\s+android_scope=true/s);
-    expect(scopeMatch?.[1]).toContain("artifacts/mobile/");
-    expect(scopeMatch?.[1]).toContain("\\.github/workflows/android-apk\\.yml$");
-    // android-apk-free.yml no longer runs on pull requests, so backend-only
-    // paths must not make the gate wait for an APK run that never triggers.
-    expect(scopeMatch?.[1]).not.toContain("functions/");
-    expect(scopeMatch?.[1]).not.toContain("wrangler\\.json$");
+    // Ready PRs must report both APK checks regardless of changed paths.
+    expect(waiter).toMatch(/else\s+android_scope=true\s+fi/);
 
     const prApkWorkflow = readFileSync(prApkWorkflowPath, "utf8");
     expect(prApkWorkflow).toContain("pull_request:");
-    expect(prApkWorkflow).toContain('"artifacts/mobile/**"');
+    // A path filter would hide the debug APK check on non-mobile PRs.
+    expect(prApkWorkflow).not.toContain("paths:");
     expect(prApkWorkflow).not.toContain("push:");
 
     const releaseApkWorkflow = readFileSync(freeApkWorkflowPath, "utf8");
-    expect(releaseApkWorkflow).toContain("pull_request:");
-    expect(releaseApkWorkflow).toContain("ready_for_review");
+    const releaseTrigger = releaseApkWorkflow.slice(
+      releaseApkWorkflow.indexOf("  pull_request:"),
+      releaseApkWorkflow.indexOf("  workflow_dispatch:"),
+    );
+    expect(releaseTrigger).toContain("ready_for_review");
+    // Ready PRs must report the release APK check even when no mobile file changed.
+    expect(releaseTrigger).not.toContain("paths:");
     expect(releaseApkWorkflow).toContain("github.event.pull_request.draft == false");
+    // Main pushes still filter by path so a docs-only merge does not rebuild the APK.
     expect(releaseApkWorkflow).toContain("push:");
     expect(releaseApkWorkflow).toContain("branches: [main]");
     // PRs may build the release APK but must never publish a GitHub release.

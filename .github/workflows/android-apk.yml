@@ -1,17 +1,12 @@
 name: Android APK (automatic + manual)
 
-# Validates and builds the debug APK (plus native tests) on ready-for-review pull requests.
-# Draft PRs skip this workflow so their feedback stays fast; marking ready re-runs it.
+# Validates and builds the debug APK (plus native tests) on every pull request.
+# Draft PRs skip the job so their feedback stays fast; marking ready runs it.
+# No path filter on purpose: a ready-for-review PR must always report this check.
 # Manual workflow_dispatch remains available for on-demand builds.
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited, ready_for_review, converted_to_draft]
-    paths:
-      - "artifacts/mobile/**"
-      - "package.json"
-      - "pnpm-lock.yaml"
-      - "pnpm-workspace.yaml"
-      - ".github/workflows/android-apk.yml"
   workflow_dispatch:
 
 permissions:

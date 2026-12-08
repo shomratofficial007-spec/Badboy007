@@ -1,6 +1,7 @@
 name: Build Android APK (Free GitHub Runner)
 
-# Builds the release APK on main pushes and on ready-for-review PRs (draft PRs skip it).
+# Builds the release APK on main pushes and on every ready-for-review PR (draft PRs skip the job).
+# The pull request trigger has no path filter so a ready PR always reports this check.
 # Manual workflow_dispatch supports owner-triggered releases.
 on:
   push:
@@ -13,12 +14,6 @@ on:
       - ".github/workflows/android-apk-free.yml"
   pull_request:
     types: [opened, synchronize, ready_for_review]
-    paths:
-      - "artifacts/mobile/**"
-      - "package.json"
-      - "pnpm-lock.yaml"
-      - "pnpm-workspace.yaml"
-      - ".github/workflows/android-apk-free.yml"
   workflow_dispatch:
     inputs:
       publish_release:

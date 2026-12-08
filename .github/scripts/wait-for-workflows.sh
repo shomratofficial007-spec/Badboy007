@@ -35,20 +35,20 @@ for page in $(seq 1 10); do
   fi
 done
 
-# Match the actual path filters of the mobile and APK workflows. A workflow
-# that GitHub will not trigger for this PR must not be treated as required.
+# Match the path filters of the mobile workflow. A workflow that GitHub will not
+# trigger for this PR must not be treated as required.
 mobile_scope=false
 android_scope=false
 if grep -Eq '^(artifacts/mobile/|functions/|wrangler\.json$|artifacts/mobile/wrangler\.json$|lib/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.github/workflows/(mobile-checks|android-apk|android-apk-free)\.yml$)' <<< "${changed_files}"; then
   mobile_scope=true
 fi
-if grep -Eq '^(artifacts/mobile/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.github/workflows/android-apk\.yml$)' <<< "${changed_files}"; then
-  android_scope=true
-fi
-# Draft PRs skip android-apk.yml, so do not wait for an APK run that will not build.
+# The APK workflows have no path filter on pull requests, so every ready PR must
+# report them. Drafts skip the build job, so do not wait for an APK run yet.
 if [[ "${pr_is_draft}" == "true" ]]; then
   echo "Pull request #${PR_NUMBER} is a draft; skipping the APK build requirement until it is marked ready for review."
   android_scope=false
+else
+  android_scope=true
 fi
 
 IFS=';' read -r -a configured_workflows <<< "${WORKFLOW_NAMES}"

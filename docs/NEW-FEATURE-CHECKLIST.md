@@ -94,6 +94,12 @@ cancelled, or skipped checks are not passes.
 - These are **deferred, not cancelled**, until the PR is marked
   **Ready for review**: CodeQL, SonarCloud coverage + Quality Gate, OWASP ZAP,
   Debug APK + native tests, and the Release APK (R8/ProGuard).
+- APK checks have **no path filter** on pull requests: every Ready PR reports
+  both APK checks even when no mobile file changed. Only main pushes keep the
+  mobile path filter.
+- The legacy `PR 102 Backend Validation` workflow and its
+  `Backend tests and typecheck` check stay removed. `Build and Test` already runs
+  the backend tests and typecheck, so nothing is lost.
 - Marking the PR ready is the developer's responsibility. The `main` branch gate
   stays blocked until every deferred check passes on the latest commit.
 - Never mark a PR ready to "see if it merges". Ready means you are asking for the
