@@ -84,6 +84,21 @@ Do not lower these thresholds to make a PR pass. Add focused tests instead.
 All of these must complete successfully before a PR is Ready. Pending, queued,
 cancelled, or skipped checks are not passes.
 
+### Draft PR rules (fast feedback)
+
+- Open the PR as **draft** while iterating. Draft PRs run only the fast checks so
+  feedback arrives in roughly 5–8 minutes.
+- Draft PRs still run: Build and Test, Mobile checks, Semgrep, Detekt, Mobile SBOM,
+  AI SDK validation, Secret Scan, Dependency Review, License Compliance,
+  API Security Tests, D1 Migration Validation, and Authentication Tests.
+- These are **deferred, not cancelled**, until the PR is marked
+  **Ready for review**: CodeQL, SonarCloud coverage + Quality Gate, OWASP ZAP,
+  Debug APK + native tests, and the Release APK (R8/ProGuard).
+- Marking the PR ready is the developer's responsibility. The `main` branch gate
+  stays blocked until every deferred check passes on the latest commit.
+- Never mark a PR ready to "see if it merges". Ready means you are asking for the
+  full gate, including the release build.
+
 - **Build and test:** Mobile checks, Build and Test, Coverage Validation,
   SonarCloud Code Analysis, SonarCloud Coverage Analysis.
 - **Security:** Secret Scan, Semgrep SAST and Secrets, Semgrep Security Scan,

@@ -18,6 +18,15 @@ const freeApkWorkflowPath = fileURLToPath(
 const requiredValidationPath = fileURLToPath(
   new URL("../../.github/workflows/required-validation.yml", import.meta.url),
 );
+const codeqlWorkflowPath = fileURLToPath(
+  new URL("../../.github/workflows/codeql.yml", import.meta.url),
+);
+const sonarCloudWorkflowPath = fileURLToPath(
+  new URL("../../.github/workflows/sonarcloud.yml", import.meta.url),
+);
+const owaspWorkflowPath = fileURLToPath(
+  new URL("../../.github/workflows/ethicalcheck.yml", import.meta.url),
+);
 
 function selectLatest(runs: Array<Record<string, unknown>>, name = "Build and Test") {
   const output = execFileSync(
@@ -168,5 +177,21 @@ describe("APK workflow path scope", () => {
     const requiredValidation = readFileSync(requiredValidationPath, "utf8");
     expect(requiredValidation).toContain("ready_for_review");
     expect(requiredValidation).toContain("converted_to_draft");
+  });
+
+  it("defers CodeQL, SonarCloud, and OWASP ZAP on drafts and runs them on ready", () => {
+    const waiter = readFileSync(multiWorkflowWaiterPath, "utf8");
+    expect(waiter).toContain("DRAFT_SKIP_WORKFLOW_NAMES");
+    expect(waiter).toContain("deferring");
+
+    const requiredValidation = readFileSync(requiredValidationPath, "utf8");
+    expect(requiredValidation).toContain("DRAFT_SKIP_WORKFLOW_NAMES");
+    expect(requiredValidation).toContain("CodeQL Advanced;SonarCloud Coverage Analysis;OWASP ZAP Baseline");
+
+    for (const workflowPath of [codeqlWorkflowPath, sonarCloudWorkflowPath, owaspWorkflowPath]) {
+      const workflow = readFileSync(workflowPath, "utf8");
+      expect(workflow).toContain("ready_for_review");
+      expect(workflow).toContain("github.event.pull_request.draft == false");
+    }
   });
 });

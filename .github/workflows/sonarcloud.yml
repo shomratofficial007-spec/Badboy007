@@ -2,7 +2,7 @@ name: SonarCloud Coverage Analysis
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
     branches: [main]
   push:
     branches: [main]
@@ -21,8 +21,8 @@ jobs:
     name: Test, coverage, and SonarCloud
     runs-on: ubuntu-latest
     timeout-minutes: 35
-    # Secrets are unavailable to fork PRs. Repository PRs and main-branch pushes can use SONAR_TOKEN.
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false }}
+    # Secrets are unavailable to fork PRs. Draft PRs defer SonarCloud until ready for review.
+    if: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.fork == false && github.event.pull_request.draft == false) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7

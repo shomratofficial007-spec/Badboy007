@@ -9,6 +9,7 @@ source .github/scripts/apk-workflow-decision.sh
 : "${PR_NUMBER:?PR_NUMBER is required}"
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 : "${APK_WORKFLOW_NAMES:?APK_WORKFLOW_NAMES is required}"
+: "${DRAFT_SKIP_WORKFLOW_NAMES:=}"
 
 api_url="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${PR_HEAD_SHA}&event=pull_request&per_page=100"
 files_url="https://api.github.com/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files"
@@ -52,8 +53,23 @@ fi
 
 IFS=';' read -r -a configured_workflows <<< "${WORKFLOW_NAMES}"
 IFS='|' read -r -a apk_workflows <<< "${APK_WORKFLOW_NAMES}"
+IFS=';' read -r -a draft_skip_workflows <<< "${DRAFT_SKIP_WORKFLOW_NAMES}"
 required_workflows=()
 for workflow_name in "${configured_workflows[@]}"; do
+  # Draft PRs run fast checks only; heavier gates run once the PR is marked ready.
+  if [[ "${pr_is_draft}" == "true" ]]; then
+    defer=false
+    for deferred_workflow in "${draft_skip_workflows[@]}"; do
+      if [[ "${workflow_name}" == "${deferred_workflow}" ]]; then
+        defer=true
+        break
+      fi
+    done
+    if [[ "${defer}" == "true" ]]; then
+      echo "Draft PR: deferring '${workflow_name}' until ready for review."
+      continue
+    fi
+  fi
   case "${workflow_name}" in
     "Mobile checks")
       if [[ "${mobile_scope}" != true ]]; then
