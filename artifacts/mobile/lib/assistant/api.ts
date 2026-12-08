@@ -3,7 +3,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import type { AssistantSettings, ChatAttachmentReference } from '@/lib/assistant/types';
 import { getTranscriptionLanguageCode } from './transcriptionLanguage';
 import { getOwnerToken } from './ownerAuth';
-import { AI_PROVIDER_PRESETS, getLocalOmniRouteApiKey, getProviderApiKey, normalizeProviderBaseUrl, type AIProviderPreset } from './providerSettings';
+import { AI_PROVIDER_PRESETS, getLocalOmniRouteApiKey, getProviderApiKey, normalizeProviderBaseUrl, type AIProviderId, type AIProviderPreset } from './providerSettings';
 import { evaluateSafeExpression, isFreeOpenRouterModel, LocalAgenticWorkflowError, normalizeLocalOmniRouteBaseUrl, runLocalAgenticWorkflow, type LocalAgentCompletion, type LocalAgentMessage, type LocalAgentStage } from './localOmniRouteCore';
 
 // This repository deploys its own Worker; do not send native APK traffic to the
@@ -362,14 +362,30 @@ export async function streamOpenAICompatibleResponse(
  * long it takes and no fallback happens. Providers without a saved key are
  * skipped automatically, whether or not the user selected them in Settings.
  */
-// Owner decision 2026-12-08: two Groq stops with different models so a single
-// failed/rate-limited model does not waste the whole Groq window.
-const CHAT_PROVIDER_CHAIN = [
-  { id: 'groq', model: 'qwen/qwen3.8-27b', firstTokenTimeoutMs: 12_000 },
-  { id: 'groq', model: 'qwen/qwen3.6-27b', firstTokenTimeoutMs: 12_000 },
-  { id: 'gemini', model: 'gemini-2.5-flash', firstTokenTimeoutMs: 11_000 },
-  { id: 'openrouter', model: 'openrouter/free', firstTokenTimeoutMs: 20_000 },
-] as const;
+interface ChatChainStop {
+  // Chain stops are always external providers; Server AI is never a stop.
+  id: Exclude<AIProviderId, 'server'>;
+  model: string;
+  /** PRIORITY 2: when this stop joins the race, in ms after the request starts. */
+  staggerMs: number;
+  /** PRIORITY 5 + 7: the single first-token deadline for this stop. */
+  firstTokenTimeoutMs: number;
+}
+
+// Owner decision 2026-12-08: Groq keeps all four free chat models. The qwen
+// pair stays first (qwen3.8 @0s, qwen3.6 @2s) and the two earlier gpt-oss
+// models join at 0s, except the last of that pair at 2s. PRIORITY 2 schedule
+// still anchors Gemini@3s, OpenRouter@5s, OpenAI@8s. No duplicate model IDs.
+const CHAT_PROVIDER_CHAIN: readonly ChatChainStop[] = [
+  { id: 'groq', model: 'qwen/qwen3.8-27b', staggerMs: 0, firstTokenTimeoutMs: 12_000 },
+  { id: 'groq', model: 'openai/gpt-oss-120b', staggerMs: 0, firstTokenTimeoutMs: 12_000 },
+  { id: 'groq', model: 'openai/gpt-oss-20b', staggerMs: 2_000, firstTokenTimeoutMs: 12_000 },
+  { id: 'groq', model: 'qwen/qwen3.6-27b', staggerMs: 2_000, firstTokenTimeoutMs: 12_000 },
+  { id: 'gemini', model: 'gemini-2.5-flash', staggerMs: 3_000, firstTokenTimeoutMs: 11_000 },
+  { id: 'openrouter', model: 'openrouter/free', staggerMs: 5_000, firstTokenTimeoutMs: 20_000 },
+  { id: 'openai', model: 'gpt-4o-mini', staggerMs: 8_000, firstTokenTimeoutMs: 20_000 },
+];
+type AvailableChatChainStop = ChatChainStop & { preset: AIProviderPreset };
 // A user-selected chain-family provider still routes through the automatic
 // race. OpenAI is kept here for backward compatibility: selecting OpenAI has
 // always run the Groq-first chain, and users with only a Groq key rely on it.
@@ -377,7 +393,6 @@ const AUTO_CHAIN_ROUTED_PROVIDER_IDS: ReadonlySet<string> = new Set<string>([
   ...CHAT_PROVIDER_CHAIN.map((provider) => provider.id),
   'openai',
 ]);
-type AvailableChatChainStop = (typeof CHAT_PROVIDER_CHAIN)[number] & { preset: AIProviderPreset };
 async function hasAnyChatChainKey(): Promise<boolean> {
   for (const provider of CHAT_PROVIDER_CHAIN) {
     if (await getProviderApiKey(provider.id)) return true;
@@ -390,10 +405,6 @@ export interface ChainProgressStage {
   attempt: number;
   total: number;
 }
-
-// PRIORITY 2: Groq(qwen3.8)@0s, Groq(qwen3.6)@2s, Gemini@3s, OpenRouter@5s
-// (later stops reuse the last offset).
-const CHAIN_STAGGER_OFFSETS_MS = [0, 2_000, 3_000, 5_000] as const;
 
 type ChainChatMessage = { role: 'system' | 'user' | 'assistant'; content: string };
 
@@ -430,7 +441,7 @@ async function collectAvailableChainStops(): Promise<AvailableChatChainStop[]> {
   return stops;
 }
 
-interface StaggeredProviderRaceOptions<Stop> {
+interface StaggeredProviderRaceOptions<Stop extends { staggerMs: number }> {
   stops: Stop[];
   onChunk: (chunk: string) => void;
   /** Start a single stop; every visible token must be passed to `emit`. */
@@ -445,7 +456,7 @@ interface StaggeredProviderRaceOptions<Stop> {
  * The first visible token claims the win, every other attempt is aborted, and
  * the emitted guard keeps two provider answers from ever being merged.
  */
-async function raceStaggeredProviders<Stop>({
+async function raceStaggeredProviders<Stop extends { staggerMs: number }>({
   stops,
   onChunk,
   run,
@@ -461,7 +472,7 @@ async function raceStaggeredProviders<Stop>({
 
   const attempts = stops.map(async (stop, index) => {
     const controller = abortControllers[index];
-    const staggerMs = CHAIN_STAGGER_OFFSETS_MS[Math.min(index, CHAIN_STAGGER_OFFSETS_MS.length - 1)];
+    const staggerMs = stop.staggerMs;
     if (staggerMs > 0) {
       await Promise.race([new Promise<void>((resolve) => setTimeout(resolve, staggerMs)), winnerPromise]);
       if (winnerEmitted) { controller.abort(); return; }
@@ -852,6 +863,7 @@ async function streamAgenticChainRace(
     apiKey: string | null,
     onText: (chunk: string) => void,
     firstTokenTimeoutMs?: number,
+    signal?: AbortSignal,
   ) => Promise<void>,
 ): Promise<void> {
   const availableStops = await collectAvailableChainStops();
@@ -876,6 +888,7 @@ async function streamAgenticChainRace(
         chainKey,
         emit,
         stop.firstTokenTimeoutMs,
+        controller.signal,
       );
     },
     // PRIORITY 8: single meaningful failure message, no chain dump.
@@ -987,6 +1000,8 @@ export async function streamAgenticReply(
     apiKey: string | null,
     onText: (chunk: string) => void,
     firstTokenTimeoutMs?: number,
+    // PRIORITY 2: the race aborts losers through this signal (user cancel stays external).
+    signal?: AbortSignal,
   ) => {
     const requestStartedAt = Date.now();
     // PRIORITY 5: the only first-token deadline is streamSseResponse's
@@ -1000,6 +1015,7 @@ export async function streamAgenticReply(
         Authorization: await ownerAuthorizationHeader(),
         ...(apiKey ? { 'X-Provider-Key': apiKey } : {}),
       },
+      ...(signal ? { signal } : {}),
       body: JSON.stringify({
         message,
         ...(providerId ? { provider: { providerId, baseUrl, model } } : {}),
