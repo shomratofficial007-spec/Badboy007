@@ -51,6 +51,11 @@ const mockStreamAgenticReply = jest.fn(
     _settings: unknown,
     _history: unknown,
     onChunk: (chunk: string) => void,
+    _memoryContext?: string,
+    _skillContext?: string,
+    _pluginIds?: unknown,
+    _attachments?: unknown,
+    _onRouteStatus?: (status: { route: string; provider?: string }) => void,
   ) => {
     onChunk('মক উত্তর');
   },
@@ -706,13 +711,13 @@ describe('ChatScreen UI', () => {
         _settings: unknown,
         _history: unknown,
         _onChunk: (chunk: string) => void,
-        _memoryContext: string,
-        _skillContext: string,
-        _pluginIds: unknown,
-        _attachments: unknown,
-        onRouteStatus: (status: { route: string; provider?: string }) => void,
+        _memoryContext?: string,
+        _skillContext?: string,
+        _pluginIds?: unknown,
+        _attachments?: unknown,
+        onRouteStatus?: (status: { route: string; provider?: string }) => void,
       ) => {
-        onRouteStatus({ route: 'worker', provider: 'Groq' });
+        onRouteStatus?.({ route: 'worker', provider: 'Groq' });
         await new Promise<void>((resolve) => {
           releaseReply = resolve;
         });

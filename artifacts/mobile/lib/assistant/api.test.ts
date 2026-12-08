@@ -197,7 +197,7 @@ test('streamReply tries Groq first through the authenticated Worker even when Op
   assert.equal(headers?.get('X-Provider-Key'), 'provider-key-test');
   assert.equal(sent.providerId, 'groq');
   assert.equal(sent.baseUrl, 'https://api.groq.com/openai/v1');
-  assert.equal(sent.model, 'openai/gpt-oss-20b');
+  assert.equal(sent.model, 'qwen/qwen3.8-27b');
   assert.equal(sent.messages.at(-1).content, 'hello');
   assert.deepEqual(chunks, ['Provider reply']);
 });
@@ -255,7 +255,7 @@ test('configured provider streams time out after going silent mid-answer', async
   );
 });
 
-test('chat chain moves to the next provider when Groq takes over its first-token deadline', async () => {
+test('chat chain falls to the second Groq model when the first misses its deadline', async () => {
   const { streamReply } = await apiPromise;
   const providers: string[] = [];
   let groqAttempts = 0;
@@ -289,7 +289,7 @@ test('chat chain moves to the next provider when Groq takes over its first-token
     voiceLanguage: 'en-US',
     developerMode: false,
   } as any, (chunk) => chunks.push(chunk));
-  assert.deepEqual(providers, ['groq', 'gemini']);
+  assert.deepEqual(providers, ['groq', 'groq']);
   assert.deepEqual(chunks, ['Groq retry reply']);
 });
 
@@ -359,7 +359,7 @@ test('chat chain reports every route failed without leaking the provider list', 
     streamReply('hello', { personality: 'helpful', voiceLanguage: 'en-US', developerMode: false } as any, () => undefined),
     /সব AI provider ব্যর্থ হয়েছে/,
   );
-  assert.deepEqual(providers, ['groq', 'gemini', 'openrouter']);
+  assert.deepEqual(providers, ['groq', 'groq', 'gemini', 'openrouter']);
 });
 
 test('chat uses Server AI when no chain provider key is saved', async () => {
@@ -413,7 +413,7 @@ test('streamAgenticReply tries Groq first with the saved chain key in the full a
   } as any, [], (chunk) => chunks.push(chunk));
   assert.equal(url, 'https://worker.example/api/assistant/agent');
   assert.equal(headers?.get('X-Provider-Key'), 'provider-key-test');
-  assert.deepEqual(sent.provider, { providerId: 'groq', baseUrl: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-20b' });
+  assert.deepEqual(sent.provider, { providerId: 'groq', baseUrl: 'https://api.groq.com/openai/v1', model: 'qwen/qwen3.8-27b' });
   assert.equal(sent.mode, 'multi');
   assert.equal(sent.voiceLanguage, 'en-US');
   assert.deepEqual(chunks, ['orchestrated']);
@@ -503,7 +503,7 @@ test('streamAgenticReply sends only validated owner attachment references to the
   );
 });
 
-test('agentic chat chain tries Groq, then Gemini, until one answers', async () => {
+test('agentic chat chain tries both Groq models, then Gemini, until one answers', async () => {
   const { streamAgenticReply } = await apiPromise;
   const requests: Array<{ providerId: string; model: string; key: string | null; personality: string }> = [];
   fetchHandler = async (_input, init) => {
@@ -517,7 +517,8 @@ test('agentic chat chain tries Groq, then Gemini, until one answers', async () =
     personality: 'helpful', voiceLanguage: 'en-US', developerMode: false,
   } as any, [], (chunk) => chunks.push(chunk));
   assert.deepEqual(requests.map(({ providerId, model }) => ({ providerId, model })), [
-    { providerId: 'groq', model: 'openai/gpt-oss-20b' },
+    { providerId: 'groq', model: 'qwen/qwen3.8-27b' },
+    { providerId: 'groq', model: 'qwen/qwen3.6-27b' },
     { providerId: 'gemini', model: 'gemini-2.5-flash' },
   ]);
   assert.ok(requests.every((request) => request.key === 'provider-key-test'));
@@ -538,7 +539,7 @@ test('agentic chat chain reaches OpenRouter as the last stop', async () => {
   };
   const chunks: string[] = [];
   await streamAgenticReply('hello', { personality: 'helpful', voiceLanguage: 'en-US', developerMode: false } as any, [], (chunk) => chunks.push(chunk));
-  assert.deepEqual(providers, ['groq', 'gemini', 'openrouter']);
+  assert.deepEqual(providers, ['groq', 'groq', 'gemini', 'openrouter']);
   assert.deepEqual(chunks, ['OpenRouter answer']);
 });
 
@@ -568,7 +569,7 @@ test('agentic chat chain times out a stop whose first token takes over its deadl
     streamAgenticReply('hello', { personality: 'helpful', voiceLanguage: 'en-US', developerMode: false } as any, [], () => undefined),
     /সব AI provider ব্যর্থ হয়েছে/,
   );
-  assert.deepEqual(providers, ['groq', 'gemini', 'openrouter']);
+  assert.deepEqual(providers, ['groq', 'groq', 'gemini', 'openrouter']);
 });
 
 test('agentic chat uses Server AI when no chain provider key is saved', async () => {

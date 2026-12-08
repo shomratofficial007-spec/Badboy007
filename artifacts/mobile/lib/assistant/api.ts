@@ -362,8 +362,11 @@ export async function streamOpenAICompatibleResponse(
  * long it takes and no fallback happens. Providers without a saved key are
  * skipped automatically, whether or not the user selected them in Settings.
  */
+// Owner decision 2026-12-08: two Groq stops with different models so a single
+// failed/rate-limited model does not waste the whole Groq window.
 const CHAT_PROVIDER_CHAIN = [
-  { id: 'groq', model: 'openai/gpt-oss-20b', firstTokenTimeoutMs: 12_000 },
+  { id: 'groq', model: 'qwen/qwen3.8-27b', firstTokenTimeoutMs: 12_000 },
+  { id: 'groq', model: 'qwen/qwen3.6-27b', firstTokenTimeoutMs: 12_000 },
   { id: 'gemini', model: 'gemini-2.5-flash', firstTokenTimeoutMs: 11_000 },
   { id: 'openrouter', model: 'openrouter/free', firstTokenTimeoutMs: 20_000 },
 ] as const;
@@ -388,8 +391,9 @@ export interface ChainProgressStage {
   total: number;
 }
 
-// PRIORITY 2: Groq@0s, Gemini@3s, OpenRouter@5s (later stops reuse the last offset).
-const CHAIN_STAGGER_OFFSETS_MS = [0, 3_000, 5_000] as const;
+// PRIORITY 2: Groq(qwen3.8)@0s, Groq(qwen3.6)@2s, Gemini@3s, OpenRouter@5s
+// (later stops reuse the last offset).
+const CHAIN_STAGGER_OFFSETS_MS = [0, 2_000, 3_000, 5_000] as const;
 
 type ChainChatMessage = { role: 'system' | 'user' | 'assistant'; content: string };
 
@@ -985,56 +989,44 @@ export async function streamAgenticReply(
     firstTokenTimeoutMs?: number,
   ) => {
     const requestStartedAt = Date.now();
-    const controller = new AbortController();
-    // Covers connect + waiting for the first token; cleared on first chunk
-    // (and by streamSseResponse's own first-token race), so a long-running
-    // stream is never cut off by this deadline.
-    const deadline = firstTokenTimeoutMs ? setTimeout(() => controller.abort(), firstTokenTimeoutMs) : undefined;
-    let sawFirstToken = false;
-    const emit = (chunk: string) => {
-      if (!sawFirstToken) { sawFirstToken = true; if (deadline) clearTimeout(deadline); }
-      onText(chunk);
-    };
-    try {
-      const response = await expoFetch(apiUrl('/assistant/agent'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'text/event-stream',
-          Authorization: await ownerAuthorizationHeader(),
-          ...(apiKey ? { 'X-Provider-Key': apiKey } : {}),
-        },
-        signal: controller.signal,
-        body: JSON.stringify({
-          message,
-          ...(providerId ? { provider: { providerId, baseUrl, model } } : {}),
-          personality: `${personalityWithTemporalContext}\n\n${buildLanguageInstruction(settings.voiceLanguage)}`,
-          // Send the locale explicitly. The Worker validates it and uses it as
-          // the authoritative reply-language setting instead of parsing
-          // personality text.
-          voiceLanguage: settings.voiceLanguage,
-          memoryContext: safeMemoryContext,
-          skillContext: safeSkillContext,
-          developerMode: settings.developerMode,
-          // Ordinary chat is single-pass; explicit tool intents keep tool calling without planner/reviewer. Developer Mode retains all stages.
-          mode: workflowMode,
-          enabledPlugins: enabledPluginIds,
-          attachments: attachmentIds,
-          history: history.slice(-6).map(({ role, content }) => ({
-            role,
-            content: content.slice(0, 2000),
-          })),
-        }),
-      });
-      // The Worker emits keepalive comments during planner/executor work. Keep
-      // a generous fallback idle window for networks that buffer those frames.
-      await streamSseResponse(response, emit, requestStartedAt, {
-        ...(firstTokenTimeoutMs ? { firstEventMs: firstTokenTimeoutMs } : {}),
-        idleMs: 90_000,
-      });
-    } finally {
-      if (deadline) clearTimeout(deadline);
-    }
+    // PRIORITY 5: the only first-token deadline is streamSseResponse's
+    // firstEventMs. No extra AbortController timer, so TTFB cannot abort the
+    // request before the stream deadline and surface a confusing network error.
+    const response = await expoFetch(apiUrl('/assistant/agent'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+        Authorization: await ownerAuthorizationHeader(),
+        ...(apiKey ? { 'X-Provider-Key': apiKey } : {}),
+      },
+      body: JSON.stringify({
+        message,
+        ...(providerId ? { provider: { providerId, baseUrl, model } } : {}),
+        personality: `${personalityWithTemporalContext}\n\n${buildLanguageInstruction(settings.voiceLanguage)}`,
+        // Send the locale explicitly. The Worker validates it and uses it as
+        // the authoritative reply-language setting instead of parsing
+        // personality text.
+        voiceLanguage: settings.voiceLanguage,
+        memoryContext: safeMemoryContext,
+        skillContext: safeSkillContext,
+        developerMode: settings.developerMode,
+        // Ordinary chat is single-pass; explicit tool intents keep tool calling without planner/reviewer. Developer Mode retains all stages.
+        mode: workflowMode,
+        enabledPlugins: enabledPluginIds,
+        attachments: attachmentIds,
+        history: history.slice(-6).map(({ role, content }) => ({
+          role,
+          content: content.slice(0, 2000),
+        })),
+      }),
+    });
+    // The Worker emits keepalive comments during planner/executor work. Keep
+    // a generous fallback idle window for networks that buffer those frames.
+    await streamSseResponse(response, onText, requestStartedAt, {
+      ...(firstTokenTimeoutMs ? { firstEventMs: firstTokenTimeoutMs } : {}),
+      idleMs: 90_000,
+    });
   };
 
   if (settings.localOmniRouteEnabled) {
