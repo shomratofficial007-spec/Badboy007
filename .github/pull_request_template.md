@@ -2,6 +2,14 @@
 
 <!-- What changed and why? Keep this short. -->
 
+## CI stages (Draft → Ready → Merge)
+
+- **Draft PR:** fast checks only. Android APK builds are skipped.
+- **Ready for review:** marking ready runs the debug APK + native tests **and**
+  the release APK (R8/ProGuard), plus every required gate.
+- **Merge to main:** the release APK is built again for production.
+- Merging stays blocked until every required check on the latest commit is green.
+
 ## Scope and preservation
 
 - [ ] One PR = one scope; unrelated phases, refactors, and fixes are not mixed.
