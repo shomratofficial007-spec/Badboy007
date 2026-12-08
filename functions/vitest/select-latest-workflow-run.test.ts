@@ -9,6 +9,9 @@ const filterPath = fileURLToPath(
 const multiWorkflowWaiterPath = fileURLToPath(
   new URL("../../.github/scripts/wait-for-workflows.sh", import.meta.url),
 );
+const prApkWorkflowPath = fileURLToPath(
+  new URL("../../.github/workflows/android-apk.yml", import.meta.url),
+);
 const freeApkWorkflowPath = fileURLToPath(
   new URL("../../.github/workflows/android-apk-free.yml", import.meta.url),
 );
@@ -121,14 +124,24 @@ describe("multi-workflow waiter integration", () => {
 
 
 describe("APK workflow path scope", () => {
-  it("waits for APK validation when function or Worker configuration paths trigger it", () => {
+  it("scopes the gate to the pull-request APK workflow", () => {
     const waiter = readFileSync(multiWorkflowWaiterPath, "utf8");
     const scopeMatch = waiter.match(/if grep -Eq '([^']+)' <<< "\$\{changed_files\}"; then\s+android_scope=true/s);
-    expect(scopeMatch?.[1]).toContain("functions/");
-    expect(scopeMatch?.[1]).toContain("wrangler\\.json$");
+    expect(scopeMatch?.[1]).toContain("artifacts/mobile/");
+    expect(scopeMatch?.[1]).toContain("\\.github/workflows/android-apk\\.yml$");
+    // android-apk-free.yml no longer runs on pull requests, so backend-only
+    // paths must not make the gate wait for an APK run that never triggers.
+    expect(scopeMatch?.[1]).not.toContain("functions/");
+    expect(scopeMatch?.[1]).not.toContain("wrangler\\.json$");
 
-    const apkWorkflow = readFileSync(freeApkWorkflowPath, "utf8");
-    expect(apkWorkflow).toContain('"functions/**"');
-    expect(apkWorkflow).toContain('"wrangler.json"');
+    const prApkWorkflow = readFileSync(prApkWorkflowPath, "utf8");
+    expect(prApkWorkflow).toContain("pull_request:");
+    expect(prApkWorkflow).toContain('"artifacts/mobile/**"');
+    expect(prApkWorkflow).not.toContain("push:");
+
+    const releaseApkWorkflow = readFileSync(freeApkWorkflowPath, "utf8");
+    expect(releaseApkWorkflow).not.toContain("pull_request:");
+    expect(releaseApkWorkflow).toContain("push:");
+    expect(releaseApkWorkflow).toContain("branches: [main]");
   });
 });
