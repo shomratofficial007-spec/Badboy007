@@ -89,8 +89,8 @@ cancelled, or skipped checks are not passes.
 - **Security:** Secret Scan, Semgrep SAST and Secrets, Semgrep Security Scan,
   CodeQL (actions, JavaScript/TypeScript, Java/Kotlin), Dependency Review,
   License Compliance, Mobile SBOM.
-- **Backend and data:** PR 102 Backend Validation, D1 Migration Validation,
-  API Security Tests, Authentication Tests.
+- **Backend and data:** D1 Migration Validation, API Security Tests,
+  Authentication Tests.
 - **Android:** Validate and build Android debug APK, Prebuild Expo Android and
   assemble release APK, Upstream Workflows.
 - **Other required checks:** Detekt, OWASP ZAP Baseline, AI SDK validation.

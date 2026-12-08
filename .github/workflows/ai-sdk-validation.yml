@@ -26,7 +26,6 @@ jobs:
           version: 10.8.1
       - name: Install dependencies and refresh lockfile in CI
         run: pnpm install --no-frozen-lockfile
-      - name: Typecheck workspace
-        run: pnpm run typecheck
-      - name: Build workspace
+      # Build includes `pnpm run typecheck`; the separate typecheck step was a duplicate.
+      - name: Build workspace (includes typecheck)
         run: pnpm run build

@@ -1,16 +1,8 @@
 name: Android APK (automatic + manual)
 
-# Automatically validate and build on app changes and pull requests.
+# Validates and builds the debug APK (plus native tests) on pull requests.
 # Manual workflow_dispatch remains available for on-demand builds.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "artifacts/mobile/**"
-      - "package.json"
-      - "pnpm-lock.yaml"
-      - "pnpm-workspace.yaml"
-      - ".github/workflows/android-apk.yml"
   pull_request:
     types: [opened, synchronize, reopened, edited]
     paths:

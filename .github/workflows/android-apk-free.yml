@@ -1,17 +1,7 @@
 name: Build Android APK (Free GitHub Runner)
 
+# Builds the release APK on main pushes; manual workflow_dispatch supports owner-triggered releases.
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, edited]
-    branches: [main]
-    paths:
-      - "artifacts/mobile/**"
-      - "functions/**"
-      - "wrangler.json"
-      - "package.json"
-      - "pnpm-lock.yaml"
-      - "pnpm-workspace.yaml"
-      - ".github/workflows/android-apk-free.yml"
   workflow_dispatch:
     inputs:
       publish_release:
