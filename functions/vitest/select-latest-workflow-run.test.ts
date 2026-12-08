@@ -143,9 +143,15 @@ describe("APK workflow path scope", () => {
     expect(prApkWorkflow).not.toContain("push:");
 
     const releaseApkWorkflow = readFileSync(freeApkWorkflowPath, "utf8");
-    expect(releaseApkWorkflow).not.toContain("pull_request:");
+    expect(releaseApkWorkflow).toContain("pull_request:");
+    expect(releaseApkWorkflow).toContain("ready_for_review");
+    expect(releaseApkWorkflow).toContain("github.event.pull_request.draft == false");
     expect(releaseApkWorkflow).toContain("push:");
     expect(releaseApkWorkflow).toContain("branches: [main]");
+    // PRs may build the release APK but must never publish a GitHub release.
+    expect(releaseApkWorkflow).toContain(
+      "if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true",
+    );
   });
 
   it("skips the APK build for draft PRs and runs it once marked ready", () => {
