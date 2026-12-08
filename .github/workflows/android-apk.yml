@@ -1,18 +1,11 @@
 name: Android APK (automatic + manual)
 
-# Automatically validate and build on app changes and pull requests.
+# Validates and builds the debug APK (plus native tests) on ready-for-review pull requests.
+# Draft PRs skip this workflow so their feedback stays fast; marking ready re-runs it.
 # Manual workflow_dispatch remains available for on-demand builds.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "artifacts/mobile/**"
-      - "package.json"
-      - "pnpm-lock.yaml"
-      - "pnpm-workspace.yaml"
-      - ".github/workflows/android-apk.yml"
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, ready_for_review, converted_to_draft]
     paths:
       - "artifacts/mobile/**"
       - "package.json"
@@ -30,7 +23,8 @@ concurrency:
 
 jobs:
   android-debug-apk:
-    if: github.event_name != 'push' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/verified-agent-integrations'
+    # Draft PRs skip the APK build; manual dispatch and ready PRs run it.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false
     name: Validate and build Android debug APK
     runs-on: ubuntu-latest
     timeout-minutes: 60

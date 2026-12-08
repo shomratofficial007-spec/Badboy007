@@ -1,13 +1,20 @@
 name: Build Android APK (Free GitHub Runner)
 
+# Builds the release APK on main pushes and on ready-for-review PRs (draft PRs skip it).
+# Manual workflow_dispatch supports owner-triggered releases.
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, edited]
+  push:
     branches: [main]
     paths:
       - "artifacts/mobile/**"
-      - "functions/**"
-      - "wrangler.json"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".github/workflows/android-apk-free.yml"
+  pull_request:
+    types: [opened, synchronize, ready_for_review]
+    paths:
+      - "artifacts/mobile/**"
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
@@ -26,16 +33,6 @@ on:
         description: "Optional release notes."
         type: string
         required: false
-  push:
-    branches: [main]
-    paths:
-      - "artifacts/mobile/**"
-      - "functions/**"
-      - "wrangler.json"
-      - "package.json"
-      - "pnpm-lock.yaml"
-      - "pnpm-workspace.yaml"
-      - ".github/workflows/android-apk-free.yml"
 
 permissions:
   contents: read
@@ -47,6 +44,8 @@ concurrency:
 jobs:
   build-apk:
     name: Prebuild Expo Android and assemble release APK
+    # Draft PRs skip the release build; main pushes, manual dispatch, and ready PRs run it.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -194,9 +193,9 @@ jobs:
   publish-release:
     name: Publish release APK (Owner-triggered)
     needs: build-apk
-    # Never publish automatically. This job runs only when the Owner starts the
-    # workflow manually with publish_release enabled.
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+    # Never publish automatically. A pull_request or push event has no release_tag
+    # input, so publishing there would fail tag validation and bypass owner approval.
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
     runs-on: ubuntu-24.04
     permissions:
       contents: write

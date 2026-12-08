@@ -4,7 +4,7 @@ name: Required Validation
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, ready_for_review, converted_to_draft]
     branches: [main]
 
 permissions:
@@ -346,8 +346,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Test Worker bearer-token and Access JWT authentication
         run: pnpm --filter @workspace/functions exec node --experimental-strip-types --test accessAuth.test.ts personalAuth.test.ts
-      - name: Test mobile owner login, secure token storage, and session handling
-        run: pnpm --filter @workspace/mobile test
+      # Mobile owner-login/secure-storage tests already run in mobile-checks.yml.
 
   coverage-validation:
     name: Coverage Validation
