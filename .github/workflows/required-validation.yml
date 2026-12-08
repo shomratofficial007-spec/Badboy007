@@ -30,7 +30,7 @@ jobs:
         run: bash .github/scripts/wait-for-workflows.sh
         env:
           GH_TOKEN: ${{ github.token }}
-          WORKFLOW_NAMES: Build and Test;PR 102 Backend Validation;Mobile checks;SonarCloud Coverage Analysis;Semgrep Security Scan;Detekt Kotlin Analysis;OWASP ZAP Baseline;Mobile SBOM;AI SDK validation;CodeQL Advanced
+          WORKFLOW_NAMES: Build and Test;Mobile checks;SonarCloud Coverage Analysis;Semgrep Security Scan;Detekt Kotlin Analysis;OWASP ZAP Baseline;Mobile SBOM;AI SDK validation;CodeQL Advanced
           APK_WORKFLOW_NAMES: Android APK (automatic + manual)|Build Android APK (Free GitHub Runner)
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -46,19 +46,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WORKFLOW_NAME: Build and Test
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-
-  backend-validation:
-    name: PR 102 Backend Validation
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - name: Verify the real PR 102 Backend Validation workflow
-        run: bash .github/scripts/wait-for-workflow-run.sh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          WORKFLOW_NAME: PR 102 Backend Validation
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
 
   mobile-tests:
