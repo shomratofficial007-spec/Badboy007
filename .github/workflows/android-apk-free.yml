@@ -93,16 +93,41 @@ jobs:
           set +o pipefail
           yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses
           set -o pipefail
-          # Expo SDK 57 configures compileSdk 36 and NDK 27.1.12297006.
-          # Install the exact native toolchain explicitly before Expo prebuild.
-          rm -rf "$ANDROID_HOME/ndk/27.1.12297006"
+          # Expo SDK 57 configures compileSdk 36. These packages are small and stable.
           sdkmanager --sdk_root="$ANDROID_HOME" \
             "platform-tools" \
             "platforms;android-36" \
-            "build-tools;36.0.0" \
-            "ndk;27.1.12297006"
-          test -s "$ANDROID_HOME/ndk/27.1.12297006/source.properties"
-          grep -F "Pkg.Revision = 27.1.12297006" "$ANDROID_HOME/ndk/27.1.12297006/source.properties"
+            "build-tools;36.0.0"
+          # sdkmanager's NDK download often dies at "ZipFile unknown archive" and
+          # then reuses the truncated zip. Fetch r27b (27.1.12297006) directly,
+          # reject a bad archive, and retry with the cache cleared.
+          install_ndk() {
+            local zip="$RUNNER_TEMP/android-ndk-r27b-linux.zip"
+            local unpack="$RUNNER_TEMP/android-ndk-unpack"
+            local dest="$ANDROID_HOME/ndk/27.1.12297006"
+            rm -rf "$dest" "$unpack" "$zip" "$ANDROID_HOME/.temp" "$ANDROID_HOME/temp"
+            curl -fL --retry 5 --retry-delay 5 \
+              -o "$zip" \
+              https://dl.google.com/android/repository/android-ndk-r27b-linux.zip
+            unzip -tqq "$zip"
+            mkdir -p "$unpack"
+            unzip -q "$zip" -d "$unpack"
+            test -d "$unpack/android-ndk-r27b"
+            mkdir -p "$ANDROID_HOME/ndk"
+            mv "$unpack/android-ndk-r27b" "$dest"
+            test -s "$dest/source.properties"
+            grep -F "Pkg.Revision = 27.1.12297006" "$dest/source.properties"
+          }
+          for attempt in 1 2 3; do
+            echo "NDK install attempt $attempt of 3"
+            if install_ndk; then
+              exit 0
+            fi
+            echo "NDK zip was corrupt or incomplete; retrying."
+            sleep 15
+          done
+          echo "::error::NDK 27.1.12297006 failed after 3 attempts."
+          exit 1
 
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile

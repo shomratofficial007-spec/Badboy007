@@ -163,6 +163,10 @@ describe("APK requirement scope", () => {
     expect(releaseApkWorkflow).toContain(
       "if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true",
     );
+    // A truncated NDK zip must not fail the ready-for-review release check.
+    expect(releaseApkWorkflow).toContain("NDK install attempt");
+    expect(releaseApkWorkflow).toContain("android-ndk-r27b-linux.zip");
+    expect(releaseApkWorkflow).not.toContain('"ndk;27.1.12297006"');
   });
 
   it("skips the APK build for draft PRs and runs it once marked ready", () => {
