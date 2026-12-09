@@ -66,7 +66,7 @@ describe("server chat cross-provider fallback", () => {
         groqCalled = true;
         expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer test-groq-key");
         const body = JSON.parse(String(init?.body));
-        expect(body.model).toBe("openai/gpt-oss-20b");
+        expect(body.model).toBe("qwen/qwen3.8-27b");
         expect(body.stream).toBe(true);
         return new Response(
           'data: {"choices":[{"delta":{"content":"Groq fallback"}}]}\n\ndata: [DONE]\n\n',

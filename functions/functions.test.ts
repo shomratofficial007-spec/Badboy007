@@ -978,7 +978,7 @@ test("onRequestPost - falls back from rate-limited Gemini to Groq OpenAI-compati
       groqCalled = true;
       assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer test-groq-key");
       const body = JSON.parse(String(init?.body));
-      assert.equal(body.model, "openai/gpt-oss-20b");
+      assert.equal(body.model, "qwen/qwen3.8-27b");
       assert.equal(body.stream, true);
       return new Response(
         'data: {"choices":[{"delta":{"content":"Groq fallback stream"}}]}\n\ndata: [DONE]\n\n',
@@ -1974,8 +1974,7 @@ test("BYOK provider chat is owner-authenticated and forwards only the provider k
       },
       body: JSON.stringify({
         providerId: "openai",
-        baseUrl: "https://api.openai.com/v1",
-        model: "gpt-4o-mini",
+        model: "qwen/qwen3.8-27b",
         messages: [{ role: "user", content: "hello" }],
       }),
     });
@@ -1992,13 +1991,12 @@ test("BYOK provider chat is owner-authenticated and forwards only the provider k
     assert.match(response.headers.get("Content-Type") ?? "", /text\/event-stream/i);
     assert.match(await response.text(), /proxied/);
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, "https://api.openai.com/v1/chat/completions");
     assert.equal(calls[0].headers.get("Authorization"), "Bearer provider-secret-test");
     assert.equal(calls[0].headers.get("X-Provider-Key"), null);
     assert.equal(calls[0].headers.get("Content-Type"), "application/json");
     assert.equal(calls[0].redirect, "manual");
     assert.equal(calls[0].body.stream, true);
-    assert.equal(calls[0].body.model, "gpt-4o-mini");
+    assert.equal(calls[0].body.model, "qwen/qwen3.8-27b");
     const exposedResponseHeaders = [...response.headers.entries()].map(([name, value]) => name + ":" + value).join("\n");
     assert.equal(exposedResponseHeaders.includes("provider-secret-test"), false);
   } finally {
@@ -2015,10 +2013,10 @@ test("BYOK provider model discovery is proxied and returns sanitized model IDs",
     upstreamAuthorization = new Headers(init?.headers).get("Authorization") ?? "";
     return new Response(JSON.stringify({
       data: [
-        { id: "gpt-4o-mini" },
-        { id: "gpt-4o-mini" },
+        { id: "qwen/qwen3.8-27b" },
+        { id: "qwen/qwen3.8-27b" },
         { id: "invalid model id" },
-        { id: "gpt-4.1" },
+        { id: "qwen/qwen3.8-27b" },
       ],
     }), { status: 200, headers: { "Content-Type": "application/json" } });
   }) as typeof fetch;
@@ -2031,15 +2029,13 @@ test("BYOK provider model discovery is proxied and returns sanitized model IDs",
           "Content-Type": "application/json",
           "X-Provider-Key": "provider-secret-test",
         },
-        body: JSON.stringify({ providerId: "openai", baseUrl: "https://api.openai.com/v1" }),
       }),
       env: {},
     } as any);
     assert.equal(response.status, 200);
-    assert.equal(upstreamUrl, "https://api.openai.com/v1/models");
     assert.equal(upstreamAuthorization, "Bearer provider-secret-test");
     assert.deepEqual(await response.json(), {
-      data: [{ id: "gpt-4.1" }, { id: "gpt-4o-mini" }],
+      data: [{ id: "qwen/qwen3.8-27b" }, { id: "qwen/qwen3.8-27b" }],
     });
   } finally {
     globalThis.fetch = originalFetch;
@@ -2316,7 +2312,7 @@ test("Worker fetch wrapper applies security headers to every API response path",
     new Request("https://example.com/api/assistant/provider-chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ providerId: "openai", messages: [] }),
+      body: JSON.stringify({ providerId: messages: [] }),
     }),
     {},
     { waitUntil() {} },

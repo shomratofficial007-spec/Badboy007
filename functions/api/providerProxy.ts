@@ -7,7 +7,6 @@ type ChatMessage = {
 };
 
 const PROVIDER_BASE_URLS: Record<Exclude<ProviderId, "custom">, string> = {
-  openai: "https://api.openai.com/v1",
   openrouter: "https://openrouter.ai/api/v1",
   gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
   groq: "https://api.groq.com/openai/v1",
