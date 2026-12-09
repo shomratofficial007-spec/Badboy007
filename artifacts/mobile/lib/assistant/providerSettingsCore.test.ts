@@ -16,14 +16,14 @@ test('provider base URLs require HTTPS and strip trailing slashes', () => {
 test('provider model parser filters invalid IDs, removes duplicates and caps output', () => {
   const ids = parseProviderModelIds({
     data: [
-      { id: 'gpt-4o-mini' },
-      { id: 'gpt-4o-mini' },
+      { id: 'qwen/qwen3.8-27b' },
+      { id: 'qwen/qwen3.8-27b' },
       { id: 'gemini/2.5-flash' },
       { id: 'invalid model id' },
       { id: 42 },
       null,
     ],
   });
-  assert.deepEqual(ids, ['gemini/2.5-flash', 'gpt-4o-mini']);
-  assert.throws(() => parseProviderModelIds({ models: [] }), /OpenAI-compatible/);
+  assert.deepEqual(ids, ['gemini/2.5-flash', 'qwen/qwen3.8-27b']);
+  assert.throws(() => parseProviderModelIds({ models: [] }), /chat-completions-compatible/);
 });
