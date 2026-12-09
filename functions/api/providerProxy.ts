@@ -1,4 +1,4 @@
-type ProviderId = "groq" | "openrouter" | "gemini" | "groq" | "together" | "cerebras" | "sambanova" | "mistral" | "cloudflare" | "cohere" | "nvidia" | "custom";
+type ProviderId = "groq" | "openrouter" | "gemini" | "together" | "cerebras" | "sambanova" | "mistral" | "cloudflare" | "cohere" | "nvidia" | "custom";
 type ChatRole = "system" | "user" | "assistant";
 
 type ChatMessage = {
@@ -8,8 +8,8 @@ type ChatMessage = {
 
 const PROVIDER_BASE_URLS: Record<Exclude<ProviderId, "custom">, string> = {
   openrouter: "https://openrouter.ai/api/v1",
-  gemini: "https://generativelanguage.googleapis.com/v1beta/groq",
-  groq: "https://api.groq.com/groq/v1",
+  gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
+  groq: "https://api.groq.com/openai/v1",
   together: "https://api.together.xyz/v1",
   cerebras: "https://api.cerebras.ai/v1",
   sambanova: "https://api.sambanova.ai/v1",
@@ -44,7 +44,6 @@ function providerIdFrom(value: unknown): ProviderId | null {
   return value === "groq" ||
     value === "openrouter" ||
     value === "gemini" ||
-    value === "groq" ||
     value === "together" ||
     value === "cerebras" ||
     value === "sambanova" ||
