@@ -143,6 +143,8 @@ export function mergeAssistantSettings(
   }
   if (/gpt/i.test(merged.aiModel ?? '')) merged.aiModel = 'openrouter/free';
   if (/gpt/i.test(merged.aiFallbackModel ?? '')) merged.aiFallbackModel = 'openrouter/free';
-  if (String(merged.aiBaseUrl ?? '').includes('api.openai.com')) merged.aiBaseUrl = '';
+  try {
+    if (merged.aiBaseUrl && new URL(merged.aiBaseUrl).hostname === 'api.openai.com') merged.aiBaseUrl = '';
+  } catch { /* relative or empty base URL: nothing to clear */ }
   return merged;
 }
