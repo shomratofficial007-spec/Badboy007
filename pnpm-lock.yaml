@@ -500,9 +500,7 @@ importers:
         specifier: '>=4.6.6'
         version: 4.6.7
 
-  lib/integrations-openai-ai-server:
     dependencies:
-      openai:
         specifier: ^6.27.0
         version: 6.49.0(ws@8.23.1)(zod@4.6.7)
       p-limit:
@@ -5352,7 +5350,6 @@ packages:
     resolution: {integrity: sha512-MVHddDVweXZF3awtlAS+6pgKLlm/JgxZ90+/NBurBoQctVOOB/zDdVjcyPzQ+0laDGbsWgrRkflI65sQeOgT9Q==}
     engines: {node: '>=8'}
 
-  openai@6.49.0:
     resolution: {integrity: sha512-aYCc0C6L864eR6WSYIwQGyXriw/nIyZx0ObvhzOEVuk0zoBDpynjSbrionWI7q65B5H8jJX0DXR9snEzM6bfPg==}
     peerDependencies:
       '@aws-sdk/credential-provider-node': '>=3.972.0 <4'
@@ -12573,7 +12570,6 @@ snapshots:
       is-docker: 2.2.1
       is-wsl: 2.2.0
 
-  openai@6.49.0(ws@8.23.1)(zod@4.6.7):
     optionalDependencies:
       ws: 8.23.1
       zod: 4.6.7
