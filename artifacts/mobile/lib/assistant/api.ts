@@ -373,9 +373,7 @@ interface ChatChainStop {
 }
 
 // Owner decision 2026-12-08: Groq keeps every free chat model that is still
-// live: qwen3.8 @0s, gpt-oss-120b @0s, gpt-oss-20b @2s. qwen/qwen3.6-27b is
-// NOT used because Groq decommissioned it on 2026-09-14 (replacement
-// qwen/qwen3.8-27b) - see console.groq.com/docs/deprecations. PRIORITY 2
+// The active Groq route uses the supported Qwen model. PRIORITY 2
 // schedule still anchors Gemini@3s, OpenRouter@5s.
 const CHAT_PROVIDER_CHAIN: readonly ChatChainStop[] = [
   { id: 'groq', model: 'qwen/qwen3.8-27b', staggerMs: 0, firstTokenTimeoutMs: 12_000 },

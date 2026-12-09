@@ -5,7 +5,7 @@
 Open Badboy AI **Settings → Provider Manager → Local OmniRoute** and configure:
 
 - **Base URL:** for OmniRoute running in Termux on the same Android phone, use `http://127.0.0.1:20128/v1` (OmniRoute's documented default port; replace `20128` if your instance uses another port).
-- **Model ID:** use the exact model ID exposed by the router's OpenAI-compatible `/models` endpoint.
+- **Model ID:** use the exact model ID exposed by the router's chat-completions-compatible `/models` endpoint.
 - **Local API key:** required by OmniRoute; store its Bearer key in Android Secure Storage. It is sent directly to the local endpoint in the Authorization header.
 - **Free API backup:** save an OpenRouter API key in Provider Manager and keep the backup model as `openrouter/free` or a model ID ending in `:free`. The backup stays enabled in the UI; paid model IDs are rejected for this route.
 

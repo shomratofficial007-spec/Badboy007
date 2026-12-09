@@ -34,7 +34,6 @@ mock.module('./ownerJsonRequest.ts', {
 mock.module('./providerSettings.ts', {
   namedExports: {
     AI_PROVIDER_PRESETS: [
-      { id: 'groq', label: 'OpenAI', baseUrl: 'https://api.groq.com/openai/v1' },
       { id: 'groq', label: 'Groq', baseUrl: 'https://api.groq.com/openai/v1' },
       { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1' },
       { id: 'gemini', label: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' },
@@ -179,7 +178,7 @@ test('streamReply rejects a Worker stream that ends without its completion marke
   }
 });
 
-test('streamReply tries Groq first through the authenticated Worker even when OpenAI is selected', async () => {
+test('streamReply tries Groq first through the authenticated Worker with the selected provider configured', async () => {
   const { streamReply } = await apiPromise;
   let url = '';
   const sents: any[] = [];
