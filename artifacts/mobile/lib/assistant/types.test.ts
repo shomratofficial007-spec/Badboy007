@@ -34,6 +34,26 @@ test('mergeAssistantSettings migrates retired OpenAI provider and GPT models to 
   const groq = mergeAssistantSettings({ aiProvider: 'groq', aiModel: 'qwen/qwen3.8-27b' });
   assert.equal(groq.aiProvider, 'groq');
   assert.equal(groq.aiModel, 'qwen/qwen3.8-27b');
+
+  // Retired host on a non-retired provider is cleared by hostname check.
+  const retiredHost = mergeAssistantSettings({
+    aiProvider: 'groq',
+    aiModel: 'qwen/qwen3.8-27b',
+    aiBaseUrl: 'https://api.openai.com/v1',
+    aiFallbackProvider: 'gemini',
+    aiFallbackModel: 'gpt-4o',
+  });
+  assert.equal(retiredHost.aiBaseUrl, '');
+  assert.equal(retiredHost.aiFallbackProvider, 'gemini');
+  assert.equal(retiredHost.aiFallbackModel, 'openrouter/free');
+
+  // Unparseable base URL is left untouched (hostname check cannot throw out).
+  const invalidUrl = mergeAssistantSettings({
+    aiProvider: 'groq',
+    aiModel: 'qwen/qwen3.8-27b',
+    aiBaseUrl: 'not a url',
+  });
+  assert.equal(invalidUrl.aiBaseUrl, 'not a url');
 });
 
 test('default roadmap keeps all planned Badboy capabilities explicitly enabled', () => {
