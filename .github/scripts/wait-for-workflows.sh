@@ -9,6 +9,7 @@ source .github/scripts/apk-workflow-decision.sh
 : "${PR_NUMBER:?PR_NUMBER is required}"
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 : "${APK_WORKFLOW_NAMES:?APK_WORKFLOW_NAMES is required}"
+: "${DRAFT_SKIP_WORKFLOW_NAMES:=}"
 
 api_url="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${PR_HEAD_SHA}&event=pull_request&per_page=100"
 files_url="https://api.github.com/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files"
@@ -34,26 +35,41 @@ for page in $(seq 1 10); do
   fi
 done
 
-# Match the actual path filters of the mobile and APK workflows. A workflow
-# that GitHub will not trigger for this PR must not be treated as required.
+# Match the path filters of the mobile workflow. A workflow that GitHub will not
+# trigger for this PR must not be treated as required.
 mobile_scope=false
 android_scope=false
 if grep -Eq '^(artifacts/mobile/|functions/|wrangler\.json$|artifacts/mobile/wrangler\.json$|lib/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.github/workflows/(mobile-checks|android-apk|android-apk-free)\.yml$)' <<< "${changed_files}"; then
   mobile_scope=true
 fi
-if grep -Eq '^(artifacts/mobile/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.github/workflows/android-apk\.yml$)' <<< "${changed_files}"; then
-  android_scope=true
-fi
-# Draft PRs skip android-apk.yml, so do not wait for an APK run that will not build.
+# The APK workflows have no path filter on pull requests, so every ready PR must
+# report them. Drafts skip the build job, so do not wait for an APK run yet.
 if [[ "${pr_is_draft}" == "true" ]]; then
   echo "Pull request #${PR_NUMBER} is a draft; skipping the APK build requirement until it is marked ready for review."
   android_scope=false
+else
+  android_scope=true
 fi
 
 IFS=';' read -r -a configured_workflows <<< "${WORKFLOW_NAMES}"
 IFS='|' read -r -a apk_workflows <<< "${APK_WORKFLOW_NAMES}"
+IFS=';' read -r -a draft_skip_workflows <<< "${DRAFT_SKIP_WORKFLOW_NAMES}"
 required_workflows=()
 for workflow_name in "${configured_workflows[@]}"; do
+  # Draft PRs run fast checks only; heavier gates run once the PR is marked ready.
+  if [[ "${pr_is_draft}" == "true" ]]; then
+    defer=false
+    for deferred_workflow in "${draft_skip_workflows[@]}"; do
+      if [[ "${workflow_name}" == "${deferred_workflow}" ]]; then
+        defer=true
+        break
+      fi
+    done
+    if [[ "${defer}" == "true" ]]; then
+      echo "Draft PR: deferring '${workflow_name}' until ready for review."
+      continue
+    fi
+  fi
   case "${workflow_name}" in
     "Mobile checks")
       if [[ "${mobile_scope}" != true ]]; then
@@ -95,6 +111,15 @@ for attempt in $(seq 1 360); do
     run_url="$(jq -r '.html_url' <<< "${run}")"
     echo "${workflow_name}: status=${status}, conclusion=${conclusion}, url=${run_url}"
 
+    # A draft run skips the deferred workflows. Those skipped runs are not
+    # results for a ready PR, so wait for the ready-for-review run instead of
+    # passing or failing on the draft artifact.
+    if [[ "${pr_is_draft}" != "true" && "${status}" == "completed" && "${conclusion}" == "skipped" ]]; then
+      echo "'${workflow_name}' was skipped on the draft run; waiting for the ready-for-review run on ${PR_HEAD_SHA}."
+      pending=$((pending + 1))
+      continue
+    fi
+
     if [[ "${status}" != "completed" ]]; then
       pending=$((pending + 1))
     elif [[ "${conclusion}" != "success" ]]; then
@@ -116,10 +141,19 @@ for attempt in $(seq 1 360); do
         continue
       fi
 
-      apk_found=$((apk_found + 1))
       status="$(jq -r '.status' <<< "${run}")"
       conclusion="$(jq -r '.conclusion // empty' <<< "${run}")"
       run_url="$(jq -r '.html_url' <<< "${run}")"
+
+      # Draft runs skip the APK job. Never count a skipped draft artifact for a
+      # ready PR; wait for the ready-for-review build on the same commit.
+      if [[ "${pr_is_draft}" != "true" && "${status}" == "completed" && "${conclusion}" == "skipped" ]]; then
+        echo "APK ${workflow_name}: skipped draft run; waiting for the ready-for-review run."
+        apk_pending=$((apk_pending + 1))
+        continue
+      fi
+
+      apk_found=$((apk_found + 1))
       echo "APK alternative ${workflow_name}: status=${status}, conclusion=${conclusion}, url=${run_url}"
 
       if [[ "${status}" != "completed" ]]; then

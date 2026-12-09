@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
     branches: [main, feat/agentic-tool-calling-multi-agent]
   schedule:
     - cron: "26 22 * * 4"
@@ -17,6 +17,8 @@ permissions:
 jobs:
   zap-baseline:
     name: OWASP ZAP Baseline
+    # Draft PRs defer the ZAP scan; it runs on ready-for-review PRs, main pushes, and the schedule.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

@@ -18,6 +18,15 @@ const freeApkWorkflowPath = fileURLToPath(
 const requiredValidationPath = fileURLToPath(
   new URL("../../.github/workflows/required-validation.yml", import.meta.url),
 );
+const codeqlWorkflowPath = fileURLToPath(
+  new URL("../../.github/workflows/codeql.yml", import.meta.url),
+);
+const sonarCloudWorkflowPath = fileURLToPath(
+  new URL("../../.github/workflows/sonarcloud.yml", import.meta.url),
+);
+const owaspWorkflowPath = fileURLToPath(
+  new URL("../../.github/workflows/ethicalcheck.yml", import.meta.url),
+);
 
 function selectLatest(runs: Array<Record<string, unknown>>, name = "Build and Test") {
   const output = execFileSync(
@@ -126,32 +135,38 @@ describe("multi-workflow waiter integration", () => {
 
 
 
-describe("APK workflow path scope", () => {
-  it("scopes the gate to the pull-request APK workflow", () => {
+describe("APK requirement scope", () => {
+  it("requires the pull-request APK workflows for every ready PR", () => {
     const waiter = readFileSync(multiWorkflowWaiterPath, "utf8");
-    const scopeMatch = waiter.match(/if grep -Eq '([^']+)' <<< "\$\{changed_files\}"; then\s+android_scope=true/s);
-    expect(scopeMatch?.[1]).toContain("artifacts/mobile/");
-    expect(scopeMatch?.[1]).toContain("\\.github/workflows/android-apk\\.yml$");
-    // android-apk-free.yml no longer runs on pull requests, so backend-only
-    // paths must not make the gate wait for an APK run that never triggers.
-    expect(scopeMatch?.[1]).not.toContain("functions/");
-    expect(scopeMatch?.[1]).not.toContain("wrangler\\.json$");
+    // Ready PRs must report both APK checks regardless of changed paths.
+    expect(waiter).toMatch(/else\s+android_scope=true\s+fi/);
 
     const prApkWorkflow = readFileSync(prApkWorkflowPath, "utf8");
     expect(prApkWorkflow).toContain("pull_request:");
-    expect(prApkWorkflow).toContain('"artifacts/mobile/**"');
+    // A path filter would hide the debug APK check on non-mobile PRs.
+    expect(prApkWorkflow).not.toContain("paths:");
     expect(prApkWorkflow).not.toContain("push:");
 
     const releaseApkWorkflow = readFileSync(freeApkWorkflowPath, "utf8");
-    expect(releaseApkWorkflow).toContain("pull_request:");
-    expect(releaseApkWorkflow).toContain("ready_for_review");
+    const releaseTrigger = releaseApkWorkflow.slice(
+      releaseApkWorkflow.indexOf("  pull_request:"),
+      releaseApkWorkflow.indexOf("  workflow_dispatch:"),
+    );
+    expect(releaseTrigger).toContain("ready_for_review");
+    // Ready PRs must report the release APK check even when no mobile file changed.
+    expect(releaseTrigger).not.toContain("paths:");
     expect(releaseApkWorkflow).toContain("github.event.pull_request.draft == false");
+    // Main pushes still filter by path so a docs-only merge does not rebuild the APK.
     expect(releaseApkWorkflow).toContain("push:");
     expect(releaseApkWorkflow).toContain("branches: [main]");
     // PRs may build the release APK but must never publish a GitHub release.
     expect(releaseApkWorkflow).toContain(
       "if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true",
     );
+    // A truncated NDK zip must not fail the ready-for-review release check.
+    expect(releaseApkWorkflow).toContain("NDK install attempt");
+    expect(releaseApkWorkflow).toContain("android-ndk-r27b-linux.zip");
+    expect(releaseApkWorkflow).not.toContain('"ndk;27.1.12297006"');
   });
 
   it("skips the APK build for draft PRs and runs it once marked ready", () => {
@@ -168,5 +183,45 @@ describe("APK workflow path scope", () => {
     const requiredValidation = readFileSync(requiredValidationPath, "utf8");
     expect(requiredValidation).toContain("ready_for_review");
     expect(requiredValidation).toContain("converted_to_draft");
+  });
+
+  it("ignores skipped draft runs while the PR is ready", () => {
+    const waiter = readFileSync(multiWorkflowWaiterPath, "utf8");
+    expect(waiter).toContain("was skipped on the draft run");
+    expect(waiter).toContain("skipped draft run; waiting for the ready-for-review run");
+
+    // The APK loop must discard a skipped draft artifact before counting it.
+    const apkLoopStart = waiter.indexOf('for workflow_name in "${apk_workflows[@]}"');
+    const skipIndex = waiter.indexOf("skipped draft run; waiting for the ready-for-review run");
+    const foundIndex = waiter.indexOf("apk_found=$((apk_found + 1))", apkLoopStart);
+    expect(apkLoopStart).toBeGreaterThan(-1);
+    expect(skipIndex).toBeGreaterThan(apkLoopStart);
+    expect(foundIndex).toBeGreaterThan(skipIndex);
+  });
+
+  it("documents the draft/ready CI stages in the rulebook mirrors", () => {
+    const rulebooks = ["CONTRIBUTING.md", "AGENTS.md", "CLAUDE.md", "replit.md"].map((name) =>
+      readFileSync(fileURLToPath(new URL(`../../${name}`, import.meta.url)), "utf8"),
+    );
+    for (const rulebook of rulebooks) {
+      expect(rulebook).toContain("Draft PR vs Ready for review (required CI stages)");
+      expect(rulebook).toContain("A draft can never be treated as Ready.");
+    }
+  });
+
+  it("defers CodeQL, SonarCloud, and OWASP ZAP on drafts and runs them on ready", () => {
+    const waiter = readFileSync(multiWorkflowWaiterPath, "utf8");
+    expect(waiter).toContain("DRAFT_SKIP_WORKFLOW_NAMES");
+    expect(waiter).toContain("deferring");
+
+    const requiredValidation = readFileSync(requiredValidationPath, "utf8");
+    expect(requiredValidation).toContain("DRAFT_SKIP_WORKFLOW_NAMES");
+    expect(requiredValidation).toContain("CodeQL Advanced;SonarCloud Coverage Analysis;OWASP ZAP Baseline");
+
+    for (const workflowPath of [codeqlWorkflowPath, sonarCloudWorkflowPath, owaspWorkflowPath]) {
+      const workflow = readFileSync(workflowPath, "utf8");
+      expect(workflow).toContain("ready_for_review");
+      expect(workflow).toContain("github.event.pull_request.draft == false");
+    }
   });
 });
