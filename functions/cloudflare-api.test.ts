@@ -184,7 +184,7 @@ test("chat falls back from Gemini 429 to Groq streaming", async () => {
 
   const response = await handleApiRequest(
     request("/api/assistant/chat", "POST", { message: "হ্যালো" }),
-    { GEMINI_API_KEY: "test-gemini-key", GROQ_API_KEY: "test-groq-key" },
+    { GEMINI_API_KEY: "test-gemini-key", GROQ_API_KEY: "test-groq-key", GROQ_MODEL: "qwen/qwen3.8-27b" },
   );
   assert.equal(response.status, 200);
   assert.match(await response.text(), /Groq fallback/);

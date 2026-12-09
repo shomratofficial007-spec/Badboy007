@@ -25,5 +25,5 @@ test('provider model parser filters invalid IDs, removes duplicates and caps out
     ],
   });
   assert.deepEqual(ids, ['gemini/2.5-flash', 'qwen/qwen3.8-27b']);
-  assert.throws(() => parseProviderModelIds({ models: [] }), /chat-completions-compatible/);
+  assert.throws(() => parseProviderModelIds({ models: [] }), /OpenAI-compatible/);
 });

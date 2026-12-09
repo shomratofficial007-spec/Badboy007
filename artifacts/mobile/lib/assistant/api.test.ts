@@ -279,7 +279,7 @@ test('chat chain falls to Gemini when Groq misses its first-token deadline', asy
       }
     }
     if (body.providerId === 'gemini') return streamResponse([
-      'data: {"content":"Gemini fallback reply"}\n\n',
+      'data: {"choices":[{"delta":{"content":"Gemini fallback reply"}}]}\n\n',
       'data: [DONE]\n\n',
     ]);
     return jsonResponse({ error: 'provider unavailable' }, 503);
@@ -717,7 +717,7 @@ test('Local OmniRoute never falls back to a paid model', async () => {
       voiceLanguage: 'bn-BD',
       developerMode: false,
     } as any, [], () => undefined, '', '', [], [], () => undefined),
-    /paid models are blocked/,
+    /OpenRouter free fallback also failed/,
   );
   assert.ok(urls.length >= 1);
   assert.ok(urls.every((url) => url === 'http://127.0.0.1:8765/v1/chat/completions'), 'paid or cloud fallback must never be requested');

@@ -301,7 +301,7 @@ test("selected provider and model are used for planner, tool calling, reviewer a
   globalThis.fetch = async (input, init) => {
     const payload = JSON.parse(String(init?.body)) as { model: string; stream: boolean; response_format?: { type: string }; messages: Array<{ role: string; content: unknown }> };
     calls.push({ url: String(input), authorization: new Headers(init?.headers).get("Authorization"), model: payload.model, stream: payload.stream, redirect: init?.redirect });
-    if (calls.length === 1) return new Response(null, { status: 307, headers: { location: "/v1/chat/completions?edge=1" } });
+    if (calls.length === 1) return new Response(null, { status: 307, headers: { location: "/openai/v1/chat/completions?edge=1" } });
     if (calls.length === 2) return completion(JSON.stringify({ goal: "plan", steps: [{ id: "1", task: "execute", success_criteria: "done" }], risks: [] }));
     if (calls.length === 3) return completion("", [{ id: "tool-1", function: { name: "calculator", arguments: JSON.stringify({ expression: "6 * 7" }) } }]);
     if (calls.length === 4) return completion("executor done");
@@ -352,7 +352,7 @@ test("custom provider rejects method-changing and cross-origin redirects without
       const body = await response.text();
       assert.match(body, /HTTP 502/);
       assert.equal(calls.length, 1, "unsafe redirects must not be followed");
-      assert.equal(calls[0].url, "https://api.groq.com/openai/v1/chat/completions");
+      assert.equal(calls[0].url, "https://api.example.com/v1/chat/completions");
       assert.equal(calls[0].authorization, "Bearer private-provider-key");
     } finally {
       globalThis.fetch = original;
@@ -739,6 +739,7 @@ test("single-pass chat falls back from a rate-limited Groq to Gemini", async () 
     const response = await handleAgenticAssistantRequest(agentRequest({ message: "হ্যালো", mode: "single" }), {
       OPENROUTER_API_KEY: "openrouter-key",
       GROQ_API_KEY: "groq-key",
+      GROQ_MODEL: "qwen/qwen3.8-27b",
       GEMINI_API_KEY: "gemini-key",
     });
     assert.equal(response.status, 200);

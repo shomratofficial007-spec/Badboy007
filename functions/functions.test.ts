@@ -646,13 +646,15 @@ test("transcribeAudioWithGroq handles auth guard, multipart fields, mime fallbac
 
 test("onRequestPost - transcribe catches Groq network failure, runs language-agnostic Gemini instruction, and respects abort", async () => {
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = (async (url: string) => {
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
     const parsed = new URL(String(url));
     if (parsed.hostname === "api.groq.com") {
       throw new Error("groq socket timeout");
     }
-    if (parsed.hostname === "openrouter.ai") {
-      return new Response(JSON.stringify({ text: "OpenRouter recovery" }), { status: 200 });
+    if (parsed.hostname === "generativelanguage.googleapis.com") {
+      return new Response(JSON.stringify({
+        candidates: [{ content: { parts: [{ text: "Gemini recovery" }] } }],
+      }), { status: 200 });
     }
     throw new Error(`Unexpected URL called: ${url}`);
   }) as typeof globalThis.fetch;
@@ -668,10 +670,10 @@ test("onRequestPost - transcribe catches Groq network failure, runs language-agn
           language: "en",
         }),
       }),
-      env: { GROQ_API_KEY: "test-groq-key", OPENROUTER_API_KEY: "test-openrouter-key" },
+      env: { GROQ_API_KEY: "test-groq-key", GEMINI_API_KEY: "test-gemini-key" },
     } as any);
     assert.strictEqual(recovered.status, 200);
-    assert.strictEqual(((await recovered.json()) as any).provider, "openrouter");
+    assert.strictEqual(((await recovered.json()) as any).provider, "gemini");
 
     let geminiInstruction = "";
     globalThis.fetch = (async (url: string, init?: RequestInit) => {
