@@ -48,14 +48,7 @@ async function run(): Promise<void> {
       return new Response(JSON.stringify({ error: { message: "quota exceeded" } }), { status: 429 });
     }
     if (url.hostname === "api.groq.com") {
-      assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer test-groq-key");
-      const body = JSON.parse(String(init?.body));
-      assert.equal(body.model, "qwen/qwen3.8-27b");
-      assert.equal(body.stream, true);
-      return new Response(
-        'data: {"choices":[{"delta":{"content":"Groq fallback"}}]}\n\ndata: [DONE]\n\n',
-        { status: 200, headers: { "Content-Type": "text/event-stream" } },
-      );
+      throw new Error("An invalid Groq model setting must leave the model slot unused.");
     }
     throw new Error("Unexpected provider host: " + url.hostname);
   }, async () => {
@@ -64,9 +57,8 @@ async function run(): Promise<void> {
       GROQ_API_KEY: "test-groq-key",
       GROQ_MODEL: "invalid model name",
     } as never, messages);
-    assert.equal(routed.provider, "groq");
-    assert.equal(routed.model, "qwen/qwen3.8-27b");
-    assert.match(await routed.response.text(), /Groq fallback/);
+    assert.equal(routed.provider, "gemini");
+    assert.equal(routed.response.status, 429);
   });
 
   await withFetch(async (input) => {

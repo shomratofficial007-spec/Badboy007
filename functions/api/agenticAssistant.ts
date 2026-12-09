@@ -49,7 +49,8 @@ export function buildFinalAnswerCandidates(input: {
   openRouterModels?: string[];
 }): FinalAnswerCandidate[] {
   const candidates: FinalAnswerCandidate[] = [];
-  if (input.groqModel) candidates.push({ provider: "groq", model: getGroqChatModel(input.groqModel) });
+  const groqModel = getGroqChatModel(input.groqModel);
+  if (groqModel) candidates.push({ provider: "groq", model: groqModel });
   if (input.geminiModel) candidates.push({ provider: "gemini", model: getGeminiModel(input.geminiModel) });
   for (const model of input.openRouterModels ?? []) {
     if (!isAllowedOpenRouterModel(model)) continue;
@@ -1214,9 +1215,11 @@ export async function handleAgenticAssistantRequest(request: Request, env: Agent
   }
   const openRouterKey = env.OPENROUTER_API_KEY?.trim() ?? "";
   const groqKey = env.GROQ_API_KEY?.trim() ?? "";
+  const groqModel = getGroqChatModel(env.GROQ_MODEL);
+  const groqConfigured = Boolean(groqKey && groqModel);
   const geminiKey = env.GEMINI_API_KEY?.trim() ?? "";
   const apiKey = provider ? suppliedProviderKey : openRouterKey;
-  if (!apiKey && !groqKey && !geminiKey) {
+  if (!apiKey && !groqConfigured && !geminiKey) {
     return jsonResponse({ code: "AI_NOT_CONFIGURED", error: "Configure at least one server-side AI provider (OpenRouter, Gemini, or Groq)." }, 503);
   }
   if (!apiKey && validation.value.mode !== "single") {
@@ -1227,7 +1230,7 @@ export async function handleAgenticAssistantRequest(request: Request, env: Agent
   const answerProviders: FinalAnswerProviders | undefined = provider
     ? undefined
     : {
-        ...(groqKey ? { groq: { apiKey: groqKey, model: getGroqChatModel(env.GROQ_MODEL) } } : {}),
+        ...(groqConfigured ? { groq: { apiKey: groqKey, model: groqModel } } : {}),
         ...(geminiKey ? { gemini: { apiKey: geminiKey, model: getGeminiModel(env.GEMINI_MODEL) } } : {}),
         openRouterEnabled: Boolean(openRouterKey),
       };

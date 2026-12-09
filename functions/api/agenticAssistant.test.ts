@@ -654,6 +654,11 @@ test("final answer candidates order Groq before Gemini before OpenRouter free mo
     "a deployment without any free model has no OpenRouter candidate",
   );
   assert.deepEqual(
+    buildFinalAnswerCandidates({ groqModel: "", openRouterModels: [] }),
+    [],
+    "an unconfigured Groq model slot stays empty",
+  );
+  assert.deepEqual(
     buildFinalAnswerCandidates({ groqModel: "qwen/qwen3.8-27b", openRouterModels: [] }),
     [{ provider: "groq", model: "qwen/qwen3.8-27b" }],
   );
@@ -690,6 +695,7 @@ test("single-pass chat works with only a Groq key and never calls OpenRouter", a
   try {
     const response = await handleAgenticAssistantRequest(agentRequest({ message: "হ্যালো", mode: "single" }), {
       GROQ_API_KEY: "groq-server-key",
+      GROQ_MODEL: "qwen/qwen3.8-27b",
     });
     assert.equal(response.status, 200);
     const body = await response.text();

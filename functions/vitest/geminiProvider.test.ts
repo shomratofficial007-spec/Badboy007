@@ -79,6 +79,7 @@ describe("server chat cross-provider fallback", () => {
     const response = await postServerChat({
       GEMINI_API_KEY: "test-gemini-key",
       GROQ_API_KEY: "test-groq-key",
+      GROQ_MODEL: "qwen/qwen3.8-27b",
     });
 
     expect(response.status).toBe(200);

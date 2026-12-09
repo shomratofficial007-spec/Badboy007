@@ -120,18 +120,18 @@ test("onRequestGet - reports transcription capability when only Groq is configur
   assert.strictEqual(response.status, 200);
   const json = (await response.json()) as any;
   assert.deepStrictEqual(json.capabilities, {
-    chat: true,
+    chat: false,
     transcription: true,
     serverSpeech: false,
   });
   assert.deepStrictEqual(json.providers, {
     openrouter: false,
     geminiChat: false,
-    groqChat: true,
+    groqChat: false,
     groqTranscription: true,
   });
-  assert.strictEqual(json.aiConfigured, true);
-  assert.strictEqual(json.status, "ok");
+  assert.strictEqual(json.aiConfigured, false);
+  assert.strictEqual(json.status, "partial");
 });
 
 test("onRequestPost - handles assistant/chat without leading /api prefix", async () => {
@@ -936,7 +936,7 @@ test("onRequestPost - falls back from rate-limited Gemini to Groq OpenAI-compati
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: "Hello Groq fallback" }),
       }),
-      env: { GEMINI_API_KEY: "test-gemini-key", GROQ_API_KEY: "test-groq-key" },
+      env: { GEMINI_API_KEY: "test-gemini-key", GROQ_API_KEY: "test-groq-key", GROQ_MODEL: "qwen/qwen3.8-27b" },
     } as any);
     assert.equal(response.status, 200);
     assert.match(await response.text(), /Groq fallback stream/);
@@ -1958,7 +1958,7 @@ test("BYOK provider model discovery is proxied and returns sanitized model IDs",
     return new Response(JSON.stringify({
       data: [
         { id: "qwen/qwen3.8-27b" },
-        { id: "qwen/qwen3.8-27b" },
+        { id: "meta-llama/Llama-3-70b" },
         { id: "invalid model id" },
         { id: "qwen/qwen3.8-27b" },
       ],
@@ -1981,7 +1981,7 @@ test("BYOK provider model discovery is proxied and returns sanitized model IDs",
     assert.equal(upstreamUrl, "https://api.groq.com/openai/v1/models");
     assert.equal(upstreamAuthorization, "Bearer provider-secret-test");
     assert.deepEqual(await response.json(), {
-      data: [{ id: "qwen/qwen3.8-27b" }, { id: "qwen/qwen3.8-27b" }],
+      data: [{ id: "meta-llama/Llama-3-70b" }, { id: "qwen/qwen3.8-27b" }],
     });
   } finally {
     globalThis.fetch = originalFetch;

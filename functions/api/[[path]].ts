@@ -182,7 +182,8 @@ export async function fetchChatWithProviderFallbacks(
   const openrouterApiKey = env.OPENROUTER_API_KEY?.trim() || "";
   const geminiApiKey = env.GEMINI_API_KEY?.trim() || "";
   const groqApiKey = env.GROQ_API_KEY?.trim() || "";
-  if (!openrouterApiKey && !geminiApiKey && !groqApiKey) {
+  const groqModel = getGroqChatModel(env.GROQ_MODEL);
+  if (!openrouterApiKey && !geminiApiKey && !(groqApiKey && groqModel)) {
     throw new Error("No chat AI provider is configured.");
   }
 
@@ -241,8 +242,8 @@ export async function fetchChatWithProviderFallbacks(
     logModelDiagnostic("provider_network_error", "gemini");
   }
 
-  if (groqApiKey && !signal?.aborted) {
-    const model = getGroqChatModel(env.GROQ_MODEL);
+  if (groqApiKey && groqModel && !signal?.aborted) {
+    const model = groqModel;
     try {
       const response = await fetchGroqChat(groqApiKey, messages, model, signal);
       if (response.ok && response.body) {
@@ -1299,7 +1300,9 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
       const openrouterConfigured = Boolean(env.OPENROUTER_API_KEY?.trim());
       const geminiConfigured = Boolean(env.GEMINI_API_KEY?.trim());
       const groqConfigured = Boolean(env.GROQ_API_KEY?.trim());
-      const chatConfigured = openrouterConfigured || geminiConfigured || groqConfigured;
+      const groqModel = getGroqChatModel(env.GROQ_MODEL);
+      const groqChatConfigured = Boolean(groqConfigured && groqModel);
+      const chatConfigured = openrouterConfigured || geminiConfigured || groqChatConfigured;
       const transcriptionConfigured = Boolean(groqConfigured || geminiConfigured || openrouterConfigured);
       const anyCapabilityConfigured = chatConfigured || transcriptionConfigured;
       return jsonResponse(
@@ -1316,15 +1319,15 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
           providers: {
             openrouter: openrouterConfigured,
             geminiChat: geminiConfigured,
-            groqChat: groqConfigured,
+            groqChat: groqChatConfigured,
             groqTranscription: groqConfigured,
           },
           model: openrouterConfigured
             ? OPENROUTER_MODEL_ID
             : geminiConfigured
               ? getGeminiModel(env.GEMINI_MODEL)
-              : groqConfigured
-                ? getGroqChatModel(env.GROQ_MODEL)
+              : groqChatConfigured
+                ? groqModel
                 : OPENROUTER_MODEL_ID,
           fallbackCount: OPENROUTER_FREE_FALLBACKS.length,
         },

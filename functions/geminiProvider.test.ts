@@ -81,6 +81,7 @@ describe("direct provider routing coverage", () => {
       const routed = await fetchChatWithProviderFallbacks({
         GEMINI_API_KEY: "test-gemini-key",
         GROQ_API_KEY: "test-groq-key",
+        GROQ_MODEL: "qwen/qwen3.8-27b",
       } as never, messages);
       assert.equal(routed.provider, "groq");
       assert.equal(routed.model, "qwen/qwen3.8-27b");
@@ -153,6 +154,7 @@ describe("server chat cross-provider fallback (Node coverage suite)", () => {
       const response = await chatRequest({
         GEMINI_API_KEY: "test-gemini-key",
         GROQ_API_KEY: "test-groq-key",
+        GROQ_MODEL: "qwen/qwen3.8-27b",
       });
       assert.equal(response.status, 200);
       assert.match(await response.text(), /Groq fallback/);

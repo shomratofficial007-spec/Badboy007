@@ -46,6 +46,7 @@ test("health reports AI unavailable when the secret is missing", async () => {
 test("health reports Groq as a chat provider when only its key is configured", async () => {
   const response = await handleApiRequest(request("/api/healthz"), {
     GROQ_API_KEY: "test-groq-key",
+    GROQ_MODEL: "qwen/qwen3.8-27b",
   });
   assert.equal(response.status, 200);
   const payload = await response.json() as {
