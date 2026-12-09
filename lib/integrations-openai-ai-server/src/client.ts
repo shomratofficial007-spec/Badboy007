@@ -1,2 +1,5 @@
-// Direct vendor SDK client retired. No vendor credentials or SDK are loaded here.
+/**
+ * Previously exported the direct OpenAI SDK chat-completions client.
+ * That vendor-specific client is retired; this slot intentionally stays empty.
+ */
 export {};

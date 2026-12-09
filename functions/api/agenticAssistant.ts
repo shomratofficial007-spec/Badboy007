@@ -37,10 +37,10 @@ function isAllowedOpenRouterModel(model: string): boolean {
 /**
  * Ordered answer-provider candidates for ordinary chat and voice turns.
  *
- * Owner-approved order: Groq (fastest first token) → Gemini → OpenRouter's
+ * Groq is included only when GROQ_MODEL is explicitly configured; no default
+ * model is selected for its slot. Gemini follows, then OpenRouter's
  * latency-ranked free models as the last resort. A candidate only exists when
- * its server-side key is configured, so a single-provider deployment keeps its
- * current behaviour. Tool/agent and Developer turns keep the existing
+ * its server-side key/model configuration is present. Tool/agent and Developer turns keep the existing
  * OpenRouter chain because their tool-calling format must not change here.
  */
 export function buildFinalAnswerCandidates(input: {

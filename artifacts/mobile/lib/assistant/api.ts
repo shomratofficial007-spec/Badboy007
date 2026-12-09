@@ -355,8 +355,8 @@ export async function streamOpenAICompatibleResponse(
 }
 /**
  * Ordered chat fallback chain with a first-response (first token) deadline
- * per stop: Groq (12s), Gemini (11s), OpenRouter (20s).
- * Aligned with Worker's buildFinalAnswerCandidates (Groq → Gemini → OpenRouter).
+ * per stop: Gemini (11s), OpenRouter (20s).
+ * Groq remains manually selectable; no Groq model is preselected here.
  * The deadline only applies until the first chunk is emitted;
  * once a provider starts answering, the stream runs to completion however
  * long it takes and no fallback happens. Providers without a saved key are
@@ -372,13 +372,11 @@ interface ChatChainStop {
   firstTokenTimeoutMs: number;
 }
 
-// Owner decision 2026-12-08: Groq keeps every free chat model that is still
-// The active Groq route uses the supported Qwen model. PRIORITY 2
-// schedule still anchors Gemini@3s, OpenRouter@5s.
+// The removed GPT model slots remain empty; no substitute model is selected.
+// Groq stays available through explicit provider selection in Settings.
 const CHAT_PROVIDER_CHAIN: readonly ChatChainStop[] = [
-  { id: 'groq', model: 'qwen/qwen3.8-27b', staggerMs: 0, firstTokenTimeoutMs: 12_000 },
-  { id: 'gemini', model: 'gemini-2.5-flash', staggerMs: 3_000, firstTokenTimeoutMs: 11_000 },
-  { id: 'openrouter', model: 'openrouter/free', staggerMs: 5_000, firstTokenTimeoutMs: 20_000 },
+  { id: 'gemini', model: 'gemini-2.5-flash', staggerMs: 0, firstTokenTimeoutMs: 11_000 },
+  { id: 'openrouter', model: 'openrouter/free', staggerMs: 2_000, firstTokenTimeoutMs: 20_000 },
 ];
 type AvailableChatChainStop = ChatChainStop & { preset: AIProviderPreset };
 // A user-selected chain-family provider still routes through the automatic

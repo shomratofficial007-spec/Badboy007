@@ -922,7 +922,7 @@ test("onRequestPost - falls back from rate-limited Gemini to Groq OpenAI-compati
       groqCalled = true;
       assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer test-groq-key");
       const body = JSON.parse(String(init?.body));
-      assert.equal(body.model, "qwen/qwen3.8-27b");
+      assert.equal(body.model, "test-groq-model");
       assert.equal(body.stream, true);
       return new Response(
         'data: {"choices":[{"delta":{"content":"Groq fallback stream"}}]}\n\ndata: [DONE]\n\n',
@@ -938,7 +938,7 @@ test("onRequestPost - falls back from rate-limited Gemini to Groq OpenAI-compati
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: "Hello Groq fallback" }),
       }),
-      env: { GEMINI_API_KEY: "test-gemini-key", GROQ_API_KEY: "test-groq-key", GROQ_MODEL: "qwen/qwen3.8-27b" },
+      env: { GEMINI_API_KEY: "test-gemini-key", GROQ_API_KEY: "test-groq-key", GROQ_MODEL: "test-groq-model" },
     } as any);
     assert.equal(response.status, 200);
     assert.match(await response.text(), /Groq fallback stream/);
@@ -1919,7 +1919,7 @@ test("BYOK provider chat is owner-authenticated and forwards only the provider k
       body: JSON.stringify({
         providerId: "groq",
         baseUrl: "https://api.groq.com/openai/v1",
-        model: "qwen/qwen3.8-27b",
+        model: "test-groq-model",
         messages: [{ role: "user", content: "hello" }],
       }),
     });
@@ -1942,7 +1942,7 @@ test("BYOK provider chat is owner-authenticated and forwards only the provider k
     assert.equal(calls[0].headers.get("Content-Type"), "application/json");
     assert.equal(calls[0].redirect, "manual");
     assert.equal(calls[0].body.stream, true);
-    assert.equal(calls[0].body.model, "qwen/qwen3.8-27b");
+    assert.equal(calls[0].body.model, "test-groq-model");
     const exposedResponseHeaders = [...response.headers.entries()].map(([name, value]) => name + ":" + value).join("\n");
     assert.equal(exposedResponseHeaders.includes("provider-secret-test"), false);
   } finally {
@@ -1959,10 +1959,10 @@ test("BYOK provider model discovery is proxied and returns sanitized model IDs",
     upstreamAuthorization = new Headers(init?.headers).get("Authorization") ?? "";
     return new Response(JSON.stringify({
       data: [
-        { id: "qwen/qwen3.8-27b" },
+        { id: "provider/model-a" },
         { id: "meta-llama/Llama-3-70b" },
         { id: "invalid model id" },
-        { id: "qwen/qwen3.8-27b" },
+        { id: "provider/model-a" },
       ],
     }), { status: 200, headers: { "Content-Type": "application/json" } });
   }) as typeof fetch;
@@ -1983,7 +1983,7 @@ test("BYOK provider model discovery is proxied and returns sanitized model IDs",
     assert.equal(upstreamUrl, "https://api.groq.com/openai/v1/models");
     assert.equal(upstreamAuthorization, "Bearer provider-secret-test");
     assert.deepEqual(await response.json(), {
-      data: [{ id: "meta-llama/Llama-3-70b" }, { id: "qwen/qwen3.8-27b" }],
+      data: [{ id: "meta-llama/Llama-3-70b" }, { id: "provider/model-a" }],
     });
   } finally {
     globalThis.fetch = originalFetch;

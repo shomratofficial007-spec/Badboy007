@@ -1,2 +1,5 @@
-// Direct vendor image SDK integration retired.
+/**
+ * Previously re-exported OpenAI image generation and editing helpers.
+ * The vendor-specific image exports are retired; no replacement is wired in.
+ */
 export {};

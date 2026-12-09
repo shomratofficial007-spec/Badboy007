@@ -5,28 +5,31 @@ voice reply, and why the ordering differs between ordinary chat and tool modes.
 
 ## Ordinary chat and voice turns
 
-Both typed chat and voice replies from the mobile app go through
-`POST /api/assistant/agent` with `mode: "single"`. That path now tries answer
-providers in this order:
+Typed chat and voice replies from the mobile app use the authenticated Worker
+agent route. The mobile BYOK auto-chain tries Gemini, then OpenRouter. The
+server-side single-pass route may include Groq only when `GROQ_MODEL` is
+explicitly configured; no default Groq model is selected.
 
 | Order | Provider | Endpoint | Notes |
 | --- | --- | --- | --- |
-| 1 | Groq | `https://api.groq.com/openai/v1/chat/completions` | Fastest first token when `GROQ_MODEL` is explicitly configured; no default model is selected. Connect deadline 4 s. |
-| 2 | Gemini | `streamGenerateContent?alt=sse` | Only when `GEMINI_API_KEY` exists. Default model `gemini-3.5-flash-lite`, overridable with `GEMINI_MODEL`. Connect deadline 8 s, and the same reply-length cap as the other providers (`maxOutputTokens`). |
-| 3 | OpenRouter | `/chat/completions` | Latency-ranked free models (`openrouter/free` and `:free` ids only). Unchanged from before. |
+| Optional server candidate | Groq | `https://api.groq.com/openai/v1/chat/completions` | Used only when `GROQ_MODEL` is explicitly configured. Its model slot has no default or substitute. |
+| 1 | Gemini | `streamGenerateContent?alt=sse` | Only when `GEMINI_API_KEY` exists. Mobile BYOK default model `gemini-2.5-flash`; server-side default model `gemini-3.5-flash-lite`, overridable with `GEMINI_MODEL`. |
+| 2 | OpenRouter | `/chat/completions` | Latency-ranked free models (`openrouter/free` and `:free` ids only). Unchanged. |
 
 Rules:
 
-- A provider is only a candidate when its server-side key is configured, so a
-  single-provider deployment behaves exactly as before.
+- Groq is a server-side candidate only when both `GROQ_API_KEY` and an explicit
+  `GROQ_MODEL` are configured. The mobile auto-chain does not preselect a Groq model.
+- Gemini and OpenRouter are skipped when their keys are not saved.
 - The first candidate that returns a usable stream wins. A retryable status
-  (`400`, `404`, `408`, `429`, `500`, `502`, `503`, `504`), a missing first token
-  within 5 s, a malformed stream, a provider connect deadline (Groq 4 s,
-  Gemini/OpenRouter 8 s), or a network failure moves to the next candidate.
+  (`400`, `404`, `408`, `429`, `500`, `502`, `503`, `504`), a missing first token within the configured per-provider deadline, a malformed
+  stream, a provider connect deadline (Groq 4 s when explicitly configured;
+  Gemini/OpenRouter 8 s server-side), or a network failure moves to the next candidate.
 - A user-selected provider in Settings (`provider` in the request body) is used
   alone and keeps its previous behaviour; the server chain is not entered.
-- If only Groq and/or Gemini are configured (no `OPENROUTER_API_KEY`), ordinary
-  chat still works. Previously the whole route returned `503 AI_NOT_CONFIGURED`.
+- Groq remains available through explicit provider selection and explicit
+  server-side model configuration. No GPT or Qwen replacement is selected
+  automatically for the removed Groq model slots.
 - Failures still surface as a bounded SSE error; provider keys are never sent to
   another provider's host.
 
@@ -41,7 +44,7 @@ behaviour. Those modes still require `OPENROUTER_API_KEY` and return
 ## Legacy `/api/assistant/chat`
 
 The single-pass route used for the personality suggestion keeps its own chain
-(OpenRouter → Gemini → Groq). It is intentionally unchanged here so this change
+(OpenRouter → Gemini → Groq only when `GROQ_MODEL` is explicitly configured). It is intentionally unchanged here so this change
 stays limited to the route the app uses for real replies.
 
 ## Secrets

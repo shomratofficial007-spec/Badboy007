@@ -312,7 +312,7 @@ test("selected provider and model are used for planner, tool calling, reviewer a
   try {
     const response = await handleAgenticAssistantRequest(agentRequest({
       message: "6 * 7", mode: "multi",
-      provider: { providerId: "groq", baseUrl: "https://api.groq.com/openai/v1", model: "qwen/qwen3.8-27b" },
+      provider: { providerId: "groq", baseUrl: "https://api.groq.com/openai/v1", model: "test-groq-model" },
     }, { "content-type": "application/json", "X-Provider-Key": "user-provider-secret" }), {});
     assert.equal(response.status, 200);
     const body = await response.text();
@@ -324,7 +324,7 @@ test("selected provider and model are used for planner, tool calling, reviewer a
     assert.equal(calls[0].url, "https://api.groq.com/openai/v1/chat/completions");
     assert.equal(calls[1].url, "https://api.groq.com/openai/v1/chat/completions?edge=1", "same-origin HTTPS redirects must be followed");
     assert.ok(calls.every((call) => call.authorization === "Bearer user-provider-secret"));
-    assert.ok(calls.every((call) => call.model === "qwen/qwen3.8-27b"));
+    assert.ok(calls.every((call) => call.model === "test-groq-model"));
     assert.ok(calls.every((call) => call.redirect === "manual"), "redirects must be validated before following");
   } finally {
     globalThis.fetch = originalFetch;
@@ -362,11 +362,11 @@ test("custom provider rejects method-changing and cross-origin redirects without
 
 test("agentic provider configuration rejects unsafe endpoints and missing keys", async () => {
   const unsafe = await handleAgenticAssistantRequest(agentRequest({
-    message: "hello", provider: { providerId: "groq", baseUrl: "https://127.0.0.1/v1", model: "qwen/qwen3.8-27b" },
+    message: "hello", provider: { providerId: "groq", baseUrl: "https://127.0.0.1/v1", model: "test-groq-model" },
   }, { "content-type": "application/json", "X-Provider-Key": "key" }), {});
   assert.equal(unsafe.status, 400);
   const missingKey = await handleAgenticAssistantRequest(agentRequest({
-    message: "hello", provider: { providerId: "groq", baseUrl: "https://api.groq.com/openai/v1", model: "qwen/qwen3.8-27b" },
+    message: "hello", provider: { providerId: "groq", baseUrl: "https://api.groq.com/openai/v1", model: "test-groq-model" },
   }), {});
   assert.equal(missingKey.status, 401);
 });
@@ -634,15 +634,15 @@ test("fast chat retries a free model when the first model misses the first-token
   }
 });
 
-test("final answer candidates order Groq before Gemini before OpenRouter free models", () => {
+test("final answer candidates include Groq only with an explicit model, then Gemini and OpenRouter free models", () => {
   assert.deepEqual(
     buildFinalAnswerCandidates({
-      groqModel: "qwen/qwen3.8-27b",
+      groqModel: "test-groq-model",
       geminiModel: "gemini-3.5-flash-lite",
       openRouterModels: ["openrouter/free", "paid/model", "meta/llama:free", "openrouter/free"],
     }),
     [
-      { provider: "groq", model: "qwen/qwen3.8-27b" },
+      { provider: "groq", model: "test-groq-model" },
       { provider: "gemini", model: "gemini-3.5-flash-lite" },
       { provider: "openrouter", model: "openrouter/free" },
       { provider: "openrouter", model: "meta/llama:free" },
@@ -659,8 +659,8 @@ test("final answer candidates order Groq before Gemini before OpenRouter free mo
     "an unconfigured Groq model slot stays empty",
   );
   assert.deepEqual(
-    buildFinalAnswerCandidates({ groqModel: "qwen/qwen3.8-27b", openRouterModels: [] }),
-    [{ provider: "groq", model: "qwen/qwen3.8-27b" }],
+    buildFinalAnswerCandidates({ groqModel: "test-groq-model", openRouterModels: [] }),
+    [{ provider: "groq", model: "test-groq-model" }],
   );
 });
 
@@ -679,7 +679,7 @@ test("gemini message conversion keeps text parts and downgrades tool turns", () 
   );
 });
 
-test("single-pass chat works with only a Groq key and never calls OpenRouter", async () => {
+test("single-pass chat works with a Groq key and explicitly configured model without OpenRouter", async () => {
   const calls: Array<{ url: string; authorization: string | null; model: string; maxTokens: unknown; body: Record<string, unknown> }> = [];
   globalThis.fetch = async (input, init) => {
     const payload = JSON.parse(String(init?.body)) as Record<string, unknown>;
@@ -695,7 +695,7 @@ test("single-pass chat works with only a Groq key and never calls OpenRouter", a
   try {
     const response = await handleAgenticAssistantRequest(agentRequest({ message: "হ্যালো", mode: "single" }), {
       GROQ_API_KEY: "groq-server-key",
-      GROQ_MODEL: "qwen/qwen3.8-27b",
+      GROQ_MODEL: "test-groq-model",
     });
     assert.equal(response.status, 200);
     const body = await response.text();
@@ -703,7 +703,7 @@ test("single-pass chat works with only a Groq key and never calls OpenRouter", a
     assert.equal(calls.length, 1);
     assert.equal(calls[0].url, "https://api.groq.com/openai/v1/chat/completions");
     assert.equal(calls[0].authorization, "Bearer groq-server-key");
-    assert.equal(calls[0].model, "qwen/qwen3.8-27b");
+    assert.equal(calls[0].model, "test-groq-model");
     assert.equal(calls[0].maxTokens, 1400, "Groq uses max_completion_tokens");
     assert.equal(calls[0].body.max_tokens, undefined);
     assert.equal(calls[0].body.stream_options, undefined, "OpenRouter-only stream options must not leak to Groq");
@@ -739,7 +739,7 @@ test("single-pass chat falls back from a rate-limited Groq to Gemini", async () 
     const response = await handleAgenticAssistantRequest(agentRequest({ message: "হ্যালো", mode: "single" }), {
       OPENROUTER_API_KEY: "openrouter-key",
       GROQ_API_KEY: "groq-key",
-      GROQ_MODEL: "qwen/qwen3.8-27b",
+      GROQ_MODEL: "test-groq-model",
       GEMINI_API_KEY: "gemini-key",
     });
     assert.equal(response.status, 200);

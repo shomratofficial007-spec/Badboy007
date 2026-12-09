@@ -66,7 +66,7 @@ describe("server chat cross-provider fallback", () => {
         groqCalled = true;
         expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer test-groq-key");
         const body = JSON.parse(String(init?.body));
-        expect(body.model).toBe("qwen/qwen3.8-27b");
+        expect(body.model).toBe("test-groq-model");
         expect(body.stream).toBe(true);
         return new Response(
           'data: {"choices":[{"delta":{"content":"Groq fallback"}}]}\n\ndata: [DONE]\n\n',
@@ -79,7 +79,7 @@ describe("server chat cross-provider fallback", () => {
     const response = await postServerChat({
       GEMINI_API_KEY: "test-gemini-key",
       GROQ_API_KEY: "test-groq-key",
-      GROQ_MODEL: "qwen/qwen3.8-27b",
+      GROQ_MODEL: "test-groq-model",
     });
 
     expect(response.status).toBe(200);

@@ -81,10 +81,10 @@ describe("direct provider routing coverage", () => {
       const routed = await fetchChatWithProviderFallbacks({
         GEMINI_API_KEY: "test-gemini-key",
         GROQ_API_KEY: "test-groq-key",
-        GROQ_MODEL: "qwen/qwen3.8-27b",
+        GROQ_MODEL: "test-groq-model",
       } as never, messages);
       assert.equal(routed.provider, "groq");
-      assert.equal(routed.model, "qwen/qwen3.8-27b");
+      assert.equal(routed.model, "test-groq-model");
       assert.match(await routed.response.text(), /direct Groq/);
     } finally {
       globalThis.fetch = originalFetch;
@@ -141,7 +141,7 @@ describe("server chat cross-provider fallback (Node coverage suite)", () => {
         groqCalled = true;
         assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer test-groq-key");
         const body = JSON.parse(String(init?.body));
-        assert.equal(body.model, "qwen/qwen3.8-27b");
+        assert.equal(body.model, "test-groq-model");
         assert.equal(body.stream, true);
         return new Response(
           'data: {"choices":[{"delta":{"content":"Groq fallback"}}]}\n\ndata: [DONE]\n\n',
@@ -154,7 +154,7 @@ describe("server chat cross-provider fallback (Node coverage suite)", () => {
       const response = await chatRequest({
         GEMINI_API_KEY: "test-gemini-key",
         GROQ_API_KEY: "test-groq-key",
-        GROQ_MODEL: "qwen/qwen3.8-27b",
+        GROQ_MODEL: "test-groq-model",
       });
       assert.equal(response.status, 200);
       assert.match(await response.text(), /Groq fallback/);
