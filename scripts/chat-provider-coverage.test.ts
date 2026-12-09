@@ -50,7 +50,7 @@ async function run(): Promise<void> {
     if (url.hostname === "api.groq.com") {
       assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer test-groq-key");
       const body = JSON.parse(String(init?.body));
-      assert.equal(body.model, "openai/gpt-oss-20b");
+      assert.equal(body.model, "qwen/qwen3.8-27b");
       assert.equal(body.stream, true);
       return new Response(
         'data: {"choices":[{"delta":{"content":"Groq fallback"}}]}\n\ndata: [DONE]\n\n',
@@ -65,7 +65,7 @@ async function run(): Promise<void> {
       GROQ_MODEL: "invalid model name",
     } as never, messages);
     assert.equal(routed.provider, "groq");
-    assert.equal(routed.model, "openai/gpt-oss-20b");
+    assert.equal(routed.model, "qwen/qwen3.8-27b");
     assert.match(await routed.response.text(), /Groq fallback/);
   });
 

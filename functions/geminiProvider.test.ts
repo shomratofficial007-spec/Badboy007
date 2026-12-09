@@ -83,7 +83,7 @@ describe("direct provider routing coverage", () => {
         GROQ_API_KEY: "test-groq-key",
       } as never, messages);
       assert.equal(routed.provider, "groq");
-      assert.equal(routed.model, "openai/gpt-oss-20b");
+      assert.equal(routed.model, "qwen/qwen3.8-27b");
       assert.match(await routed.response.text(), /direct Groq/);
     } finally {
       globalThis.fetch = originalFetch;
@@ -140,7 +140,7 @@ describe("server chat cross-provider fallback (Node coverage suite)", () => {
         groqCalled = true;
         assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer test-groq-key");
         const body = JSON.parse(String(init?.body));
-        assert.equal(body.model, "openai/gpt-oss-20b");
+        assert.equal(body.model, "qwen/qwen3.8-27b");
         assert.equal(body.stream, true);
         return new Response(
           'data: {"choices":[{"delta":{"content":"Groq fallback"}}]}\n\ndata: [DONE]\n\n',

@@ -2,7 +2,7 @@
 
 ## Product direction
 
-Redesign the existing Badboy AI mobile interface toward a clean, minimal, ChatGPT-inspired experience. This is a visual and interaction redesign of the existing Expo + React Native application, not a rewrite and not a backend migration.
+Redesign the existing Badboy AI mobile interface toward a clean, minimal, minimal conversational AI-inspired experience. This is a visual and interaction redesign of the existing Expo + React Native application, not a rewrite and not a backend migration.
 
 - Mobile-first, Android-first, responsive React Native layouts.
 - Calm neutral surfaces in light and dark themes; restrained Badboy brand accents.
@@ -54,8 +54,8 @@ No feature may be silently removed, disabled, hidden without an equivalent disco
    - Keep provider/model selection and connection status accessible from chat.
    - Do not change provider routing semantics or credentials storage as part of visual work.
 
-4. **Settings — ChatGPT-inspired information architecture**
-   - Reorganize Settings into a clean, searchable-feeling, compact list of clearly named categories and rows, following familiar ChatGPT Settings usability patterns without copying proprietary assets.
+4. **Settings — minimal conversational AI-inspired information architecture**
+   - Reorganize Settings into a clean, searchable-feeling, compact list of clearly named categories and rows, following familiar familiar assistant settings usability patterns without copying proprietary assets.
    - Use concise labels, short supporting descriptions, consistent icons, dividers, grouped controls, and compact typography. Avoid oversized hero/profile cards, decorative status badges, oversized headings, and clutter.
    - Organize existing controls into predictable groups such as Account & Security, Personalization, Appearance, Notifications, Voice, Data & Memory, AI Provider & Models, Connected Apps/Integrations, and Advanced.
    - Keep every existing setting and action discoverable; use drill-in subpages or compact expandable groups where appropriate rather than one extremely long mixed screen.
@@ -109,13 +109,13 @@ No feature may be silently removed, disabled, hidden without an equivalent disco
 
 ## Acceptance criteria
 
-- [ ] Visual direction is minimal and ChatGPT-inspired while retaining Badboy identity.
+- [ ] Visual direction is minimal and minimal conversational AI-inspired while retaining Badboy identity.
 - [ ] Both light and dark themes are readable and consistent.
 - [ ] Existing feature inventory remains available and functional.
 - [ ] Existing API contracts, Cloudflare backend, auth/session, secure storage, and user data paths are unchanged.
 - [ ] Chat streaming, voice, wake-word, composer, message actions, and keyboard/safe-area behavior pass regression checks.
 - [ ] Existing routes and deep links remain valid.
-- [ ] Settings uses compact ChatGPT-inspired category navigation, concise labels, and no oversized decorative/status content.
+- [ ] Settings uses compact minimal conversational AI-inspired category navigation, concise labels, and no oversized decorative/status content.
 - [ ] Developer Mode exposes only real, supported mobile-operable actions; no separate status dashboard/screen is introduced.
 - [ ] Sensitive developer actions retain explicit confirmation and permission boundaries.
 - [ ] Mobile typecheck, relevant tests, lint, and build results are recorded accurately.
