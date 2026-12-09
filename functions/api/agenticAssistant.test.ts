@@ -312,6 +312,7 @@ test("selected provider and model are used for planner, tool calling, reviewer a
   try {
     const response = await handleAgenticAssistantRequest(agentRequest({
       message: "6 * 7", mode: "multi",
+      provider: { providerId: "groq", baseUrl: "https://api.groq.com/openai/v1", model: "qwen/qwen3.8-27b" },
     }, { "content-type": "application/json", "X-Provider-Key": "user-provider-secret" }), {});
     assert.equal(response.status, 200);
     const body = await response.text();
@@ -342,6 +343,7 @@ test("custom provider rejects method-changing and cross-origin redirects without
       const response = await handleAgenticAssistantRequest(agentRequest({
         message: "hello",
         mode: "single",
+        provider: { providerId: "custom", baseUrl: "https://proxy.example.org/v1", model: "qwen/qwen3.8-27b" },
       }, { "content-type": "application/json", "X-Provider-Key": "private-provider-key" }), {});
       assert.equal(response.status, 200);
       const body = await response.text();
@@ -360,6 +362,7 @@ test("agentic provider configuration rejects unsafe endpoints and missing keys",
   }, { "content-type": "application/json", "X-Provider-Key": "key" }), {});
   assert.equal(unsafe.status, 400);
   const missingKey = await handleAgenticAssistantRequest(agentRequest({
+    message: "hello", provider: { providerId: "groq", baseUrl: "https://api.groq.com/openai/v1", model: "qwen/qwen3.8-27b" },
   }), {});
   assert.equal(missingKey.status, 401);
 });
@@ -688,7 +691,7 @@ test("single-pass chat works with only a Groq key and never calls OpenRouter", a
     const body = await response.text();
     assert.match(body, /চূড়ান্ত/);
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, "https://api.groq.com/groq/v1/chat/completions");
+    assert.equal(calls[0].url, "https://api.groq.com/openai/v1/chat/completions");
     assert.equal(calls[0].authorization, "Bearer groq-server-key");
     assert.equal(calls[0].model, "qwen/qwen3.8-27b");
     assert.equal(calls[0].maxTokens, 1400, "Groq uses max_completion_tokens");

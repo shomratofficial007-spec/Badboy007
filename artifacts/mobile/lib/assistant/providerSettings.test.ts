@@ -44,7 +44,7 @@ const providerSettingsPromise = import('./providerSettings');
 
 test('stores provider API keys only through the secure storage adapter', async () => {
   secureStoreAvailable = true;
-  await keyStore.save('  secret-provider-key  ');
+  await keyStore.save('groq', '  secret-provider-key  ');
   assert.ok([...secureValues.keys()].every((key) => /^[A-Za-z0-9._-]+$/.test(key)), 'SecureStore keys must use only supported characters');
   assert.equal(await keyStore.get('groq'), 'secret-provider-key');
   await keyStore.delete('groq');
@@ -52,14 +52,14 @@ test('stores provider API keys only through the secure storage adapter', async (
 });
 
 test('rejects empty, oversized and multiline provider keys', async () => {
-  await assert.rejects(() => keyStore.save('  '));
-  await assert.rejects(() => keyStore.save('key\nwith-line-break'));
-  await assert.rejects(() => keyStore.save('x'.repeat(4097)));
+  await assert.rejects(() => keyStore.save('groq', '  '));
+  await assert.rejects(() => keyStore.save('groq', 'key\nwith-line-break'));
+  await assert.rejects(() => keyStore.save('groq', 'x'.repeat(4097)));
 });
 
 test('refuses provider key writes and deletes when secure storage is unavailable', async () => {
   secureStoreAvailable = false;
-  await assert.rejects(() => keyStore.save('secret'));
+  await assert.rejects(() => keyStore.save('groq', 'secret'));
   assert.equal(await keyStore.get('groq'), null);
   await assert.rejects(() => keyStore.delete('groq'));
   secureStoreAvailable = true;
@@ -73,6 +73,7 @@ test('fetchProviderModels sends owner auth and the selected provider key through
     data: [{ id: 'model-z' }, { id: 'model-a' }, { id: 'model-a' }, { id: 'bad model' }, { id: 42 }],
   }), { status: 200, headers: { 'Content-Type': 'application/json' } });
 
+  const models = await fetchProviderModels('https://api.groq.com/openai/v1', 'provider-key', 'groq');
   assert.deepEqual(models, ['model-a', 'model-z']);
   assert.equal(providerRequest?.url, 'https://worker.example/api/assistant/provider-models');
   const headers = new Headers(providerRequest?.init?.headers);
@@ -81,13 +82,18 @@ test('fetchProviderModels sends owner auth and the selected provider key through
   assert.equal(headers.get('Content-Type'), 'application/json');
   assert.deepEqual(JSON.parse(String(providerRequest?.init?.body)), {
     providerId: 'groq',
+    baseUrl: 'https://api.groq.com/openai/v1',
   });
 });
 
 test('fetchProviderModels rejects empty keys and missing owner sessions before network access', async () => {
   const { fetchProviderModels } = await providerSettingsPromise;
   providerRequest = null;
+  ownerToken = 'owner-token-test';
+  await assert.rejects(() => fetchProviderModels('https://api.groq.com/openai/v1', '  ', 'groq'), /প্রথমে API Key/);
+  assert.equal(providerRequest, null);
   ownerToken = null;
+  await assert.rejects(() => fetchProviderModels('https://api.groq.com/openai/v1', 'provider-key', 'groq'), /Owner login is required/);
   assert.equal(providerRequest, null);
 });
 
@@ -99,10 +105,19 @@ test('fetchProviderModels reports Worker errors and rejects invalid model payloa
     headers: { 'Content-Type': 'application/json' },
   });
 
+  await assert.rejects(
+    () => fetchProviderModels('https://api.groq.com/openai/v1', 'provider-key', 'groq'),
+    /Provider unavailable/,
+  );
+
   providerResponse = new Response(JSON.stringify({ models: [] }), {
     status: 200,
     headers: { 'Content-Type': 'application/json' },
   });
+  await assert.rejects(
+    () => fetchProviderModels('https://api.groq.com/openai/v1', 'provider-key', 'groq'),
+    /Groq-compatible \/models response/,
+  );
 });
 
 test('Local OmniRoute API keys stay in SecureStore and are rejected when storage is unavailable', async () => {
@@ -126,7 +141,7 @@ test('provider API key helpers persist and remove keys through SecureStore', asy
   const { saveProviderApiKey, getProviderApiKey, deleteProviderApiKey } = await providerSettingsPromise;
   secureStoreAvailable = true;
   secureValues.clear();
-  await saveProviderApiKey('  persisted-provider-key  ');
+  await saveProviderApiKey('groq', '  persisted-provider-key  ');
   assert.ok([...secureValues.keys()].every((key) => /^[A-Za-z0-9._-]+$/.test(key)), 'provider helper must use SecureStore-compatible key names');
   assert.equal(await getProviderApiKey('groq'), 'persisted-provider-key');
   await deleteProviderApiKey('groq');
@@ -141,4 +156,7 @@ test('provider presets include the additional Groq-compatible providers from PR 
     assert.ok(ids.includes(id), 'missing provider preset: ' + id);
   }
   assert.equal(AI_PROVIDER_PRESETS.find((provider) => provider.id === 'cloudflare')?.baseUrl, '');
+  assert.equal(AI_PROVIDER_PRESETS.find((provider) => provider.id === 'groq')?.baseUrl, 'https://api.groq.com/openai/v1');
+  assert.equal(AI_PROVIDER_PRESETS.find((provider) => provider.id === 'gemini')?.baseUrl, 'https://generativelanguage.googleapis.com/v1beta/openai');
+  assert.ok(!ids.includes('openai' as never), 'retired OpenAI provider preset must not exist');
 });

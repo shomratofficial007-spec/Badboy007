@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DEFAULT_SETTINGS } from './types';
+import { DEFAULT_SETTINGS, mergeAssistantSettings } from './types';
 
 test('default assistant settings preserve Badboy identity, Bangla voice and privacy-safe defaults', () => {
   assert.equal(DEFAULT_SETTINGS.theme, 'badboy');
@@ -15,6 +15,25 @@ test('default assistant settings preserve Badboy identity, Bangla voice and priv
   assert.equal(DEFAULT_SETTINGS.wakeWordEnabled, true);
   assert.equal(DEFAULT_SETTINGS.autoSubmitVoice, true);
   assert.equal(DEFAULT_SETTINGS.voiceIdentifier, null);
+});
+
+test('mergeAssistantSettings migrates retired OpenAI provider and GPT models to Server AI/openrouter-free', () => {
+  const merged = mergeAssistantSettings({
+    aiProvider: 'openai' as any,
+    aiModel: 'gpt-4o-mini',
+    aiBaseUrl: 'https://api.openai.com/v1',
+    aiFallbackProvider: 'openai' as any,
+    aiFallbackModel: 'gpt-4o',
+  });
+  assert.equal(merged.aiProvider, 'server');
+  assert.equal(merged.aiModel, 'openrouter/free');
+  assert.equal(merged.aiBaseUrl, '');
+  assert.equal(merged.aiFallbackProvider, 'openrouter');
+  assert.equal(merged.aiFallbackModel, 'openrouter/free');
+
+  const groq = mergeAssistantSettings({ aiProvider: 'groq', aiModel: 'qwen/qwen3.8-27b' });
+  assert.equal(groq.aiProvider, 'groq');
+  assert.equal(groq.aiModel, 'qwen/qwen3.8-27b');
 });
 
 test('default roadmap keeps all planned Badboy capabilities explicitly enabled', () => {

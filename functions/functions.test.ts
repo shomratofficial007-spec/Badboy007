@@ -3,7 +3,7 @@ import test from "node:test";
 import "./qa/transcriptionWer.test.ts";
 // Node ESM imports require .js extension when pointing to typescript files
 import worker, { handleApiRequest } from "./api/[[path]].ts";
-import { transcribeAudioWithGroq } from "./api/groqProvider.ts";
+import { getGroqChatModel, transcribeAudioWithGroq } from "./api/groqProvider.ts";
 import { handleDeveloperDataRequest } from "./api/developerData.ts";
 import {
   buildDeveloperAnalysisMessages,
@@ -330,7 +330,7 @@ test("onRequestPost - transcribe uses Groq Whisper Large-V3 as primary when GROQ
   let sentAuth = "";
 
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
-    if (url.includes("api.groq.com/groq/v1/audio/transcriptions")) {
+    if (url.includes("api.groq.com/openai/v1/audio/transcriptions")) {
       groqCalled = true;
       sentAuth = (init?.headers as Record<string, string>)?.Authorization || "";
       assert.ok(init?.signal instanceof AbortSignal, "Groq transcription must have an abort signal");
@@ -380,7 +380,7 @@ test("onRequestPost - transcribe uses Groq Whisper Large-V3 as primary when GROQ
 test("onRequestPost - transcribe normalizes English locale tags for Groq Whisper", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
-    if (!url.includes("api.groq.com/groq/v1/audio/transcriptions")) {
+    if (!url.includes("api.groq.com/openai/v1/audio/transcriptions")) {
       throw new Error(`Unexpected URL called: ${url}`);
     }
     const formData = init?.body as FormData;
@@ -432,7 +432,7 @@ test("onRequestPost - transcribe falls back to OpenRouter when Groq fails with 4
       assert.ok(init?.signal instanceof AbortSignal, "OpenRouter transcription must have an abort signal");
       assert.strictEqual(init?.signal?.aborted, false);
       const body = JSON.parse(String(init?.body || "{}"));
-      assert.strictEqual(body.model, "whisper-large-v3");
+      assert.strictEqual(body.model, "openai/whisper-large-v3");
       assert.strictEqual(
         body.prompt,
         "হ্যালো, আমি বাংলায় ও English-এ কথা বলছি।",
@@ -466,7 +466,7 @@ test("onRequestPost - transcribe falls back to OpenRouter when Groq fails with 4
     assert.strictEqual(openrouterAttempted, true);
     assert.strictEqual(json.text, "OpenRouter ফলব্যাক ট্রান্সক্রিপশন");
     assert.strictEqual(json.provider, "openrouter");
-    assert.strictEqual(json.model, "whisper-large-v3");
+    assert.strictEqual(json.model, "openai/whisper-large-v3");
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -526,7 +526,7 @@ test("onRequestPost - transcribe falls back from Gemini to Groq for Bengali when
       callOrder.push("gemini");
       return new Response(JSON.stringify({ error: { message: "quota exceeded" } }), { status: 429 });
     }
-    if (parsed.hostname === "api.groq.com" && parsed.pathname === "/groq/v1/audio/transcriptions") {
+    if (parsed.hostname === "api.groq.com" && parsed.pathname === "/openai/v1/audio/transcriptions") {
       callOrder.push("groq");
       return new Response(JSON.stringify({ text: "হ্যালো ভাই" }), { status: 200 });
     }
@@ -562,7 +562,7 @@ test("onRequestPost - transcribe falls back from Groq to Gemini for English when
 
   globalThis.fetch = (async (url: string) => {
     const parsed = new URL(String(url));
-    if (parsed.hostname === "api.groq.com" && parsed.pathname === "/groq/v1/audio/transcriptions") {
+    if (parsed.hostname === "api.groq.com" && parsed.pathname === "/openai/v1/audio/transcriptions") {
       callOrder.push("groq");
       return new Response(JSON.stringify({ error: "upstream error" }), { status: 500 });
     }
@@ -609,7 +609,7 @@ test("onRequestPost - transcribe recovers via Groq when Gemini throws a network 
       callOrder.push("gemini");
       throw new Error("gemini network timeout");
     }
-    if (parsed.hostname === "api.groq.com" && parsed.pathname === "/groq/v1/audio/transcriptions") {
+    if (parsed.hostname === "api.groq.com" && parsed.pathname === "/openai/v1/audio/transcriptions") {
       callOrder.push("groq");
       return new Response(JSON.stringify({ text: "নেটওয়ার্ক রিকভারি" }), { status: 200 });
     }
@@ -654,7 +654,7 @@ test("transcribeAudioWithGroq handles auth guard, multipart fields, mime fallbac
     lang: "bn",
     transcriptionPrompt: "হ্যালো, আমি বাংলায় ও English-এ কথা বলছি।",
     fetcher: async (url, init) => {
-      assert.strictEqual(String(url), "https://api.groq.com/groq/v1/audio/transcriptions");
+      assert.strictEqual(String(url), "https://api.groq.com/openai/v1/audio/transcriptions");
       assert.strictEqual(new Headers(init?.headers).get("Authorization"), "Bearer groq-secret");
       const formData = init?.body as FormData;
       const file = formData.get("file") as File;
@@ -700,6 +700,14 @@ test("transcribeAudioWithGroq handles auth guard, multipart fields, mime fallbac
     fetcher: async () => new Response(JSON.stringify({ text: "   " }), { status: 200 }),
   });
   assert.deepStrictEqual(emptyText, { ok: false, status: 502, model: "whisper-large-v3" });
+});
+
+test("getGroqChatModel defaults to Qwen and rejects GPT-named env overrides", () => {
+  assert.equal(getGroqChatModel(undefined), "qwen/qwen3.8-27b");
+  assert.equal(getGroqChatModel(""), "qwen/qwen3.8-27b");
+  assert.equal(getGroqChatModel("gpt-4o-mini"), "qwen/qwen3.8-27b");
+  assert.equal(getGroqChatModel("openai/gpt-oss-120b"), "qwen/qwen3.8-27b");
+  assert.equal(getGroqChatModel("qwen/qwen3.8-27b"), "qwen/qwen3.8-27b");
 });
 
 test("onRequestPost - transcribe catches Groq network failure, runs language-agnostic Gemini instruction, and respects abort", async () => {
@@ -974,7 +982,7 @@ test("onRequestPost - falls back from rate-limited Gemini to Groq Groq-compatibl
       geminiCalled = true;
       return new Response(JSON.stringify({ error: { message: "Gemini quota exceeded" } }), { status: 429 });
     }
-    if (target.includes("api.groq.com/groq/v1/chat/completions")) {
+    if (target.includes("api.groq.com/openai/v1/chat/completions")) {
       groqCalled = true;
       assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer test-groq-key");
       const body = JSON.parse(String(init?.body));
@@ -2029,13 +2037,15 @@ test("BYOK provider model discovery is proxied and returns sanitized model IDs",
           "Content-Type": "application/json",
           "X-Provider-Key": "provider-secret-test",
         },
+        body: JSON.stringify({ providerId: "groq", baseUrl: "https://api.groq.com/openai/v1" }),
       }),
       env: {},
     } as any);
     assert.equal(response.status, 200);
+    assert.equal(upstreamUrl, "https://api.groq.com/openai/v1/models");
     assert.equal(upstreamAuthorization, "Bearer provider-secret-test");
     assert.deepEqual(await response.json(), {
-      data: [{ id: "qwen/qwen3.8-27b" }, { id: "qwen/qwen3.8-27b" }],
+      data: [{ id: "qwen/qwen3.8-27b" }],
     });
   } finally {
     globalThis.fetch = originalFetch;

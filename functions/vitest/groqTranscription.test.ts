@@ -11,7 +11,7 @@ import { transcribeAudioWithGroq } from "../api/groqProvider.ts";
 // recorded in the merged LCOV report.
 const TEST_OWNER_TOKEN = "a".repeat(43);
 const AUDIO_BASE64 = Buffer.from("coverage-audio-bytes").toString("base64");
-const GROQ_TRANSCRIBE_URL = "https://api.groq.com/groq/v1/audio/transcriptions";
+const GROQ_TRANSCRIBE_URL = "https://api.groq.com/openai/v1/audio/transcriptions";
 const OPENROUTER_TRANSCRIBE_URL = "https://openrouter.ai/api/v1/audio/transcriptions";
 const GEMINI_TRANSCRIBE_URL_PREFIX = "https://generativelanguage.googleapis.com/v1beta/models/";
 
@@ -166,9 +166,9 @@ test("transcribe - Groq 429 falls back to OpenRouter Whisper without a language 
   assert.strictEqual(seen.groqCalls, 1);
   assert.strictEqual(json.text, "OpenRouter fallback transcript");
   assert.strictEqual(json.provider, "openrouter");
-  assert.strictEqual(json.model, "whisper-large-v3");
+  assert.strictEqual(json.model, "openai/whisper-large-v3");
   assert.deepStrictEqual(json.usage, { total_tokens: 42 });
-  assert.strictEqual(seen.openrouterBody?.model, "whisper-large-v3");
+  assert.strictEqual(seen.openrouterBody?.model, "openai/whisper-large-v3");
   assert.strictEqual(seen.openrouterBody?.language, undefined);
   assert.strictEqual(seen.openrouterBody?.prompt, undefined);
   assert.deepStrictEqual(seen.openrouterBody?.input_audio, { data: AUDIO_BASE64, format: "mp3" });
