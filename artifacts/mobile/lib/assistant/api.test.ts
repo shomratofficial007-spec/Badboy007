@@ -34,9 +34,9 @@ mock.module('./ownerJsonRequest.ts', {
 mock.module('./providerSettings.ts', {
   namedExports: {
     AI_PROVIDER_PRESETS: [
-      { id: 'groq', label: 'Groq', baseUrl: 'https://api.groq.com/openai/v1' },
+      { id: 'groq', label: 'Groq', baseUrl: 'https://api.groq.com/groq/v1' },
       { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1' },
-      { id: 'gemini', label: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' },
+      { id: 'gemini', label: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/groq' },
       { id: 'together', label: 'Together AI', baseUrl: 'https://api.together.xyz/v1' },
     ],
     getProviderApiKey: async () => chainKeysAvailable ? 'provider-key-test' : null,
@@ -178,7 +178,7 @@ test('streamReply rejects a Worker stream that ends without its completion marke
   }
 });
 
-test('streamReply tries Groq first through the authenticated Worker even when OpenAI is selected', async () => {
+test('streamReply tries Groq first through the authenticated Worker even when Groq is selected', async () => {
   const { streamReply } = await apiPromise;
   let url = '';
   const sents: any[] = [];
@@ -195,7 +195,7 @@ test('streamReply tries Groq first through the authenticated Worker even when Op
   assert.equal(headers?.get('Authorization'), 'Bearer owner-token-test');
   assert.equal(headers?.get('X-Provider-Key'), 'provider-key-test');
   assert.equal(sent.providerId, 'groq');
-  assert.equal(sent.baseUrl, 'https://api.groq.com/openai/v1');
+  assert.equal(sent.baseUrl, 'https://api.groq.com/groq/v1');
   assert.equal(sent.model, 'qwen/qwen3.8-27b');
   assert.equal(sent.messages.at(-1).content, 'hello');
   assert.deepEqual(chunks, ['Provider reply']);
@@ -235,7 +235,7 @@ test('streamReply rejects a selected-provider stream that ends without its compl
 });
 
 test('configured provider streams time out after going silent mid-answer', async () => {
-  const { streamOpenAICompatibleResponse } = await apiPromise;
+  const { streamGroqCompatibleResponse } = await apiPromise;
   const stalled = new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"start"}}]}\n\n'));
@@ -243,7 +243,7 @@ test('configured provider streams time out after going silent mid-answer', async
     },
   });
   await assert.rejects(
-    streamOpenAICompatibleResponse(
+    streamGroqCompatibleResponse(
       new Response(stalled, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
       () => undefined,
       { firstTokenMs: 100, idleMs: 20 },
@@ -410,7 +410,7 @@ test('streamAgenticReply tries Groq first with the saved chain key in the full a
   const sent = sents[0];
   assert.equal(url, 'https://worker.example/api/assistant/agent');
   assert.equal(headers?.get('X-Provider-Key'), 'provider-key-test');
-  assert.deepEqual(sent.provider, { providerId: 'groq', baseUrl: 'https://api.groq.com/openai/v1', model: 'qwen/qwen3.8-27b' });
+  assert.deepEqual(sent.provider, { providerId: 'groq', baseUrl: 'https://api.groq.com/groq/v1', model: 'qwen/qwen3.8-27b' });
   assert.equal(sent.mode, 'multi');
   assert.equal(sent.voiceLanguage, 'en-US');
   assert.deepEqual(chunks, ['orchestrated']);
@@ -428,7 +428,7 @@ test('chat routing uses single-pass by default and lightweight tools for Bengali
     return streamResponse(['data: {"content":"ok"}\n\n', 'data: [DONE]\n\n']);
   };
   const settings = {
-    aiProvider: 'openai',
+    aiProvider: 'groq',
     aiModel: 'qwen/qwen3.8-27b',
     personality: 'helpful',
     voiceLanguage: 'bn-BD',

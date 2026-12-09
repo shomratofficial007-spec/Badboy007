@@ -688,7 +688,7 @@ test("single-pass chat works with only a Groq key and never calls OpenRouter", a
     const body = await response.text();
     assert.match(body, /চূড়ান্ত/);
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, "https://api.groq.com/openai/v1/chat/completions");
+    assert.equal(calls[0].url, "https://api.groq.com/groq/v1/chat/completions");
     assert.equal(calls[0].authorization, "Bearer groq-server-key");
     assert.equal(calls[0].model, "qwen/qwen3.8-27b");
     assert.equal(calls[0].maxTokens, 1400, "Groq uses max_completion_tokens");

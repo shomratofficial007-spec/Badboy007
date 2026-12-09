@@ -46,9 +46,9 @@ test('stores provider API keys only through the secure storage adapter', async (
   secureStoreAvailable = true;
   await keyStore.save('  secret-provider-key  ');
   assert.ok([...secureValues.keys()].every((key) => /^[A-Za-z0-9._-]+$/.test(key)), 'SecureStore keys must use only supported characters');
-  assert.equal(await keyStore.get('openai'), 'secret-provider-key');
-  await keyStore.delete('openai');
-  assert.equal(await keyStore.get('openai'), null);
+  assert.equal(await keyStore.get('groq'), 'secret-provider-key');
+  await keyStore.delete('groq');
+  assert.equal(await keyStore.get('groq'), null);
 });
 
 test('rejects empty, oversized and multiline provider keys', async () => {
@@ -60,8 +60,8 @@ test('rejects empty, oversized and multiline provider keys', async () => {
 test('refuses provider key writes and deletes when secure storage is unavailable', async () => {
   secureStoreAvailable = false;
   await assert.rejects(() => keyStore.save('secret'));
-  assert.equal(await keyStore.get('openai'), null);
-  await assert.rejects(() => keyStore.delete('openai'));
+  assert.equal(await keyStore.get('groq'), null);
+  await assert.rejects(() => keyStore.delete('groq'));
   secureStoreAvailable = true;
 });
 
@@ -80,7 +80,7 @@ test('fetchProviderModels sends owner auth and the selected provider key through
   assert.equal(headers.get('X-Provider-Key'), 'provider-key');
   assert.equal(headers.get('Content-Type'), 'application/json');
   assert.deepEqual(JSON.parse(String(providerRequest?.init?.body)), {
-    providerId: 'openai',
+    providerId: 'groq',
   });
 });
 
@@ -128,13 +128,13 @@ test('provider API key helpers persist and remove keys through SecureStore', asy
   secureValues.clear();
   await saveProviderApiKey('  persisted-provider-key  ');
   assert.ok([...secureValues.keys()].every((key) => /^[A-Za-z0-9._-]+$/.test(key)), 'provider helper must use SecureStore-compatible key names');
-  assert.equal(await getProviderApiKey('openai'), 'persisted-provider-key');
-  await deleteProviderApiKey('openai');
-  assert.equal(await getProviderApiKey('openai'), null);
+  assert.equal(await getProviderApiKey('groq'), 'persisted-provider-key');
+  await deleteProviderApiKey('groq');
+  assert.equal(await getProviderApiKey('groq'), null);
 });
 
 
-test('provider presets include the additional OpenAI-compatible providers from PR #113', async () => {
+test('provider presets include the additional Groq-compatible providers from PR #113', async () => {
   const { AI_PROVIDER_PRESETS } = await providerSettingsPromise;
   const ids = AI_PROVIDER_PRESETS.map((provider) => provider.id);
   for (const id of ['cerebras', 'sambanova', 'mistral', 'cloudflare', 'cohere', 'nvidia'] as const) {

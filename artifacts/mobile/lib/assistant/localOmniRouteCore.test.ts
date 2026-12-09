@@ -41,7 +41,7 @@ test('free fallback accepts only explicit OpenRouter free model identifiers', ()
   assert.equal(isFreeOpenRouterModel('openrouter/free'), true);
   assert.equal(isFreeOpenRouterModel('nvidia/nemotron-3-ultra-550b-a55b:free'), true);
   assert.equal(isFreeOpenRouterModel('nvidia/nemotron-3.5-lightning:free'), true);
-  assert.equal(isFreeOpenRouterModel('openai/qwen/qwen3.8-27b'), false);
+  assert.equal(isFreeOpenRouterModel('groq/qwen/qwen3.8-27b'), false);
   assert.equal(isFreeOpenRouterModel('openrouter/auto'), false);
   assert.equal(isFreeOpenRouterModel(''), false);
 });

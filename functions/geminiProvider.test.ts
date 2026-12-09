@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { fetchChatWithProviderFallbacks, handleApiRequest } from "./api/[[path]].ts";
 import {
-  adaptGeminiStreamToOpenAI,
+  adaptGeminiStreamToGroq,
   attemptGeminiChatFallback,
   fetchGeminiChat,
   getGeminiModel,
@@ -342,12 +342,12 @@ describe("Gemini Developer Agent provider adapter (Node coverage suite)", () => 
     assert.match(requested, /gemini-3\.5-flash-lite/);
   });
 
-  it("converts multiple Gemini text parts into OpenAI-compatible stream deltas", async () => {
+  it("converts multiple Gemini text parts into Groq-compatible stream deltas", async () => {
     const source = new Response(
       'data: {"candidates":[{"content":{"parts":[{"text":"Hello "},{"text":"world"}]}}]}\n\n',
       { headers: { "Content-Type": "text/event-stream" } },
     );
-    const adapted = adaptGeminiStreamToOpenAI(source);
+    const adapted = adaptGeminiStreamToGroq(source);
     const output = await adapted.text();
     assert.match(output, /"content":"Hello "/);
     assert.match(output, /"content":"world"/);
@@ -370,7 +370,7 @@ describe("Gemini Developer Agent provider adapter (Node coverage suite)", () => 
         else controller.close();
       },
     }));
-    const output = await adaptGeminiStreamToOpenAI(source).text();
+    const output = await adaptGeminiStreamToGroq(source).text();
     assert.match(output, /"content":"split event"/);
     assert.match(output, /"content":"second"/);
     assert.doesNotMatch(output, /not-json/);
@@ -379,7 +379,7 @@ describe("Gemini Developer Agent provider adapter (Node coverage suite)", () => 
 
   it("flushes a final event without a trailing blank line", async () => {
     const source = new Response('data: {"candidates":[{"content":{"parts":[{"text":"final"}]}}]}');
-    const output = await adaptGeminiStreamToOpenAI(source).text();
+    const output = await adaptGeminiStreamToGroq(source).text();
     assert.match(output, /"content":"final"/);
     assert.match(output, /data: \[DONE\]/);
   });
@@ -388,12 +388,12 @@ describe("Gemini Developer Agent provider adapter (Node coverage suite)", () => 
     const source = new Response(
       'data: {"candidates":[{},{ "content":{"parts":[{"inlineData":"ignored"}]}}]}\n\n',
     );
-    assert.equal(await adaptGeminiStreamToOpenAI(source).text(), "data: [DONE]\n\n");
+    assert.equal(await adaptGeminiStreamToGroq(source).text(), "data: [DONE]\n\n");
   });
 
   it("returns a response with no body unchanged", () => {
     const source = new Response(null, { status: 204 });
-    assert.equal(adaptGeminiStreamToOpenAI(source), source);
+    assert.equal(adaptGeminiStreamToGroq(source), source);
   });
 
   it("preserves upstream status and safe headers while removing stale body headers", async () => {
@@ -407,7 +407,7 @@ describe("Gemini Developer Agent provider adapter (Node coverage suite)", () => 
         "X-Upstream": "kept",
       },
     });
-    const adapted = adaptGeminiStreamToOpenAI(source);
+    const adapted = adaptGeminiStreamToGroq(source);
     assert.equal(adapted.status, 202);
     assert.equal(adapted.headers.get("X-Upstream"), "kept");
     assert.equal(adapted.headers.has("Content-Length"), false);
@@ -420,7 +420,7 @@ describe("Gemini Developer Agent provider adapter (Node coverage suite)", () => 
     const source = new Response(new ReadableStream({
       start(controller) { controller.error(new Error("stream interrupted")); },
     }));
-    const adapted = adaptGeminiStreamToOpenAI(source);
+    const adapted = adaptGeminiStreamToGroq(source);
     await assert.rejects(adapted.text(), /stream interrupted/);
   });
 

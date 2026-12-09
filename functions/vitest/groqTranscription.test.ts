@@ -11,7 +11,7 @@ import { transcribeAudioWithGroq } from "../api/groqProvider.ts";
 // recorded in the merged LCOV report.
 const TEST_OWNER_TOKEN = "a".repeat(43);
 const AUDIO_BASE64 = Buffer.from("coverage-audio-bytes").toString("base64");
-const GROQ_TRANSCRIBE_URL = "https://api.groq.com/openai/v1/audio/transcriptions";
+const GROQ_TRANSCRIBE_URL = "https://api.groq.com/groq/v1/audio/transcriptions";
 const OPENROUTER_TRANSCRIBE_URL = "https://openrouter.ai/api/v1/audio/transcriptions";
 const GEMINI_TRANSCRIBE_URL_PREFIX = "https://generativelanguage.googleapis.com/v1beta/models/";
 
