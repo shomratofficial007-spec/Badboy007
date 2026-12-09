@@ -24,7 +24,6 @@
     "vitest": "^4.1.6",
     "wrangler": "^4.152.0"
   },
-  "packageManager": "pnpm@10.8.1",
   "pnpm": {
     "overrides": {
       "glob": ">=14.0.6",
