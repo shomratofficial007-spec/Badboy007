@@ -1,3 +1,2 @@
-export { openai } from "./client";
-export { generateImageBuffer, editImages } from "./image";
-export { batchProcess, batchProcessWithSSE, isRateLimitError, type BatchOptions } from "./batch";
+// Direct vendor SDK integration retired; provider access is configured through Badboy AI Provider Manager.
+export {};
