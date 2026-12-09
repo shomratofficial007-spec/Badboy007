@@ -1,4 +1,4 @@
-# Badboy AI — Minimal ChatGPT-Inspired UI Redesign
+# Badboy AI — Minimal Conversational-AI-Inspired UI Redesign
 
 ## Product direction
 

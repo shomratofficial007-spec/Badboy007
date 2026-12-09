@@ -2258,7 +2258,7 @@ test("Worker fetch wrapper applies security headers to every API response path",
     new Request("https://example.com/api/assistant/provider-chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ providerId: "openai", messages: [] }),
+      body: JSON.stringify({ providerId: "unsupported-provider", messages: [] }),
     }),
     {},
     { waitUntil() {} },
