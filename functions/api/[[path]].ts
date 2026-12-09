@@ -179,6 +179,7 @@ export async function fetchChatWithProviderFallbacks(
   messages: Array<{ role: "system" | "user"; content: string }>,
   signal?: AbortSignal,
 ): Promise<{ response: Response; provider: ChatProvider; model: string }> {
+  const openrouterApiKey = env.OPENROUTER_API_KEY?.trim() || "";
   const geminiApiKey = env.GEMINI_API_KEY?.trim() || "";
   const groqApiKey = env.GROQ_API_KEY?.trim() || "";
   if (!openrouterApiKey && !geminiApiKey && !groqApiKey) {
@@ -537,7 +538,6 @@ async function tryGeminiTranscription(options: {
 async function handleTranscriptionRequest(request: Request, env: Env): Promise<Response> {
   const groqApiKey = env.GROQ_API_KEY?.trim() || "";
   const geminiApiKey = env.GEMINI_API_KEY?.trim() || "";
-  const openrouterApiKey = env.OPENROUTER_API_KEY?.trim() || "";
 
   if (!groqApiKey && !geminiApiKey) {
     return jsonResponse({
