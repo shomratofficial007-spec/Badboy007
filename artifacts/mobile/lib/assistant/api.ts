@@ -383,7 +383,7 @@ const CHAT_PROVIDER_CHAIN: readonly ChatChainStop[] = [
   { id: 'groq', model: 'qwen/qwen3.8-27b', staggerMs: 2_000, firstTokenTimeoutMs: 12_000 },
   { id: 'gemini', model: 'gemini-2.5-flash', staggerMs: 3_000, firstTokenTimeoutMs: 11_000 },
   { id: 'openrouter', model: 'openrouter/free', staggerMs: 5_000, firstTokenTimeoutMs: 20_000 },
-  { id: model: 'qwen/qwen3.8-27b', staggerMs: 8_000, firstTokenTimeoutMs: 20_000 },
+  { id: "groq", model: 'qwen/qwen3.8-27b', staggerMs: 8_000, firstTokenTimeoutMs: 20_000 },
 ];
 type AvailableChatChainStop = ChatChainStop & { preset: AIProviderPreset };
 // A user-selected chain-family provider still routes through the automatic

@@ -356,7 +356,7 @@ test("custom provider rejects method-changing and cross-origin redirects without
 
 test("agentic provider configuration rejects unsafe endpoints and missing keys", async () => {
   const unsafe = await handleAgenticAssistantRequest(agentRequest({
-    message: "hello", provider: { providerId: baseUrl: "https://127.0.0.1/v1", model: "qwen/qwen3.8-27b" },
+    message: "hello", provider: { providerId: "custom", baseUrl: "https://127.0.0.1/v1", model: "qwen/qwen3.8-27b" },
   }, { "content-type": "application/json", "X-Provider-Key": "key" }), {});
   assert.equal(unsafe.status, 400);
   const missingKey = await handleAgenticAssistantRequest(agentRequest({

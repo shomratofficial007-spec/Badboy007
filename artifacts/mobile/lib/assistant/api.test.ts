@@ -356,7 +356,7 @@ test('chat chain reports every route failed without leaking the provider list', 
     streamReply('hello', { personality: 'helpful', voiceLanguage: 'en-US', developerMode: false } as any, () => undefined),
     /সব AI provider ব্যর্থ হয়েছে/,
   );
-  assert.deepEqual(providers, ['groq', 'groq', 'groq', 'gemini', 'openrouter');
+  assert.deepEqual(providers, ['groq', 'groq', 'groq', 'gemini', 'openrouter']);
 });
 
 test('chat uses Server AI when no chain provider key is saved', async () => {
@@ -566,7 +566,7 @@ test('agentic chat chain times out a stop whose first token takes over its deadl
     streamAgenticReply('hello', { personality: 'helpful', voiceLanguage: 'en-US', developerMode: false } as any, [], () => undefined),
     /সব AI provider ব্যর্থ হয়েছে/,
   );
-  assert.deepEqual(providers, ['groq', 'groq', 'groq', 'gemini', 'openrouter');
+  assert.deepEqual(providers, ['groq', 'groq', 'groq', 'gemini']);
 });
 
 test('agentic chat uses Server AI when no chain provider key is saved', async () => {
