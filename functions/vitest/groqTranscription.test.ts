@@ -141,7 +141,7 @@ test("transcribe - missing language lets Groq Whisper detect the language actual
   assert.strictEqual(seen.prompt, null);
 });
 
-test("transcribe - Groq failure does not call an OpenAI-owned model fallback", async () => {
+test("transcribe - Groq failure does not call a retired vendor model fallback", async () => {
   let calls = 0;
   globalThis.fetch = (async (url: string) => {
     calls += 1;

@@ -7,21 +7,13 @@ import pRetry, { AbortError } from "p-retry";
  * Generic batch processing with built-in rate limiting and automatic retries.
  * Use for any task that requires processing multiple items through an LLM or external API.
  *
- * USAGE:
+ * Example:
  * ```typescript
- * import { batchProcess } from "@workspace/integrations-openai-ai-server/batch";
- * import { openai } from "@workspace/integrations-openai-ai-server";
+ * import { batchProcess } from "@workspace/integrations-ai-server/batch";
  *
  * const results = await batchProcess(
  *   artworks,
- *   async (artwork) => {
- *     const response = await openai.chat.completions.create({
- *       model: "qwen/qwen3.8-27b",
- *       messages: [{ role: "user", content: `Categorize: ${artwork.name}` }],
- *       response_format: { type: "json_object" },
- *     });
- *     return JSON.parse(response.choices[0]?.message?.content || "{}");
- *   },
+ *   async (artwork) => categorizeArtwork(artwork),
  *   { concurrency: 2, retries: 5 }
  * );
  * ```
