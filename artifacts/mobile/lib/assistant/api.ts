@@ -373,7 +373,7 @@ interface ChatChainStop {
 }
 
 // Owner decision 2026-12-08: Groq keeps every free chat model that is still
-// live: qwen3.8 @0s, gpt-oss-120b @0s, gpt-oss-20b @2s. qwen/qwen3.6-27b is
+// live: qwen3.8 @0s, qwen/qwen3.8-27b @0s, qwen/qwen3.8-27b @2s. qwen/qwen3.6-27b is
 // NOT used because Groq decommissioned it on 2026-09-14 (replacement
 // qwen/qwen3.8-27b) - see console.groq.com/docs/deprecations. PRIORITY 2
 // schedule still anchors Gemini@3s, OpenRouter@5s, OpenAI@8s.
@@ -383,7 +383,7 @@ const CHAT_PROVIDER_CHAIN: readonly ChatChainStop[] = [
   { id: 'groq', model: 'qwen/qwen3.8-27b', staggerMs: 2_000, firstTokenTimeoutMs: 12_000 },
   { id: 'gemini', model: 'gemini-2.5-flash', staggerMs: 3_000, firstTokenTimeoutMs: 11_000 },
   { id: 'openrouter', model: 'openrouter/free', staggerMs: 5_000, firstTokenTimeoutMs: 20_000 },
-  { id: 'openai', model: 'qwen/qwen3.8-27b', staggerMs: 8_000, firstTokenTimeoutMs: 20_000 },
+  { id: model: 'qwen/qwen3.8-27b', staggerMs: 8_000, firstTokenTimeoutMs: 20_000 },
 ];
 type AvailableChatChainStop = ChatChainStop & { preset: AIProviderPreset };
 // A user-selected chain-family provider still routes through the automatic

@@ -432,7 +432,7 @@ test("onRequestPost - transcribe falls back to OpenRouter when Groq fails with 4
       assert.ok(init?.signal instanceof AbortSignal, "OpenRouter transcription must have an abort signal");
       assert.strictEqual(init?.signal?.aborted, false);
       const body = JSON.parse(String(init?.body || "{}"));
-      assert.strictEqual(body.model, "openai/whisper-1");
+      assert.strictEqual(body.model, "whisper-large-v3");
       assert.strictEqual(
         body.prompt,
         "হ্যালো, আমি বাংলায় ও English-এ কথা বলছি।",
@@ -466,7 +466,7 @@ test("onRequestPost - transcribe falls back to OpenRouter when Groq fails with 4
     assert.strictEqual(openrouterAttempted, true);
     assert.strictEqual(json.text, "OpenRouter ফলব্যাক ট্রান্সক্রিপশন");
     assert.strictEqual(json.provider, "openrouter");
-    assert.strictEqual(json.model, "openai/whisper-1");
+    assert.strictEqual(json.model, "whisper-large-v3");
   } finally {
     globalThis.fetch = originalFetch;
   }

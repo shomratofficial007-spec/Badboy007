@@ -166,9 +166,9 @@ test("transcribe - Groq 429 falls back to OpenRouter Whisper without a language 
   assert.strictEqual(seen.groqCalls, 1);
   assert.strictEqual(json.text, "OpenRouter fallback transcript");
   assert.strictEqual(json.provider, "openrouter");
-  assert.strictEqual(json.model, "openai/whisper-1");
+  assert.strictEqual(json.model, "whisper-large-v3");
   assert.deepStrictEqual(json.usage, { total_tokens: 42 });
-  assert.strictEqual(seen.openrouterBody?.model, "openai/whisper-1");
+  assert.strictEqual(seen.openrouterBody?.model, "whisper-large-v3");
   assert.strictEqual(seen.openrouterBody?.language, undefined);
   assert.strictEqual(seen.openrouterBody?.prompt, undefined);
   assert.deepStrictEqual(seen.openrouterBody?.input_audio, { data: AUDIO_BASE64, format: "mp3" });

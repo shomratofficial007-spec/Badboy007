@@ -44,7 +44,7 @@ const providerSettingsPromise = import('./providerSettings');
 
 test('stores provider API keys only through the secure storage adapter', async () => {
   secureStoreAvailable = true;
-  await keyStore.save('openai', '  secret-provider-key  ');
+  await keyStore.save('  secret-provider-key  ');
   assert.ok([...secureValues.keys()].every((key) => /^[A-Za-z0-9._-]+$/.test(key)), 'SecureStore keys must use only supported characters');
   assert.equal(await keyStore.get('openai'), 'secret-provider-key');
   await keyStore.delete('openai');
@@ -52,14 +52,14 @@ test('stores provider API keys only through the secure storage adapter', async (
 });
 
 test('rejects empty, oversized and multiline provider keys', async () => {
-  await assert.rejects(() => keyStore.save('openai', '  '));
-  await assert.rejects(() => keyStore.save('openai', 'key\nwith-line-break'));
-  await assert.rejects(() => keyStore.save('openai', 'x'.repeat(4097)));
+  await assert.rejects(() => keyStore.save('  '));
+  await assert.rejects(() => keyStore.save('key\nwith-line-break'));
+  await assert.rejects(() => keyStore.save('x'.repeat(4097)));
 });
 
 test('refuses provider key writes and deletes when secure storage is unavailable', async () => {
   secureStoreAvailable = false;
-  await assert.rejects(() => keyStore.save('openai', 'secret'));
+  await assert.rejects(() => keyStore.save('secret'));
   assert.equal(await keyStore.get('openai'), null);
   await assert.rejects(() => keyStore.delete('openai'));
   secureStoreAvailable = true;
@@ -126,7 +126,7 @@ test('provider API key helpers persist and remove keys through SecureStore', asy
   const { saveProviderApiKey, getProviderApiKey, deleteProviderApiKey } = await providerSettingsPromise;
   secureStoreAvailable = true;
   secureValues.clear();
-  await saveProviderApiKey('openai', '  persisted-provider-key  ');
+  await saveProviderApiKey('  persisted-provider-key  ');
   assert.ok([...secureValues.keys()].every((key) => /^[A-Za-z0-9._-]+$/.test(key)), 'provider helper must use SecureStore-compatible key names');
   assert.equal(await getProviderApiKey('openai'), 'persisted-provider-key');
   await deleteProviderApiKey('openai');
