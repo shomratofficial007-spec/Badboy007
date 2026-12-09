@@ -481,7 +481,7 @@ export function validateAgenticPayload(body: unknown): AgenticValidation {
   if (rawProvider !== undefined) {
     if (!rawProvider || typeof rawProvider !== "object" || Array.isArray(rawProvider)) return { ok: false, code: "INVALID_AGENTIC_PROVIDER", error: "provider must contain a supported provider ID, HTTPS base URL and model." };
     const candidate = rawProvider as Record<string, unknown>;
-    const allowedProviders = ["openai", "openrouter", "gemini", "groq", "together", "cerebras", "sambanova", "mistral", "cloudflare", "cohere", "nvidia", "custom"];
+    const allowedProviders = ["openrouter", "gemini", "groq", "together", "cerebras", "sambanova", "mistral", "cloudflare", "cohere", "nvidia", "custom"];
     if (typeof candidate.providerId !== "string" || !allowedProviders.includes(candidate.providerId)
       || typeof candidate.baseUrl !== "string" || candidate.baseUrl.length > 2048
       || typeof candidate.model !== "string" || !/^[\w./:-]{1,200}$/.test(candidate.model)) {

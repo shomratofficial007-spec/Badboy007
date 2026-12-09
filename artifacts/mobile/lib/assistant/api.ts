@@ -376,22 +376,17 @@ interface ChatChainStop {
 // live: qwen3.8 @0s, gpt-oss-120b @0s, gpt-oss-20b @2s. qwen/qwen3.6-27b is
 // NOT used because Groq decommissioned it on 2026-09-14 (replacement
 // qwen/qwen3.8-27b) - see console.groq.com/docs/deprecations. PRIORITY 2
-// schedule still anchors Gemini@3s, OpenRouter@5s, OpenAI@8s.
+// schedule still anchors Gemini@3s, OpenRouter@5s.
 const CHAT_PROVIDER_CHAIN: readonly ChatChainStop[] = [
   { id: 'groq', model: 'qwen/qwen3.8-27b', staggerMs: 0, firstTokenTimeoutMs: 12_000 },
-  { id: 'groq', model: 'openai/gpt-oss-120b', staggerMs: 0, firstTokenTimeoutMs: 12_000 },
-  { id: 'groq', model: 'openai/gpt-oss-20b', staggerMs: 2_000, firstTokenTimeoutMs: 12_000 },
   { id: 'gemini', model: 'gemini-2.5-flash', staggerMs: 3_000, firstTokenTimeoutMs: 11_000 },
   { id: 'openrouter', model: 'openrouter/free', staggerMs: 5_000, firstTokenTimeoutMs: 20_000 },
-  { id: 'openai', model: 'gpt-4o-mini', staggerMs: 8_000, firstTokenTimeoutMs: 20_000 },
 ];
 type AvailableChatChainStop = ChatChainStop & { preset: AIProviderPreset };
 // A user-selected chain-family provider still routes through the automatic
-// race. OpenAI is kept here for backward compatibility: selecting OpenAI has
-// always run the Groq-first chain, and users with only a Groq key rely on it.
+// race. The automatic chain uses only the configured non-retired providers.
 const AUTO_CHAIN_ROUTED_PROVIDER_IDS: ReadonlySet<string> = new Set<string>([
   ...CHAT_PROVIDER_CHAIN.map((provider) => provider.id),
-  'openai',
 ]);
 async function hasAnyChatChainKey(): Promise<boolean> {
   for (const provider of CHAT_PROVIDER_CHAIN) {

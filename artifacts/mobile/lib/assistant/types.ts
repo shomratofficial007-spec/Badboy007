@@ -30,10 +30,10 @@ export type ThemeName = 'badboy' | 'neon' | 'ocean' | 'purple' | 'emerald' | 'su
 
 export interface AssistantSettings {
   /** Fresh installs use the authenticated Worker (Server AI). The retired on-device provider maps to Server AI on load. */
-  aiProvider: 'server' | 'openai' | 'openrouter' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia' | 'custom';
+  aiProvider: 'server' | 'openrouter' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia' | 'custom';
   aiModel: string;
   aiBaseUrl: string;
-  aiFallbackProvider: 'none' | 'openai' | 'openrouter' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia';
+  aiFallbackProvider: 'none' | 'openrouter' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia';
   aiFallbackModel: string;
   localOmniRouteEnabled: boolean;
   localOmniRouteBaseUrl: string;
