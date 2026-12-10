@@ -96,45 +96,12 @@ jobs:
           WORKFLOW_NAME: SonarCloud Coverage Analysis
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
 
-  semgrep-security-scan:
-    name: Semgrep Security Scan
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - name: Verify the real Semgrep workflow
-        run: bash .github/scripts/wait-for-workflow-run.sh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          WORKFLOW_NAME: Semgrep Security Scan
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-
-  detekt-kotlin-analysis:
-    name: Detekt Kotlin Analysis
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - name: Verify the real Detekt workflow
-        run: bash .github/scripts/wait-for-workflow-run.sh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          WORKFLOW_NAME: Detekt Kotlin Analysis
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-
-  owasp-zap-baseline:
-    name: OWASP ZAP Baseline
-    if: github.event.pull_request.draft == false
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - name: Verify the real OWASP ZAP workflow
-        run: bash .github/scripts/wait-for-workflow-run.sh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          WORKFLOW_NAME: OWASP ZAP Baseline
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  # Semgrep Security Scan, Detekt Kotlin Analysis, and OWASP ZAP Baseline are
+  # produced directly by their real scan workflows (semgrep.yml, detekt.yml,
+  # ethicalcheck.yml) whose job names match the required contexts. The former
+  # verifier aliases here only waited on those runs, duplicating check noise
+  # and runner time without rescanning; upstream-workflows below still waits
+  # for the real workflows by name.
 
   sbom:
     name: Mobile SBOM
