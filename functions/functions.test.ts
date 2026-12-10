@@ -181,6 +181,24 @@ test("onRequestGet - non-existent path returns 404", async () => {
   assert.strictEqual(json.error, "Endpoint not found.");
 });
 
+test("onRequestGet - integrations status returns configured flags instead of the generic GET 404", async () => {
+  const context = {
+    request: new Request("https://example.com/api/integrations/status"),
+    env: {},
+  } as any;
+
+  const response = await onRequestGet(context);
+  assert.strictEqual(response.status, 200);
+  const json = (await response.json()) as any;
+  assert.strictEqual(json.integrations.research.configured, false);
+  assert.strictEqual(json.integrations.homeAssistant.configured, false);
+  assert.strictEqual(json.integrations.slack.configured, false);
+  assert.strictEqual(json.integrations.discord.configured, false);
+  assert.strictEqual(json.integrations.googleCalendar.configured, false);
+  assert.strictEqual(json.integrations.writesRequireOwnerApproval, true);
+  assert.strictEqual(json.integrations.providerSecretsStayServerSide, true);
+});
+
 test("onRequestPost - returns 503 if OPENROUTER_API_KEY is missing", async () => {
   const context = {
     request: new Request("https://example.com/api/assistant/chat", {
