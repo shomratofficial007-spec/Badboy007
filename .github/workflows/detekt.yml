@@ -19,7 +19,9 @@ concurrency:
 
 jobs:
   detekt:
-    name: Detekt
+    # Job name matches the required branch-protection context so this single
+    # real scan replaces the former required-validation verifier alias.
+    name: Detekt Kotlin Analysis
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
