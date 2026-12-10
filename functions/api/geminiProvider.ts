@@ -40,10 +40,10 @@ function toGeminiContents(messages: GeminiChatMessage[]) {
 }
 
 /**
- * Convert Google's SSE candidates into the OpenAI-compatible delta shape
+ * Convert Google's SSE candidates into the Groq-compatible delta shape
  * consumed by the existing Developer Agent stream parser.
  */
-export function adaptGeminiStreamToOpenAI(response: Response): Response {
+export function adaptGeminiStreamToGroq(response: Response): Response {
   if (!response.body) return response;
 
   const reader = response.body.getReader();
@@ -179,7 +179,7 @@ export async function fetchGeminiChat(
     },
   );
 
-  return response.ok ? adaptGeminiStreamToOpenAI(response) : response;
+  return response.ok ? adaptGeminiStreamToGroq(response) : response;
 }
 
 export function getGeminiModel(configuredModel?: string): string {

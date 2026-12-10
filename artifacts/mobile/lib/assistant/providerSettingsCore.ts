@@ -18,7 +18,7 @@ export function normalizeProviderBaseUrl(value: string): string {
 
 export function parseProviderModelIds(payload: unknown): string[] {
   if (typeof payload !== 'object' || payload === null || !('data' in payload) || !Array.isArray((payload as { data?: unknown }).data)) {
-    throw new Error('Provider OpenAI-compatible /models response দেয়নি।');
+    throw new Error('Provider Groq-compatible /models response দেয়নি।');
   }
   const data = (payload as { data: Array<{ id?: unknown }> }).data;
   return [...new Set(data.map((item) => item?.id).filter((id): id is string => typeof id === 'string' && /^[\w./:-]{1,200}$/.test(id)))].sort((a, b) => a.localeCompare(b)).slice(0, 500);
