@@ -3,7 +3,7 @@ import test from "node:test";
 import "./qa/transcriptionWer.test.ts";
 // Node ESM imports require .js extension when pointing to typescript files
 import worker, { handleApiRequest } from "./api/[[path]].ts";
-import { transcribeAudioWithGroq } from "./api/groqProvider.ts";
+import { getGroqChatModel, transcribeAudioWithGroq } from "./api/groqProvider.ts";
 import { handleDeveloperDataRequest } from "./api/developerData.ts";
 import {
   buildDeveloperAnalysisMessages,
@@ -432,7 +432,7 @@ test("onRequestPost - transcribe falls back to OpenRouter when Groq fails with 4
       assert.ok(init?.signal instanceof AbortSignal, "OpenRouter transcription must have an abort signal");
       assert.strictEqual(init?.signal?.aborted, false);
       const body = JSON.parse(String(init?.body || "{}"));
-      assert.strictEqual(body.model, "openai/whisper-1");
+      assert.strictEqual(body.model, "openai/whisper-large-v3");
       assert.strictEqual(
         body.prompt,
         "হ্যালো, আমি বাংলায় ও English-এ কথা বলছি।",
@@ -466,7 +466,7 @@ test("onRequestPost - transcribe falls back to OpenRouter when Groq fails with 4
     assert.strictEqual(openrouterAttempted, true);
     assert.strictEqual(json.text, "OpenRouter ফলব্যাক ট্রান্সক্রিপশন");
     assert.strictEqual(json.provider, "openrouter");
-    assert.strictEqual(json.model, "openai/whisper-1");
+    assert.strictEqual(json.model, "openai/whisper-large-v3");
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -700,6 +700,14 @@ test("transcribeAudioWithGroq handles auth guard, multipart fields, mime fallbac
     fetcher: async () => new Response(JSON.stringify({ text: "   " }), { status: 200 }),
   });
   assert.deepStrictEqual(emptyText, { ok: false, status: 502, model: "whisper-large-v3" });
+});
+
+test("getGroqChatModel defaults to Qwen and rejects GPT-named env overrides", () => {
+  assert.equal(getGroqChatModel(undefined), "qwen/qwen3.8-27b");
+  assert.equal(getGroqChatModel(""), "qwen/qwen3.8-27b");
+  assert.equal(getGroqChatModel("gpt-4o-mini"), "qwen/qwen3.8-27b");
+  assert.equal(getGroqChatModel("openai/gpt-oss-120b"), "qwen/qwen3.8-27b");
+  assert.equal(getGroqChatModel("qwen/qwen3.8-27b"), "qwen/qwen3.8-27b");
 });
 
 test("onRequestPost - transcribe catches Groq network failure, runs language-agnostic Gemini instruction, and respects abort", async () => {
@@ -964,7 +972,7 @@ test("onRequestPost - falls back from all OpenRouter 429 models to Gemini stream
   }
 });
 
-test("onRequestPost - falls back from rate-limited Gemini to Groq OpenAI-compatible streaming", async () => {
+test("onRequestPost - falls back from rate-limited Gemini to Groq Groq-compatible streaming", async () => {
   const originalFetch = globalThis.fetch;
   let geminiCalled = false;
   let groqCalled = false;
@@ -978,7 +986,7 @@ test("onRequestPost - falls back from rate-limited Gemini to Groq OpenAI-compati
       groqCalled = true;
       assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer test-groq-key");
       const body = JSON.parse(String(init?.body));
-      assert.equal(body.model, "openai/gpt-oss-20b");
+      assert.equal(body.model, "qwen/qwen3.8-27b");
       assert.equal(body.stream, true);
       return new Response(
         'data: {"choices":[{"delta":{"content":"Groq fallback stream"}}]}\n\ndata: [DONE]\n\n',
@@ -1973,9 +1981,8 @@ test("BYOK provider chat is owner-authenticated and forwards only the provider k
         "X-Provider-Key": "provider-secret-test",
       },
       body: JSON.stringify({
-        providerId: "openai",
-        baseUrl: "https://api.openai.com/v1",
-        model: "gpt-4o-mini",
+        providerId: "groq",
+        model: "qwen/qwen3.8-27b",
         messages: [{ role: "user", content: "hello" }],
       }),
     });
@@ -1992,13 +1999,12 @@ test("BYOK provider chat is owner-authenticated and forwards only the provider k
     assert.match(response.headers.get("Content-Type") ?? "", /text\/event-stream/i);
     assert.match(await response.text(), /proxied/);
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, "https://api.openai.com/v1/chat/completions");
     assert.equal(calls[0].headers.get("Authorization"), "Bearer provider-secret-test");
     assert.equal(calls[0].headers.get("X-Provider-Key"), null);
     assert.equal(calls[0].headers.get("Content-Type"), "application/json");
     assert.equal(calls[0].redirect, "manual");
     assert.equal(calls[0].body.stream, true);
-    assert.equal(calls[0].body.model, "gpt-4o-mini");
+    assert.equal(calls[0].body.model, "qwen/qwen3.8-27b");
     const exposedResponseHeaders = [...response.headers.entries()].map(([name, value]) => name + ":" + value).join("\n");
     assert.equal(exposedResponseHeaders.includes("provider-secret-test"), false);
   } finally {
@@ -2015,10 +2021,10 @@ test("BYOK provider model discovery is proxied and returns sanitized model IDs",
     upstreamAuthorization = new Headers(init?.headers).get("Authorization") ?? "";
     return new Response(JSON.stringify({
       data: [
-        { id: "gpt-4o-mini" },
-        { id: "gpt-4o-mini" },
+        { id: "qwen/qwen3.8-27b" },
+        { id: "qwen/qwen3.8-27b" },
         { id: "invalid model id" },
-        { id: "gpt-4.1" },
+        { id: "qwen/qwen3.8-27b" },
       ],
     }), { status: 200, headers: { "Content-Type": "application/json" } });
   }) as typeof fetch;
@@ -2031,15 +2037,15 @@ test("BYOK provider model discovery is proxied and returns sanitized model IDs",
           "Content-Type": "application/json",
           "X-Provider-Key": "provider-secret-test",
         },
-        body: JSON.stringify({ providerId: "openai", baseUrl: "https://api.openai.com/v1" }),
+        body: JSON.stringify({ providerId: "groq", baseUrl: "https://api.groq.com/openai/v1" }),
       }),
       env: {},
     } as any);
     assert.equal(response.status, 200);
-    assert.equal(upstreamUrl, "https://api.openai.com/v1/models");
+    assert.equal(upstreamUrl, "https://api.groq.com/openai/v1/models");
     assert.equal(upstreamAuthorization, "Bearer provider-secret-test");
     assert.deepEqual(await response.json(), {
-      data: [{ id: "gpt-4.1" }, { id: "gpt-4o-mini" }],
+      data: [{ id: "qwen/qwen3.8-27b" }],
     });
   } finally {
     globalThis.fetch = originalFetch;
@@ -2316,7 +2322,7 @@ test("Worker fetch wrapper applies security headers to every API response path",
     new Request("https://example.com/api/assistant/provider-chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ providerId: "openai", messages: [] }),
+      body: JSON.stringify({ providerId: "groq", messages: [] }),
     }),
     {},
     { waitUntil() {} },

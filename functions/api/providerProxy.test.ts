@@ -4,7 +4,7 @@ import { handleProviderChatProxy, handleProviderModelsProxy } from './providerPr
 
 const originalFetch = globalThis.fetch;
 
-test('provider model proxy accepts the additional public OpenAI-compatible providers', async () => {
+test('provider model proxy accepts the additional public Groq-compatible providers', async () => {
   const requested: Array<{ url: string; authorization: string | null }> = [];
   globalThis.fetch = async (input, init) => {
     requested.push({
@@ -60,7 +60,7 @@ test('provider model proxy continues to reject unsupported provider identifiers'
 });
 
 
-test('additional providers accept OpenAI-compatible chat completion requests', async () => {
+test('additional providers accept Groq-compatible chat completion requests', async () => {
   const requested: Array<{ url: string; authorization: string | null }> = [];
   globalThis.fetch = async (input, init) => {
     requested.push({

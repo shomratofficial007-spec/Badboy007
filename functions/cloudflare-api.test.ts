@@ -62,7 +62,7 @@ test("health reports Groq as a chat provider when only its key is configured", a
     groqChat: true,
     groqTranscription: true,
   });
-  assert.equal(payload.model, "openai/gpt-oss-20b");
+  assert.equal(payload.model, "qwen/qwen3.8-27b");
 });
 
 test("health treats whitespace-only secrets as missing", async () => {
@@ -171,7 +171,7 @@ test("chat falls back from Gemini 429 to Groq streaming", async () => {
       groqCalled = true;
       assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer test-groq-key");
       const body = JSON.parse(String(init?.body));
-      assert.equal(body.model, "openai/gpt-oss-20b");
+      assert.equal(body.model, "qwen/qwen3.8-27b");
       assert.equal(body.stream, true);
       return new Response(
         'data: {"choices":[{"delta":{"content":"Groq fallback"}}]}\n\ndata: [DONE]\n\n',

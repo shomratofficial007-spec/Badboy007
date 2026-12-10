@@ -10,7 +10,7 @@ The Worker route is `POST /api/assistant/transcribe`. It accepts `audioBase64`, 
 
 - Language tags are normalized to ISO-639-1: `bn-BD` becomes `bn`, and `en-US` becomes `en`.
 - When `GROQ_API_KEY` is configured, Groq Whisper Large-V3 is attempted first.
-- If the Groq request fails, returns a non-success response, or returns no usable transcript, the Worker attempts OpenRouter Whisper (`openai/whisper-1`) when `OPENROUTER_API_KEY` is configured.
+- If the Groq request fails, returns a non-success response, or returns no usable transcript, the Worker attempts OpenRouter Whisper (`openai/whisper-large-v3`) when `OPENROUTER_API_KEY` is configured.
 - An OpenRouter 429 is returned as `OPENROUTER_RATE_LIMIT`; other upstream failures are returned as a transcription error. The Worker does not currently route this transcription endpoint to Gemini.
 - The separate HTTP 502-to-Gemini regression test in PR #139 exercises **chat streaming** at `/api/assistant/chat`; it is not evidence of Gemini audio-transcription fallback.
 

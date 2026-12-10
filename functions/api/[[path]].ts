@@ -630,7 +630,7 @@ async function handleTranscriptionRequest(request: Request, env: Env): Promise<R
     }, 499);
   }
 
-  // Final fallback: OpenRouter transcription (openai/whisper-1)
+  // Final fallback: OpenRouter transcription (openai/whisper-large-v3)
   if (!openrouterApiKey) {
     return jsonResponse({
       code: "TRANSCRIPTION_UPSTREAM_FAILED",
@@ -649,7 +649,7 @@ async function handleTranscriptionRequest(request: Request, env: Env): Promise<R
           "X-Title": "Badboy Voice Memory Assistant",
         },
         body: JSON.stringify({
-          model: "openai/whisper-1",
+          model: "openai/whisper-large-v3",
           input_audio: {
             data: audioBase64,
             format,
@@ -682,7 +682,7 @@ async function handleTranscriptionRequest(request: Request, env: Env): Promise<R
       return jsonResponse({
         text: result.text,
         provider: "openrouter",
-        model: "openai/whisper-1",
+        model: "openai/whisper-large-v3",
         ...(result.usage !== undefined ? { usage: result.usage } : {}),
       });
     } finally {
