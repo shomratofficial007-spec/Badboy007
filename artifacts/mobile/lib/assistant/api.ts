@@ -636,7 +636,10 @@ export async function streamReply(
   // Developer mode runs only on the Badboy Native Engine (Worker agentic
   // route) — no provider chain, saved provider key, or fallback.
   if (settings.developerMode) {
-    await streamAgenticReply(message, settings, [], onChunk, '', '', DEFAULT_AGENT_PLUGIN_IDS, []);
+    // Trailing parameters intentionally omitted so their defaults apply:
+    // memoryContext/skillContext '', enabledPluginIds DEFAULT_AGENT_PLUGIN_IDS,
+    // attachments []. Passing them explicitly only invites positional mix-ups.
+    await streamAgenticReply(message, settings, [], onChunk);
     return;
   }
   const selectedProviderId = settings.aiProvider;
