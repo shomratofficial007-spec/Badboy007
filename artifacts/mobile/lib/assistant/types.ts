@@ -74,10 +74,10 @@ export interface AssistantSettings {
 
 export const DEFAULT_SETTINGS: AssistantSettings = {
   aiProvider: 'server',
-  aiModel: 'openrouter/free',
+  aiModel: 'qwen/qwen3.8-27b',
   aiBaseUrl: '',
-  aiFallbackProvider: 'openrouter',
-  aiFallbackModel: 'openrouter/free',
+  aiFallbackProvider: 'groq',
+  aiFallbackModel: 'qwen/qwen3.8-27b',
   localOmniRouteEnabled: false,
   localOmniRouteBaseUrl: '',
   localOmniRouteModel: '',
@@ -114,7 +114,7 @@ export const DEFAULT_SETTINGS: AssistantSettings = {
   },
 };
 
-/** Merge persisted settings; retired `tarmac` maps to Server AI. */
+/** Merge persisted settings with defaults and legacy-value migrations. */
 export function mergeAssistantSettings(
   partial: Partial<AssistantSettings> & { aiProvider?: string } = {},
 ): AssistantSettings {
@@ -125,11 +125,6 @@ export function mergeAssistantSettings(
     roadmap,
     aiProvider: (partial.aiProvider as AssistantSettings['aiProvider']) ?? DEFAULT_SETTINGS.aiProvider,
   };
-  if (String(partial.aiProvider ?? '') === 'tarmac' || String(merged.aiProvider) === 'tarmac') {
-    merged.aiProvider = 'server';
-    if (!partial.aiModel || partial.aiModel === 'best') merged.aiModel = 'openrouter/free';
-    merged.aiBaseUrl = '';
-  }
   // Developer mode has exactly one engine: Badboy Native. Legacy
   // copilot/auto selections from older app versions migrate to native.
   if (merged.developerEngine !== 'native') {

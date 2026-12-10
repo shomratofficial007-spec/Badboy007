@@ -8,6 +8,9 @@ test('default assistant settings preserve Badboy identity, Bangla voice and priv
   assert.equal(DEFAULT_SETTINGS.onlineAI, true);
   assert.equal(DEFAULT_SETTINGS.developerMode, false);
   assert.equal(DEFAULT_SETTINGS.developerEngine, 'native');
+  assert.equal(DEFAULT_SETTINGS.aiModel, 'qwen/qwen3.8-27b');
+  assert.equal(DEFAULT_SETTINGS.aiFallbackProvider, 'groq');
+  assert.equal(DEFAULT_SETTINGS.aiFallbackModel, 'qwen/qwen3.8-27b');
   assert.equal(DEFAULT_SETTINGS.voiceProcessingConsent, false);
   assert.equal(DEFAULT_SETTINGS.voiceInputEnabled, true);
   assert.equal(DEFAULT_SETTINGS.voiceOutputEnabled, true);
