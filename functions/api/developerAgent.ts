@@ -1,3 +1,5 @@
+import { getBadboyNativeHardRulesPrompt } from "./nativeEngine.ts";
+
 export type DeveloperEngineRequest = "native" | "copilot" | "auto";
 export type ActiveDeveloperEngine = "native";
 
@@ -80,20 +82,14 @@ export function resolveDeveloperAnalysisEngine(
   status: "ready" | "fallback" | "unavailable";
   reason?: string;
 } {
-  if (requestedEngine === "copilot") {
-    return {
-      activeEngine: null,
-      status: "unavailable",
-      reason:
-        "GitHub Copilot SDK is unavailable until its isolated CLI runtime and authentication are validated.",
-    };
-  }
-
-  if (requestedEngine === "auto") {
+  // Developer mode has exactly one engine: Badboy Native. Legacy
+  // copilot/auto selections (from older app versions) resolve to it
+  // transparently instead of failing or falling back to another engine.
+  if (requestedEngine !== "native") {
     return {
       activeEngine: "native",
-      status: "fallback",
-      reason: "Copilot runtime is not configured; Auto selected Badboy Native.",
+      status: "ready",
+      reason: "Only the Badboy Native engine is available in Developer mode; the request was routed to it.",
     };
   }
 
@@ -108,6 +104,7 @@ export function buildDeveloperAnalysisMessages(
     "This endpoint is analysis-only. Do not claim to inspect private repository files, execute commands, edit files, create branches, dispatch workflows, or create pull requests.",
     "Do not invent repository contents or test results. Clearly label assumptions and unknowns.",
     "Preserve all existing application features and architecture. Prefer the smallest safe change.",
+    getBadboyNativeHardRulesPrompt(),
     "Return a concise structured report with: task understanding, implementation plan, likely files (clearly marked as estimates), risks, regression tests, and required permissions/tools.",
     "Reply in natural Bangla by default; use English when the user explicitly requests it.",
   ].join("\n");

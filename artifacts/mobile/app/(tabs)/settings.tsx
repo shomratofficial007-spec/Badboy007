@@ -338,8 +338,8 @@ export default function SettingsScreen() {
     if (!prompt || developerAnalysisBusy || !settings.onlineAI) return;
 
     const requestedEngine = engineOverride ?? settings.developerEngine;
-    // Copilot SDK is intentionally unavailable until its isolated runtime and
-    // authentication are proven. Auto mode transparently uses Native for now.
+    // Developer mode has exactly one engine: Badboy Native. Legacy
+    // copilot/auto selections resolve to native inside resolveDeveloperEngine.
     const resolution = resolveDeveloperEngine(requestedEngine, false);
     setDeveloperAnalysisError(null);
     setDeveloperAnalysisReport('');

@@ -8,22 +8,22 @@ test('Native engine is available without Copilot', () => {
   assert.equal(result.activeEngine, 'native');
 });
 
-test('Copilot engine reports unavailable until runtime is validated', () => {
+test('legacy Copilot selection resolves to Badboy Native (the only engine)', () => {
   const result = resolveDeveloperEngine('copilot', false);
-  assert.equal(result.status, 'unavailable');
-  assert.equal(result.activeEngine, null);
-  assert.match(result.reason ?? '', /CLI runtime/);
+  assert.equal(result.status, 'ready');
+  assert.equal(result.activeEngine, 'native');
+  assert.match(result.reason ?? '', /Badboy Native/);
 });
 
-test('Auto mode transparently falls back to Native and retains task context', () => {
+test('legacy Auto selection resolves directly to Badboy Native without a fallback engine', () => {
   const result = resolveDeveloperEngine('auto', false);
-  assert.equal(result.status, 'fallback');
+  assert.equal(result.status, 'ready');
   assert.equal(result.activeEngine, 'native');
   assert.match(result.reason ?? '', /Task prompt ও context অক্ষত/);
 });
 
-test('Auto mode selects Copilot only after runtime is available', () => {
+test('runtime availability flag never selects a non-native engine', () => {
   const result = resolveDeveloperEngine('auto', true);
   assert.equal(result.status, 'ready');
-  assert.equal(result.activeEngine, 'copilot');
+  assert.equal(result.activeEngine, 'native');
 });

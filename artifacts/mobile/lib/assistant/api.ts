@@ -633,6 +633,15 @@ export async function streamReply(
   onChunk: (chunk: string) => void,
   onProgress?: (stage: ChainProgressStage) => void,
 ) {
+  // Developer mode runs only on the Badboy Native Engine (Worker agentic
+  // route) — no provider chain, saved provider key, or fallback.
+  if (settings.developerMode) {
+    // Trailing parameters intentionally omitted so their defaults apply:
+    // memoryContext/skillContext '', enabledPluginIds DEFAULT_AGENT_PLUGIN_IDS,
+    // attachments []. Passing them explicitly only invites positional mix-ups.
+    await streamAgenticReply(message, settings, [], onChunk);
+    return;
+  }
   const selectedProviderId = settings.aiProvider;
   // A non-chain provider (Custom, Together, ...) explicitly selected by the
   // user keeps its manual primary + fallback routing. Server AI and the four
@@ -959,8 +968,8 @@ export async function streamAgenticReply(
   // Server AI and the chain providers run the automatic Groq-first chain
   // in the Worker path below, whether or not the user selected them; a
   // non-chain provider keeps its manual selected-provider routing.
-  const useChatChain = !configuredProvider || AUTO_CHAIN_ROUTED_PROVIDER_IDS.has(configuredProvider);
-  const usesSelectedProvider = Boolean(configuredProvider && !settings.localOmniRouteEnabled);
+  const useChatChain = !settings.developerMode && (!configuredProvider || AUTO_CHAIN_ROUTED_PROVIDER_IDS.has(configuredProvider));
+  const usesSelectedProvider = Boolean(configuredProvider && !settings.localOmniRouteEnabled && !settings.developerMode);
   const selectedBaseUrl = usesSelectedProvider && configuredProvider && !useChatChain ? normalizeProviderBaseUrl(settings.aiBaseUrl || selectedPreset?.baseUrl || '') : '';
   const selectedModel = (settings.aiModel ?? '').trim();
   const selectedApiKey = usesSelectedProvider && configuredProvider && !useChatChain ? await getProviderApiKey(configuredProvider) : null;
@@ -1023,6 +1032,7 @@ export async function streamAgenticReply(
         memoryContext: safeMemoryContext,
         skillContext: safeSkillContext,
         developerMode: settings.developerMode,
+        ...(settings.developerMode ? { engine: 'native' } : {}),
         // Ordinary chat is single-pass; explicit tool intents keep tool calling without planner/reviewer. Developer Mode retains all stages.
         mode: workflowMode,
         enabledPlugins: enabledPluginIds,
@@ -1040,6 +1050,14 @@ export async function streamAgenticReply(
       idleMs: 90_000,
     });
   };
+
+  if (settings.developerMode) {
+    // Developer mode runs only on the Badboy Native Engine: no saved provider
+    // key, no local/provider chain race, and no fallback retry.
+    onRouteStatus?.({ route: 'worker', provider: 'Badboy Native' });
+    await sendAgenticRequest(null, '', '', null, onChunk);
+    return;
+  }
 
   if (settings.localOmniRouteEnabled) {
     let localEmitted = false;
@@ -1178,7 +1196,8 @@ export async function streamDeveloperAnalysis(
       Accept: 'text/event-stream',
       Authorization: await ownerAuthorizationHeader(),
     },
-    body: JSON.stringify({ prompt, projectContext, requestedEngine: engine }),
+    // Developer mode has exactly one engine; legacy engine values are never sent.
+    body: JSON.stringify({ prompt, projectContext, requestedEngine: 'native' }),
   });
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as { error?: string };

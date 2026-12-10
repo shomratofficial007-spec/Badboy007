@@ -74,10 +74,10 @@ export interface AssistantSettings {
 
 export const DEFAULT_SETTINGS: AssistantSettings = {
   aiProvider: 'server',
-  aiModel: 'openrouter/free',
+  aiModel: 'qwen/qwen3.8-27b',
   aiBaseUrl: '',
-  aiFallbackProvider: 'openrouter',
-  aiFallbackModel: 'openrouter/free',
+  aiFallbackProvider: 'groq',
+  aiFallbackModel: 'qwen/qwen3.8-27b',
   localOmniRouteEnabled: false,
   localOmniRouteBaseUrl: '',
   localOmniRouteModel: '',
@@ -114,7 +114,7 @@ export const DEFAULT_SETTINGS: AssistantSettings = {
   },
 };
 
-/** Merge persisted settings; retired `tarmac` maps to Server AI. */
+/** Merge persisted settings with defaults and legacy-value migrations. */
 export function mergeAssistantSettings(
   partial: Partial<AssistantSettings> & { aiProvider?: string } = {},
 ): AssistantSettings {
@@ -125,10 +125,10 @@ export function mergeAssistantSettings(
     roadmap,
     aiProvider: (partial.aiProvider as AssistantSettings['aiProvider']) ?? DEFAULT_SETTINGS.aiProvider,
   };
-  if (String(partial.aiProvider ?? '') === 'tarmac' || String(merged.aiProvider) === 'tarmac') {
-    merged.aiProvider = 'server';
-    if (!partial.aiModel || partial.aiModel === 'best') merged.aiModel = 'openrouter/free';
-    merged.aiBaseUrl = '';
+  // Developer mode has exactly one engine: Badboy Native. Legacy
+  // copilot/auto selections from older app versions migrate to native.
+  if (merged.developerEngine !== 'native') {
+    merged.developerEngine = 'native';
   }
   // Retired OpenAI provider/GPT models must never survive a settings reload:
   // map persisted values from older installs onto the Server AI (Groq-first)
@@ -138,11 +138,11 @@ export function mergeAssistantSettings(
     merged.aiBaseUrl = '';
   }
   if (String(partial.aiFallbackProvider ?? '') === 'openai' || String(merged.aiFallbackProvider) === 'openai') {
-    merged.aiFallbackProvider = 'openrouter';
-    merged.aiFallbackModel = 'openrouter/free';
+    merged.aiFallbackProvider = 'groq';
+    merged.aiFallbackModel = 'qwen/qwen3.8-27b';
   }
-  if (/gpt/i.test(merged.aiModel ?? '')) merged.aiModel = 'openrouter/free';
-  if (/gpt/i.test(merged.aiFallbackModel ?? '')) merged.aiFallbackModel = 'openrouter/free';
+  if (/gpt/i.test(merged.aiModel ?? '')) merged.aiModel = 'qwen/qwen3.8-27b';
+  if (/gpt/i.test(merged.aiFallbackModel ?? '')) merged.aiFallbackModel = 'qwen/qwen3.8-27b';
   try {
     if (merged.aiBaseUrl && new URL(merged.aiBaseUrl).hostname === 'api.openai.com') merged.aiBaseUrl = '';
   } catch { /* relative or empty base URL: nothing to clear */ }

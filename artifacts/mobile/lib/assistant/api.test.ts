@@ -77,7 +77,7 @@ function isWorkerRequestUrl(value: string): boolean {
   }
 }
 
-test('streamReply sends owner-authenticated request and parses split SSE frames', async () => {
+test('streamReply in Developer mode sends owner-authenticated native agentic request and parses split SSE frames', async () => {
   const { streamReply } = await apiPromise;
   chainKeysAvailable = false;
   try {
@@ -100,9 +100,12 @@ test('streamReply sends owner-authenticated request and parses split SSE frames'
       voiceLanguage: 'bn-BD',
       developerMode: true,
     } as any, (chunk) => chunks.push(chunk));
-    assert.equal(url, 'https://worker.example/api/assistant/chat');
+    assert.equal(url, 'https://worker.example/api/assistant/agent');
     assert.equal(sent.message, 'হ্যালো');
     assert.equal(sent.developerMode, true);
+    assert.equal(sent.engine, 'native');
+    assert.equal(sent.mode, 'multi');
+    assert.equal(sent.provider, undefined);
     assert.equal(sent.voiceLanguage, 'bn-BD');
     assert.match(sent.personality, /Language preference: bn-BD/);
     assert.match(sent.personality, /Reply by default in Bengali \(Bangla\)/);
@@ -401,7 +404,7 @@ test('non-chain provider selection keeps its manual provider path', async () => 
   assert.deepEqual(chunks, ['Together reply']);
 });
 
-test('streamAgenticReply tries Groq first with the saved chain key in the full agentic Worker workflow', async () => {
+test('streamAgenticReply in Developer mode ignores saved provider keys and uses Badboy Native only', async () => {
   const { streamAgenticReply } = await apiPromise;
   const sents: any[] = [];
   let headers: Headers | undefined;
@@ -418,8 +421,9 @@ test('streamAgenticReply tries Groq first with the saved chain key in the full a
   } as any, [], (chunk) => chunks.push(chunk));
   const sent = sents[0];
   assert.equal(url, 'https://worker.example/api/assistant/agent');
-  assert.equal(headers?.get('X-Provider-Key'), 'provider-key-test');
-  assert.deepEqual(sent.provider, { providerId: 'groq', baseUrl: 'https://api.groq.com/openai/v1', model: 'qwen/qwen3.8-27b' });
+  assert.equal(headers?.get('X-Provider-Key'), null);
+  assert.equal(sent.provider, undefined);
+  assert.equal(sent.engine, 'native');
   assert.equal(sent.mode, 'multi');
   assert.equal(sent.voiceLanguage, 'en-US');
   assert.deepEqual(chunks, ['orchestrated']);
@@ -819,8 +823,10 @@ test('streamAgenticReply sends owner-authenticated bounded history and consumes 
   const { streamAgenticReply } = await apiPromise;
   let url = '';
   let sent: any;
+  let sentHeaders: Headers | null = null;
   fetchHandler = async (input, init) => {
     url = String(input);
+    sentHeaders = new Headers(init.headers);
     sent = JSON.parse(String(init.body));
     assert.equal(authFrom(init), 'Bearer owner-token-test');
     return streamResponse([
@@ -846,12 +852,39 @@ test('streamAgenticReply sends owner-authenticated bounded history and consumes 
   assert.equal(sent.mode, 'multi');
   assert.deepEqual(sent.enabledPlugins, ['web-research', 'discord-history']);
   assert.equal(sent.developerMode, true);
+  assert.equal(sent.engine, 'native');
+  assert.equal(sentHeaders?.get('x-provider-key'), null);
   assert.deepEqual(sent.history, [{ role: 'user', content: 'আগের প্রশ্ন' }]);
   assert.match(sent.personality, /bn-BD/);
   assert.equal(sent.memoryContext, 'Project note: preserve all current features.');
   assert.match(sent.skillContext, /Project Planner/);
   assert.match(sent.skillContext, /split work into tested steps/);
   assert.deepEqual(chunks, ['হিসাবের ফল ', '৪২']);
+});
+
+test('streamReply in Developer mode uses the native agentic route without provider keys', async () => {
+  const { streamReply } = await apiPromise;
+  let sent: any;
+  let sentHeaders: Headers | null = null;
+  fetchHandler = async (_input, init) => {
+    sentHeaders = new Headers(init.headers);
+    sent = JSON.parse(String(init.body));
+    return streamResponse([
+      'data: {"content":"native-ok"}\n\n',
+      'data: [DONE]\n\n',
+    ]);
+  };
+  const chunks: string[] = [];
+  await streamReply(
+    'plan this safely',
+    { personality: 'Helpful', voiceLanguage: 'en-US', developerMode: true } as any,
+    (chunk) => chunks.push(chunk),
+  );
+  assert.equal(sent.engine, 'native');
+  assert.equal(sent.developerMode, true);
+  assert.equal(sent.mode, 'multi');
+  assert.equal(sentHeaders?.get('x-provider-key'), null);
+  assert.deepEqual(chunks, ['native-ok']);
 });
 
 test('streamReply rejects HTTP errors and provider error events', async () => {
