@@ -465,6 +465,28 @@ test("native memory_search tool dispatches to owner-scoped memory and fails clos
   assert.match(toolMessage.content, /MEMORY_STORAGE_UNAVAILABLE/);
 });
 
+test("native integration_status tool returns the configured-integration status", async () => {
+  const captured: Array<Record<string, unknown>> = [];
+  const nativeAi = nativeSequenceAi([
+    nativePlanResponse,
+    { response: "", tool_calls: [{ name: "integration_status", arguments: {} }] },
+    { response: "executor done" },
+    { response: "review ok" },
+  ], captured);
+  const response = await handleAgenticAssistantRequest(agentRequest({
+    message: "which integrations are configured?",
+    mode: "multi",
+    developerMode: true,
+    engine: "native",
+  }), { AI: nativeAi }, "owner-a");
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /Native final answer/);
+  const secondExecutorMessages = captured[2].messages as Array<{ role: string; content: string }>;
+  const toolMessage = secondExecutorMessages.find((item) => item.role === "tool");
+  assert.ok(toolMessage, "integration_status must produce a tool result");
+  assert.match(toolMessage.content, /"integrations"/);
+});
+
 test("native agentic request fails closed when the AI binding is not configured", async () => {
   const response = await handleAgenticAssistantRequest(agentRequest({
     message: "হ্যালো",
