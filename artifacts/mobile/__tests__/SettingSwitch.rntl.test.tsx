@@ -9,6 +9,7 @@ const colors = {
   border: '#333',
   card: '#111',
   primary: '#00d9ff',
+  primaryForeground: '#000',
   secondary: '#222',
   input: '#444',
 };
@@ -32,6 +33,9 @@ describe('SettingSwitch', () => {
     expect(screen.getByText('Voice Input')).toBeOnTheScreen();
     expect(screen.getByText('মাইক্রোফোন দিয়ে কথা থেকে লেখা তৈরি।')).toBeOnTheScreen();
     expect(screen.getByLabelText('Voice Input').props.value).toBe(false);
+    // Note: thumbColor regression (thumb used colors.card and blended into
+    // the row on device) is not asserted here — RNTL v14 does not expose the
+    // native Switch thumbColor prop; the fix follows plugins.tsx instead.
 
     await rerender(<SettingSwitch {...baseProps} value />);
     expect(screen.getByLabelText('Voice Input').props.value).toBe(true);

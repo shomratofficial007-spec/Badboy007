@@ -4,6 +4,7 @@ export interface SettingsColors {
   border: string;
   card: string;
   primary: string;
+  primaryForeground?: string;
   secondary: string;
   input: string;
 }

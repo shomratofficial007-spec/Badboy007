@@ -33,6 +33,7 @@ export default function WorkflowsScreen() {
   const [error, setError] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<string>("");
   const [integrationStatus, setIntegrationStatus] = useState<AssistantIntegrationStatus | null>(null);
+  const [integrationStatusError, setIntegrationStatusError] = useState<string | null>(null);
   const [discordChannel, setDiscordChannel] = useState("");
   const [discordMessages, setDiscordMessages] = useState<DiscordMessage[]>([]);
   const [slackChannel, setSlackChannel] = useState("");
@@ -59,9 +60,16 @@ export default function WorkflowsScreen() {
   useEffect(() => {
     let active = true;
     void getIntegrationStatus().then((status) => {
-      if (active) setIntegrationStatus(status);
+      if (active) {
+        setIntegrationStatus(status);
+        setIntegrationStatusError(null);
+      }
     }).catch((cause) => {
-      if (active) setError(cause instanceof Error ? cause.message : "Integration status could not be loaded.");
+      if (active) {
+        const message = cause instanceof Error ? cause.message : "Integration status could not be loaded.";
+        setIntegrationStatusError(message);
+        setError(message);
+      }
     });
     return () => { active = false; };
   }, []);
@@ -252,6 +260,7 @@ export default function WorkflowsScreen() {
         colors={colors}
         integrationStatus={integrationStatus}
         offlineCapability={offlineCapability}
+        statusError={integrationStatusError}
       />
 
       <ReadOnlyIntegrationCard

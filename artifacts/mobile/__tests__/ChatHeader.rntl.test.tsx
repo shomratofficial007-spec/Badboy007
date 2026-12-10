@@ -94,8 +94,8 @@ describe('ChatHeader', () => {
     await fireEvent.press(screen.getByLabelText('চ্যাট অপশন খুলুন'));
     await fireEvent.press(screen.getByLabelText('ভাষা পরিবর্তন করুন'));
     await fireEvent.press(screen.getByLabelText('নতুন চ্যাট শুরু করুন'));
-    await fireEvent.press(screen.getByLabelText('AI Provider: OpenRouter'));
-    await fireEvent.press(screen.getByLabelText('Model: automatic free model routing'));
+    await fireEvent.press(screen.getByLabelText('AI Provider: Server AI'));
+    await fireEvent.press(screen.getByLabelText('Model: Auto Free Model'));
 
     expect(baseProps.onOpenDrawer).toHaveBeenCalledTimes(1);
     expect(baseProps.onOpenSettings).toHaveBeenCalledTimes(3);

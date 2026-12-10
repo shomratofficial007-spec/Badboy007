@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react-native';
 import React from 'react';
+import { StyleSheet } from 'react-native';
 
 import { ChatMessageItem, type ChatMessageItemColors } from '@/components/chat/ChatMessageItem';
 import type { ChatMessage } from '@/lib/assistant/types';
@@ -63,6 +64,17 @@ describe('ChatMessageItem', () => {
 
     await fireEvent.press(screen.getByLabelText('Expert Review-এ পাঠান'));
     expect(onExpertReview).toHaveBeenCalledWith('এটি একটি উত্তর');
+  });
+
+  it('wraps the assistant action row so actions stay inside the bubble on narrow screens', async () => {
+    await render(<ChatMessageItem {...baseProps} item={assistantMessage} />);
+
+    // Regression (real device, 1080px OPPO): without flexWrap the four
+    // actions overflowed the bubble and "আবার উত্তর" was clipped off-screen.
+    const actionsStyle = StyleSheet.flatten(
+      screen.getByLabelText('উত্তর শেয়ার করুন').parent?.props.style,
+    );
+    expect(actionsStyle?.flexWrap).toBe('wrap');
   });
 
   it('shows the thinking placeholder for an empty busy assistant message', async () => {

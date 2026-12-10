@@ -143,7 +143,7 @@ export function ChatHeader({
         <Pressable
           onPress={onOpenSettings}
           accessibilityRole="button"
-          accessibilityLabel="AI Provider: OpenRouter"
+          accessibilityLabel={`AI Provider: ${providerLabel}`}
           style={styles.providerCell}
         >
           <Feather name="hexagon" size={18} color={colors.primary} />
@@ -157,7 +157,7 @@ export function ChatHeader({
         <Pressable
           onPress={onOpenSettings}
           accessibilityRole="button"
-          accessibilityLabel="Model: automatic free model routing"
+          accessibilityLabel={`Model: ${modelLabel}`}
           style={styles.providerCell}
         >
           <Feather name="cpu" size={18} color={colors.primary} />
