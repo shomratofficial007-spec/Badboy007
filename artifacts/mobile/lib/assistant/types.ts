@@ -138,11 +138,11 @@ export function mergeAssistantSettings(
     merged.aiBaseUrl = '';
   }
   if (String(partial.aiFallbackProvider ?? '') === 'openai' || String(merged.aiFallbackProvider) === 'openai') {
-    merged.aiFallbackProvider = 'openrouter';
-    merged.aiFallbackModel = 'openrouter/free';
+    merged.aiFallbackProvider = 'groq';
+    merged.aiFallbackModel = 'qwen/qwen3.8-27b';
   }
-  if (/gpt/i.test(merged.aiModel ?? '')) merged.aiModel = 'openrouter/free';
-  if (/gpt/i.test(merged.aiFallbackModel ?? '')) merged.aiFallbackModel = 'openrouter/free';
+  if (/gpt/i.test(merged.aiModel ?? '')) merged.aiModel = 'qwen/qwen3.8-27b';
+  if (/gpt/i.test(merged.aiFallbackModel ?? '')) merged.aiFallbackModel = 'qwen/qwen3.8-27b';
   try {
     if (merged.aiBaseUrl && new URL(merged.aiBaseUrl).hostname === 'api.openai.com') merged.aiBaseUrl = '';
   } catch { /* relative or empty base URL: nothing to clear */ }
