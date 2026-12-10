@@ -365,7 +365,11 @@ test("native capability manifest is derived from the registered tools", () => {
   assert.ok(names.includes("calculator"));
   assert.ok(names.includes("web_research"));
   assert.ok(names.includes("omni_search"));
+  assert.ok(names.includes("integration_status"));
+  assert.ok(names.includes("memory_search"));
   assert.equal(capabilities.find((capability) => capability.name === "web_research")?.kind, "integration");
+  assert.equal(capabilities.find((capability) => capability.name === "integration_status")?.kind, "integration");
+  assert.equal(capabilities.find((capability) => capability.name === "memory_search")?.kind, "server");
   assert.equal(capabilities.find((capability) => capability.name === "calculator")?.kind, "local");
   assert.match(buildNativeCapabilityPrompt(), /never invent a tool/);
   // A future registered tool appears in the manifest without extra wiring.
@@ -373,6 +377,92 @@ test("native capability manifest is derived from the registered tools", () => {
     { function: { name: "future_feature_tool", description: "Future capability" } },
   ]);
   assert.match(futurePrompt, /future_feature_tool/);
+});
+
+function nativeSequenceAi(responses: unknown[], capturedInputs: Array<Record<string, unknown>>) {
+  const queue = [...responses];
+  const encoder = new TextEncoder();
+  return {
+    run: async (_model: string, input: Record<string, unknown>) => {
+      capturedInputs.push(input);
+      if (input.stream === true) {
+        return new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode('data: {"response":"Native final answer"}\n\n'));
+            controller.close();
+          },
+        });
+      }
+      const next = queue.shift();
+      if (next === undefined) throw new Error("Unexpected native model call");
+      return next;
+    },
+  };
+}
+
+const nativePlanResponse = {
+  response: JSON.stringify({ goal: "g", steps: [{ id: "1", task: "t", success_criteria: "ok" }], risks: [] }),
+};
+
+test("native multi-agent loop rejects an invented tool name at the server allowlist", async () => {
+  const original = globalThis.fetch;
+  let providerFetchCalled = false;
+  globalThis.fetch = (async () => {
+    providerFetchCalled = true;
+    throw new Error("Native Developer mode must not call external providers.");
+  }) as typeof globalThis.fetch;
+  const captured: Array<Record<string, unknown>> = [];
+  const nativeAi = nativeSequenceAi([
+    nativePlanResponse,
+    { response: "", tool_calls: [{ name: "send_email", arguments: { to: "a@example.com", text: "hi" } }] },
+    { response: "executor done without email" },
+    { response: "review ok" },
+  ], captured);
+  try {
+    const response = await handleAgenticAssistantRequest(agentRequest({
+      message: "email this report",
+      mode: "multi",
+      developerMode: true,
+      engine: "native",
+    }), { AI: nativeAi }, "owner-a");
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.match(body, /Native final answer/);
+    assert.equal(providerFetchCalled, false);
+    // Second executor call must carry the allowlist rejection as tool output.
+    const secondExecutorMessages = captured[2].messages as Array<{ role: string; content: string }>;
+    const toolMessage = secondExecutorMessages.find((item) => item.role === "tool");
+    assert.ok(toolMessage, "invented tool call must be answered with a tool error, not executed");
+    assert.match(toolMessage.content, /not in the Badboy allowlist/);
+    // Hard rules are present in the executor system prompt.
+    const executorSystem = (captured[1].messages as Array<{ content: string }>)[0].content;
+    assert.match(executorSystem, /OWNER PERMISSION FIRST/);
+    assert.match(executorSystem, /send_email|ALLOWLIST ONLY/);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("native memory_search tool dispatches to owner-scoped memory and fails closed without D1", async () => {
+  const captured: Array<Record<string, unknown>> = [];
+  const nativeAi = nativeSequenceAi([
+    nativePlanResponse,
+    { response: "", tool_calls: [{ name: "memory_search", arguments: { projectId: "project-1", query: "voice" } }] },
+    { response: "executor done" },
+    { response: "review ok" },
+  ], captured);
+  const response = await handleAgenticAssistantRequest(agentRequest({
+    message: "what did we decide about voice?",
+    mode: "multi",
+    developerMode: true,
+    engine: "native",
+  }), { AI: nativeAi }, "owner-a");
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /Native final answer/);
+  const secondExecutorMessages = captured[2].messages as Array<{ role: string; content: string }>;
+  const toolMessage = secondExecutorMessages.find((item) => item.role === "tool");
+  assert.ok(toolMessage, "memory_search must produce a tool result");
+  assert.match(toolMessage.content, /MEMORY_STORAGE_UNAVAILABLE/);
 });
 
 test("native agentic request fails closed when the AI binding is not configured", async () => {

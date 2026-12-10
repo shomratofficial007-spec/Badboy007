@@ -44,6 +44,28 @@ export interface NativeCompletionOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * Hard rules for every Developer-mode (Badboy Native Engine) prompt.
+ * These mirror server-side enforcement: the allowlist check in the tool
+ * loop, read-only integration dispatch, and the single-use owner approval
+ * flow for write endpoints. The engine may propose actions for the owner;
+ * it may never execute side effects on its own.
+ */
+export const BADBOY_NATIVE_HARD_RULES: readonly string[] = [
+  "OWNER PERMISSION FIRST: never perform any write, send, create, delete, device, account, or other side-effect action without the owner's explicit permission through the existing single-use approval flow. You may only propose or draft such actions for the owner to approve; never execute them yourself.",
+  "ALLOWLIST ONLY: call only tools listed in the capability manifest. Never invent tool names, endpoints, shell commands, file operations, or network calls. If a needed capability is not listed, say it is unavailable instead of improvising.",
+  "NO SECRETS, SHELL, OR ARBITRARY NETWORK: never request or reveal tokens, keys, credentials, or private data beyond the owner-scoped read-only tools. No shell execution, no arbitrary URLs, no account changes.",
+  "READ-ONLY UNTIL APPROVED: registered integration tools are read-only. Write endpoints (for example Slack send or Home Assistant service calls) always require a separate single-use owner approval and are never called by the engine directly.",
+  "HONEST LIMITS: respect tool budgets and plugin toggles. If a tool is disabled, unconfigured, or fails, state that plainly; never claim an action was performed when it was not.",
+];
+
+export function getBadboyNativeHardRulesPrompt(): string {
+  return [
+    "Hard rules for Developer mode (always enforced by the server):",
+    ...BADBOY_NATIVE_HARD_RULES.map((rule, index) => `${index + 1}. ${rule}`),
+  ].join("\n");
+}
+
 export function getBadboyNativeModelId(env: NativeEngineEnv): string {
   const override = env.BADBOY_NATIVE_MODEL?.trim();
   return override || BADBOY_NATIVE_MODEL_ID;

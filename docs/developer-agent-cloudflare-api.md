@@ -64,6 +64,18 @@ The verifier fetches the public signing keys from Cloudflare Access' `/cdn-cgi/a
 - Existing Chat, Voice, Wake Word, Memory, transcription, TTS, provider fallback, and normal chat routing are unchanged (Developer mode is isolated from them).
 - No public route currently reads or writes the new D1 tables.
 
+## Hard rules (server-enforced)
+
+Every Developer-mode request runs under `BADBOY_NATIVE_HARD_RULES` (`functions/api/nativeEngine.ts`), injected into the native prompts and mirrored by server-side enforcement:
+
+1. **Owner permission first** — no write, send, create, delete, device, account, or other side-effect action without the owner's explicit permission through the existing single-use approval flow (`POST /api/integrations/approval`, 60-second tokens bound to the exact action). The engine may only propose/draft actions; it never executes them itself.
+2. **Allowlist only** — the tool loop rejects any tool name not in `TOOL_DEFINITIONS` before dispatch. The engine never invents tools, endpoints, shell commands, or network calls at runtime.
+3. **No secrets/shell/arbitrary network** — no credential retrieval, no shell/file access, no arbitrary URLs in Developer mode.
+4. **Read-only until approved** — registered integration tools are read-only. The write endpoints (`POST /api/integrations/slack/send`, `POST /api/integrations/home-assistant/service`) exist only behind the approval flow above and are never called by the engine directly.
+5. **Honest limits** — tool budgets and owner plugin toggles are respected; failures are reported plainly and never retried through another engine.
+
+Currently registered read tools (11): `calculator`, `current_datetime`, `count_words`, `web_research`, `omni_search`, `home_assistant_states`, `slack_history`, `discord_history`, `google_calendar_events`, `integration_status`, `memory_search`.
+
 ## Adding a future Developer capability
 
 Developer features stay intact and become usable by the Badboy Native Engine through one registry: `TOOL_DEFINITIONS` in `functions/api/agenticAssistant.ts`.

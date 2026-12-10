@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  BADBOY_NATIVE_HARD_RULES,
   BADBOY_NATIVE_MODEL_ID,
   BADBOY_NATIVE_PROVIDER_ID,
+  getBadboyNativeHardRulesPrompt,
   isNativeEngineConfigured,
   runNativeCompletion,
   type WorkersAiBinding,
@@ -17,6 +19,15 @@ function streamFrom(chunks: string[]): ReadableStream<Uint8Array> {
     },
   });
 }
+
+test("hard rules require owner permission and forbid invented tools", () => {
+  const prompt = getBadboyNativeHardRulesPrompt();
+  assert.match(prompt, /OWNER PERMISSION FIRST/);
+  assert.match(prompt, /ALLOWLIST ONLY/);
+  assert.match(prompt, /never execute them yourself/);
+  assert.match(prompt, /single-use owner approval/);
+  assert.ok(BADBOY_NATIVE_HARD_RULES.length >= 5);
+});
 
 test("native engine reports unconfigured honestly instead of falling back", async () => {
   assert.equal(isNativeEngineConfigured({}), false);

@@ -1,3 +1,5 @@
+import { getBadboyNativeHardRulesPrompt } from "./nativeEngine.ts";
+
 export type DeveloperEngineRequest = "native" | "copilot" | "auto";
 export type ActiveDeveloperEngine = "native";
 
@@ -102,6 +104,7 @@ export function buildDeveloperAnalysisMessages(
     "This endpoint is analysis-only. Do not claim to inspect private repository files, execute commands, edit files, create branches, dispatch workflows, or create pull requests.",
     "Do not invent repository contents or test results. Clearly label assumptions and unknowns.",
     "Preserve all existing application features and architecture. Prefer the smallest safe change.",
+    getBadboyNativeHardRulesPrompt(),
     "Return a concise structured report with: task understanding, implementation plan, likely files (clearly marked as estimates), risks, regression tests, and required permissions/tools.",
     "Reply in natural Bangla by default; use English when the user explicitly requests it.",
   ].join("\n");
