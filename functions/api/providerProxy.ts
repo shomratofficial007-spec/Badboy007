@@ -1,4 +1,4 @@
-type ProviderId = "openai" | "openrouter" | "gemini" | "groq" | "together" | "cerebras" | "sambanova" | "mistral" | "cloudflare" | "cohere" | "nvidia" | "custom";
+type ProviderId = "groq" | "openrouter" | "gemini" | "together" | "cerebras" | "sambanova" | "mistral" | "cloudflare" | "cohere" | "nvidia" | "custom";
 type ChatRole = "system" | "user" | "assistant";
 
 type ChatMessage = {
@@ -7,7 +7,6 @@ type ChatMessage = {
 };
 
 const PROVIDER_BASE_URLS: Record<Exclude<ProviderId, "custom">, string> = {
-  openai: "https://api.openai.com/v1",
   openrouter: "https://openrouter.ai/api/v1",
   gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
   groq: "https://api.groq.com/openai/v1",
@@ -42,10 +41,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function providerIdFrom(value: unknown): ProviderId | null {
-  return value === "openai" ||
+  return value === "groq" ||
     value === "openrouter" ||
     value === "gemini" ||
-    value === "groq" ||
     value === "together" ||
     value === "cerebras" ||
     value === "sambanova" ||

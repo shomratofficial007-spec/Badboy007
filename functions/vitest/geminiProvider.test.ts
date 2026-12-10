@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { handleApiRequest } from "../api/[[path]].ts";
-import { adaptGeminiStreamToOpenAI, fetchGeminiChat, getGeminiModel } from "../api/geminiProvider";
+import { adaptGeminiStreamToGroq, fetchGeminiChat, getGeminiModel } from "../api/geminiProvider";
 
  
 const originalGlobalFetch = globalThis.fetch;
@@ -66,7 +66,7 @@ describe("server chat cross-provider fallback", () => {
         groqCalled = true;
         expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer test-groq-key");
         const body = JSON.parse(String(init?.body));
-        expect(body.model).toBe("openai/gpt-oss-20b");
+        expect(body.model).toBe("qwen/qwen3.8-27b");
         expect(body.stream).toBe(true);
         return new Response(
           'data: {"choices":[{"delta":{"content":"Groq fallback"}}]}\n\ndata: [DONE]\n\n',
@@ -158,7 +158,7 @@ describe("Gemini Developer Agent provider adapter", () => {
     expect(String(fetcher.mock.calls[0][0])).toContain("/models/gemini-3.5-flash-lite:");
   });
 
-  it("converts Gemini SSE text parts to OpenAI-compatible deltas", async () => {
+  it("converts Gemini SSE text parts to Groq-compatible deltas", async () => {
     const source = new Response(
       [
         'data: {"candidates":[{"content":{"parts":[{"text":"Hello "},{"text":"world"}]}}]}',
@@ -168,7 +168,7 @@ describe("Gemini Developer Agent provider adapter", () => {
       { headers: { "Content-Type": "text/event-stream" } },
     );
 
-    const adapted = adaptGeminiStreamToOpenAI(source);
+    const adapted = adaptGeminiStreamToGroq(source);
     const output = await adapted.text();
 
     expect(output).toContain('"content":"Hello "');
@@ -193,7 +193,7 @@ describe("Gemini Developer Agent provider adapter", () => {
       { headers: { "Content-Type": "text/event-stream" } },
     );
 
-    const output = await adaptGeminiStreamToOpenAI(source).text();
+    const output = await adaptGeminiStreamToGroq(source).text();
     expect(output).toContain('"content":"first"');
     expect(output).toContain('"content":"second"');
     expect(output).not.toContain("not-json");
@@ -205,7 +205,7 @@ describe("Gemini Developer Agent provider adapter", () => {
       'data: {"candidates":[{"content":{"parts":[{"text":"final"}]}}]}',
       { headers: { "Content-Type": "text/event-stream" } },
     );
-    const output = await adaptGeminiStreamToOpenAI(source).text();
+    const output = await adaptGeminiStreamToGroq(source).text();
     expect(output).toContain('"content":"final"');
     expect(output).toContain("data: [DONE]");
   });
@@ -218,13 +218,13 @@ describe("Gemini Developer Agent provider adapter", () => {
         "",
       ].join("\n"),
     );
-    const output = await adaptGeminiStreamToOpenAI(source).text();
+    const output = await adaptGeminiStreamToGroq(source).text();
     expect(output).toBe("data: [DONE]\n\n");
   });
 
   it("returns responses without a body unchanged", () => {
     const source = new Response(null, { status: 204 });
-    expect(adaptGeminiStreamToOpenAI(source)).toBe(source);
+    expect(adaptGeminiStreamToGroq(source)).toBe(source);
   });
 
   it("preserves upstream response status and headers while removing stale body headers", async () => {
@@ -238,7 +238,7 @@ describe("Gemini Developer Agent provider adapter", () => {
         "X-Upstream": "kept",
       },
     });
-    const adapted = adaptGeminiStreamToOpenAI(source);
+    const adapted = adaptGeminiStreamToGroq(source);
     expect(adapted.status).toBe(202);
     expect(adapted.headers.get("X-Upstream")).toBe("kept");
     expect(adapted.headers.has("Content-Length")).toBe(false);

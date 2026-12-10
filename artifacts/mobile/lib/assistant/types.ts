@@ -30,10 +30,10 @@ export type ThemeName = 'badboy' | 'neon' | 'ocean' | 'purple' | 'emerald' | 'su
 
 export interface AssistantSettings {
   /** Fresh installs use the authenticated Worker (Server AI). The retired on-device provider maps to Server AI on load. */
-  aiProvider: 'server' | 'openai' | 'openrouter' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia' | 'custom';
+  aiProvider: 'server' | 'openrouter' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia' | 'custom';
   aiModel: string;
   aiBaseUrl: string;
-  aiFallbackProvider: 'none' | 'openai' | 'openrouter' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia';
+  aiFallbackProvider: 'none' | 'openrouter' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia';
   aiFallbackModel: string;
   localOmniRouteEnabled: boolean;
   localOmniRouteBaseUrl: string;
@@ -130,5 +130,21 @@ export function mergeAssistantSettings(
   if (merged.developerEngine !== 'native') {
     merged.developerEngine = 'native';
   }
+  // Retired OpenAI provider/GPT models must never survive a settings reload:
+  // map persisted values from older installs onto the Server AI (Groq-first)
+  // route so chat keeps working without a preset for the removed provider.
+  if (String(partial.aiProvider ?? '') === 'openai' || String(merged.aiProvider) === 'openai') {
+    merged.aiProvider = 'server';
+    merged.aiBaseUrl = '';
+  }
+  if (String(partial.aiFallbackProvider ?? '') === 'openai' || String(merged.aiFallbackProvider) === 'openai') {
+    merged.aiFallbackProvider = 'openrouter';
+    merged.aiFallbackModel = 'openrouter/free';
+  }
+  if (/gpt/i.test(merged.aiModel ?? '')) merged.aiModel = 'openrouter/free';
+  if (/gpt/i.test(merged.aiFallbackModel ?? '')) merged.aiFallbackModel = 'openrouter/free';
+  try {
+    if (merged.aiBaseUrl && new URL(merged.aiBaseUrl).hostname === 'api.openai.com') merged.aiBaseUrl = '';
+  } catch { /* relative or empty base URL: nothing to clear */ }
   return merged;
 }
