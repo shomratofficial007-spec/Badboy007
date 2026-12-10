@@ -130,5 +130,10 @@ export function mergeAssistantSettings(
     if (!partial.aiModel || partial.aiModel === 'best') merged.aiModel = 'openrouter/free';
     merged.aiBaseUrl = '';
   }
+  // Developer mode has exactly one engine: Badboy Native. Legacy
+  // copilot/auto selections from older app versions migrate to native.
+  if (merged.developerEngine !== 'native') {
+    merged.developerEngine = 'native';
+  }
   return merged;
 }

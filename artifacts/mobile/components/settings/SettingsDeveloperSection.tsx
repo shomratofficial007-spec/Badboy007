@@ -82,7 +82,7 @@ export function SettingsDeveloperSection({ colors, styles, sectionCard, settings
 
         {settings.developerMode ? (
           <View style={{ marginTop: 12, gap: 10 }}>
-            {/* Multi-engine Developer Agent Analysis */}
+            {/* Developer Agent Analysis — Badboy Native only */}
             <View style={[styles.infoCard, { borderColor: colors.border, backgroundColor: colors.background }]}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                 <Feather name="cpu" size={16} color={colors.primary} />
@@ -94,8 +94,6 @@ export function SettingsDeveloperSection({ colors, styles, sectionCard, settings
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 10 }}>
                 {([
                   { id: 'native', label: 'Badboy Native', icon: 'cpu' },
-                  { id: 'copilot', label: 'Copilot SDK', icon: 'github' },
-                  { id: 'auto', label: 'Auto / Hybrid', icon: 'shuffle' },
                 ] as const).map((engine) => {
                   const selected = settings.developerEngine === engine.id;
                   return (

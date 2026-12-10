@@ -6,11 +6,10 @@ This phase moves the existing read-only Analysis Copilot request behind a dedica
 
 ### `GET /api/developer/health`
 
-Returns availability for the Developer Agent engines and capabilities.
+Returns availability for the Developer Agent engine and capabilities.
 
-- Badboy Native is available when `OPENROUTER_API_KEY` is configured.
-- GitHub Copilot SDK remains unavailable until its isolated CLI runtime and authentication are validated.
-- Auto currently selects Badboy Native when the Native provider is configured.
+- Developer mode has exactly one engine: the Badboy Native Engine, available when the Workers AI `AI` binding is configured in `wrangler.json`.
+- There is no external provider, client-selected model, Copilot engine, Auto mode, or fallback for Developer mode. If the native binding is missing, analysis returns `503 BADBOY_NATIVE_ENGINE_NOT_CONFIGURED`.
 - Repository read/write and workflow dispatch are explicitly reported as unavailable.
 
 ### `POST /api/developer/analyze`
@@ -29,7 +28,7 @@ Limits:
 - Request body: 16 KiB.
 - Prompt: 1–4,000 characters.
 - Project context: at most 8,000 characters.
-- Engine: `native`, `copilot`, or `auto`.
+- Engine: `native` is the only engine. Legacy `copilot`/`auto` values from older app versions are accepted for compatibility and transparently resolved to Badboy Native.
 
 The response is Server-Sent Events (SSE). Events include a server-generated task correlation ID, selected engine, status, and streamed text chunks. The mobile Developer Mode displays the task ID and preserves the existing streamed analysis experience.
 
@@ -60,11 +59,19 @@ The verifier fetches the public signing keys from Cloudflare Access' `/cdn-cgi/a
 ## Safety boundaries
 
 - Analysis only: no GitHub repository reads, file writes, branch creation, workflow dispatch, shell execution, or PR creation.
-- Copilot requests return `409 COPILOT_RUNTIME_UNAVAILABLE`; the server does not silently execute them with Native.
-- Auto fallback to Native is explicit in the task metadata and health response.
+- All Developer mode model calls (analysis and agentic tool/research workflows) run on the Badboy Native Engine only; the existing plan, QA, Project Brain, plugin, research, and tool features remain intact and are invoked through the engine on demand. Write actions stay behind the existing owner-approval flows.
 - Audit logs must not contain prompts, project context, provider bodies, or credentials.
-- Existing Chat, Voice, Wake Word, Memory, transcription, TTS, provider fallback, and normal chat routing are unchanged.
+- Existing Chat, Voice, Wake Word, Memory, transcription, TTS, provider fallback, and normal chat routing are unchanged (Developer mode is isolated from them).
 - No public route currently reads or writes the new D1 tables.
+
+## Adding a future Developer capability
+
+Developer features stay intact and become usable by the Badboy Native Engine through one registry: `TOOL_DEFINITIONS` in `functions/api/agenticAssistant.ts`.
+
+1. Add the tool definition to `TOOL_DEFINITIONS` (name, description, strict parameters).
+2. Add its allowlisted handler: local deterministic tools go in `executeAgentTool`; read-only integration tools go in `INTEGRATION_TOOL_NAMES` + `executeReadOnlyIntegrationTool` dispatch. Add a `TOOL_PLUGIN_BY_NAME` entry when the tool is plugin-gated.
+3. Done — `getNativeCapabilities()`/`buildNativeCapabilityPrompt()` are derived from the registry, so Developer mode exposes the new capability automatically. No provider, model, or fallback wiring is needed or allowed.
+4. The native engine never invents tools at runtime; it may only call registered capabilities, within the existing tool-call budget. Write actions must keep the existing owner-approval flows.
 
 ## Next phase
 

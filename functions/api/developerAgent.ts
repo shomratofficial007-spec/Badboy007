@@ -80,20 +80,14 @@ export function resolveDeveloperAnalysisEngine(
   status: "ready" | "fallback" | "unavailable";
   reason?: string;
 } {
-  if (requestedEngine === "copilot") {
-    return {
-      activeEngine: null,
-      status: "unavailable",
-      reason:
-        "GitHub Copilot SDK is unavailable until its isolated CLI runtime and authentication are validated.",
-    };
-  }
-
-  if (requestedEngine === "auto") {
+  // Developer mode has exactly one engine: Badboy Native. Legacy
+  // copilot/auto selections (from older app versions) resolve to it
+  // transparently instead of failing or falling back to another engine.
+  if (requestedEngine !== "native") {
     return {
       activeEngine: "native",
-      status: "fallback",
-      reason: "Copilot runtime is not configured; Auto selected Badboy Native.",
+      status: "ready",
+      reason: "Only the Badboy Native engine is available in Developer mode; the request was routed to it.",
     };
   }
 

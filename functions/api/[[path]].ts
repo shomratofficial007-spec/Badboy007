@@ -4,7 +4,7 @@ import { buildDeveloperAnalysisMessages, resolveDeveloperAnalysisEngine, validat
 import { authenticatePersonalOwner } from "./personalAuth.ts";
 import { handleDeveloperDataRequest } from "./developerData.ts";
 import { createAgentStorage, type D1Database } from "./agentStorage.ts";
-import { attemptGeminiChatFallback, fetchGeminiChat, getGeminiModel, transcribeAudioWithGemini } from "./geminiProvider.ts";
+import { attemptGeminiChatFallback, getGeminiModel, transcribeAudioWithGemini } from "./geminiProvider.ts";
 import { getGroqChatModel, transcribeAudioWithGroq } from "./groqProvider.ts";
 import {
   detectSelectedLanguage,
@@ -18,8 +18,15 @@ import { handleAttachmentRequest } from "./attachments.ts";
 import { buildGeminiTranscriptionInstruction, buildTranscriptionPrompt } from "./transcriptionPrompt.ts";
 import { OPENROUTER_FREE_MODELS, OPENROUTER_FREE_ROUTER } from "./openrouterModels.ts";
 import { formatTemporalContextForPrompt } from "./temporalContext.ts";
-// Cloudflare Worker API: Native Developer Agent controls optional AI provider adapters.
-// Ordinary /api/assistant/chat remains on its existing OpenRouter route.
+import {
+  BADBOY_NATIVE_PROVIDER_ID,
+  isNativeEngineConfigured,
+  runNativeCompletion,
+  type WorkersAiBinding,
+} from "./nativeEngine.ts";
+// Cloudflare Worker API: Developer mode runs only on the Badboy Native Engine
+// (no external provider, model selection, or fallback). Ordinary
+// /api/assistant/chat remains on its existing OpenRouter route.
 
 const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 const GROQ_BASE_URL = "https://api.groq.com/openai/v1";
@@ -33,6 +40,8 @@ interface Env {
   GEMINI_MODEL?: string;
   GROQ_API_KEY?: string;
   GROQ_MODEL?: string;
+  AI?: WorkersAiBinding;
+  BADBOY_NATIVE_MODEL?: string;
   BADBOY_OWNER_TOKEN?: string;
   AGENT_DB?: D1Database;
   TAVILY_API_KEY?: string;
@@ -262,43 +271,22 @@ export async function fetchChatWithProviderFallbacks(
   throw lastError instanceof Error ? lastError : new Error("All configured chat AI providers are unavailable.");
 }
 
-type DeveloperProvider = "gemini" | "openrouter";
+type DeveloperProvider = typeof BADBOY_NATIVE_PROVIDER_ID;
 
-async function fetchDeveloperAnalysisWithProviders(
+// Developer analysis runs only on the Badboy Native Engine. There is no
+// provider selection and no fallback: if the native engine cannot answer,
+// the request fails instead of switching to another engine.
+async function fetchDeveloperAnalysisNative(
   env: Env,
   messages: Array<{ role: "system" | "user"; content: string }>,
   signal?: AbortSignal,
 ): Promise<{ response: Response; provider: DeveloperProvider; model: string }> {
-  const geminiApiKey = env.GEMINI_API_KEY?.trim() || "";
-  const openrouterApiKey = env.OPENROUTER_API_KEY?.trim() || "";
-
-  // Native remains the controller. Gemini is the preferred optional adapter;
-  // OpenRouter is used only when Gemini is unavailable/rate-limited and configured.
-  if (geminiApiKey) {
-    const model = getGeminiModel(env.GEMINI_MODEL);
-    logModelDiagnostic("attempt", model);
-    try {
-      const response = await fetchGeminiChat(geminiApiKey, messages, model, fetch, signal);
-      if (response.ok && response.body) {
-        logModelDiagnostic("selected", model, response.status);
-        return { response, provider: "gemini", model };
-      }
-      logModelDiagnostic("unavailable", model, response.status);
-      if (!RETRYABLE_UPSTREAM_STATUSES.has(response.status) || !openrouterApiKey) {
-        return { response, provider: "gemini", model };
-      }
-      await response.body?.cancel().catch(() => undefined);
-    } catch (error) {
-      logModelDiagnostic("network_error", model);
-      if (!openrouterApiKey) throw error;
-    }
-  }
-
-  if (openrouterApiKey) {
-    const routed = await fetchChatWithFreeFallbacks(openrouterApiKey, messages, signal);
-    return { ...routed, provider: "openrouter" };
-  }
-  throw new Error("No Developer Agent AI provider is configured.");
+  const response = await runNativeCompletion(env, messages, {
+    stream: true,
+    maxTokens: 8192,
+    signal,
+  });
+  return { response, provider: BADBOY_NATIVE_PROVIDER_ID, model: BADBOY_NATIVE_PROVIDER_ID };
 }
 
 function jsonResponse(data: unknown, status = 200) {
@@ -968,13 +956,11 @@ async function handleDeveloperAnalysisRequest(request: Request, env: Env, ownerI
     );
   }
 
-  const hasGeminiProvider = Boolean(env.GEMINI_API_KEY?.trim());
-  const hasOpenRouterProvider = Boolean(env.OPENROUTER_API_KEY?.trim());
-  if (!hasGeminiProvider && !hasOpenRouterProvider) {
+  if (!isNativeEngineConfigured(env)) {
     return jsonResponse(
       {
-        code: "AI_NOT_CONFIGURED",
-        error: "Configure GEMINI_API_KEY or OPENROUTER_API_KEY in the server environment.",
+        code: "BADBOY_NATIVE_ENGINE_NOT_CONFIGURED",
+        error: "Badboy native engine is not configured on the server.",
       },
       503,
     );
@@ -1023,10 +1009,10 @@ async function handleDeveloperAnalysisRequest(request: Request, env: Env, ownerI
 
   const upstreamAbort = createUpstreamAbortSignal(request, 90_000);
   let upstream: Response;
-  let selectedProvider: DeveloperProvider = "openrouter";
-  let selectedModel = OPENROUTER_MODEL_ID;
+  let selectedProvider: DeveloperProvider = BADBOY_NATIVE_PROVIDER_ID;
+  let selectedModel: string = BADBOY_NATIVE_PROVIDER_ID;
   try {
-    const routed = await fetchDeveloperAnalysisWithProviders(
+    const routed = await fetchDeveloperAnalysisNative(
       env,
       buildDeveloperAnalysisMessages(validation.value),
       upstreamAbort.signal,
@@ -1050,8 +1036,8 @@ async function handleDeveloperAnalysisRequest(request: Request, env: Env, ownerI
       {
         code: upstreamAbort.wasTimedOut() ? "DEVELOPER_AGENT_UPSTREAM_TIMEOUT" : "DEVELOPER_AGENT_UPSTREAM_FAILED",
         error: upstreamAbort.wasTimedOut()
-          ? "Developer Agent provider timed out. Please retry."
-          : "Developer Agent could not reach an available AI provider.",
+          ? "Developer Agent native engine timed out. Please retry."
+          : "Developer Agent could not reach the Badboy native engine.",
         taskId,
       },
       upstreamAbort.wasTimedOut() ? 504 : 502,
@@ -1078,11 +1064,11 @@ async function handleDeveloperAnalysisRequest(request: Request, env: Env, ownerI
     return jsonResponse(
       {
         code: upstream.status === 429
-          ? (selectedProvider === "gemini" ? "GEMINI_RATE_LIMIT" : "OPENROUTER_RATE_LIMIT")
+          ? "BADBOY_NATIVE_RATE_LIMIT"
           : "DEVELOPER_AGENT_UPSTREAM_FAILED",
         error: upstream.status === 429
-          ? "AI provider rate limit reached. Please try again shortly."
-          : `Developer Agent provider returned HTTP ${upstream.status}.`,
+          ? "Badboy native engine rate limit reached. Please try again shortly."
+          : `Developer Agent native engine returned HTTP ${upstream.status}.`,
         taskId,
       },
       status,
@@ -1176,7 +1162,7 @@ async function handleDeveloperAnalysisRequest(request: Request, env: Env, ownerI
             }
             if (upstreamAbort.wasTimedOut()) {
               await finalizeTask("failed", "upstream_timeout");
-              send(JSON.stringify({ error: "Developer Agent provider timed out.", taskId, engine }));
+              send(JSON.stringify({ error: "Developer Agent native engine timed out.", taskId, engine }));
               close();
               return;
             }
@@ -1202,7 +1188,7 @@ async function handleDeveloperAnalysisRequest(request: Request, env: Env, ownerI
               }
               if (upstreamAbort.wasTimedOut()) {
                 await finalizeTask("failed", "upstream_timeout");
-                send(JSON.stringify({ error: "Developer Agent provider timed out.", taskId, engine }));
+                send(JSON.stringify({ error: "Developer Agent native engine timed out.", taskId, engine }));
                 close();
                 return;
               }
@@ -1229,7 +1215,7 @@ async function handleDeveloperAnalysisRequest(request: Request, env: Env, ownerI
         }
         if (upstreamAbort.wasTimedOut()) {
           await finalizeTask("failed", "upstream_timeout");
-          send(JSON.stringify({ error: "Developer Agent provider timed out.", taskId, engine }));
+          send(JSON.stringify({ error: "Developer Agent native engine timed out.", taskId, engine }));
           close();
           return;
         }
@@ -1241,7 +1227,7 @@ async function handleDeveloperAnalysisRequest(request: Request, env: Env, ownerI
         await finalizeTask(wasCancelled ? "cancelled" : "failed", wasCancelled ? "client_disconnected" : timedOut ? "upstream_timeout" : "stream_interrupted").catch(() => undefined);
         if (!wasCancelled) {
           send(JSON.stringify({
-            error: timedOut ? "Developer Agent provider timed out." : "Developer Agent stream was interrupted.",
+            error: timedOut ? "Developer Agent native engine timed out." : "Developer Agent stream was interrupted.",
             taskId,
             engine,
           }));
@@ -1319,9 +1305,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
 
   if (request.method === "GET") {
     if (pathname === "/api/developer/health") {
-      const geminiAvailable = Boolean(env.GEMINI_API_KEY?.trim());
-      const openrouterAvailable = Boolean(env.OPENROUTER_API_KEY?.trim());
-      const nativeAvailable = geminiAvailable || openrouterAvailable;
+      const nativeAvailable = isNativeEngineConfigured(env);
       let taskPersistenceAvailable = false;
       if (env.AGENT_DB) {
         try {
@@ -1338,15 +1322,6 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
         status: analysisAvailable ? "ready" : "degraded",
         engines: {
           native: { available: nativeAvailable },
-          providers: {
-            gemini: { available: geminiAvailable, model: getGeminiModel(env.GEMINI_MODEL) },
-            openrouter: { available: openrouterAvailable },
-          },
-          copilot: {
-            available: false,
-            reason: "Isolated Copilot CLI runtime and authentication are not yet validated.",
-          },
-          auto: { available: analysisAvailable, selectedEngine: analysisAvailable ? "native" : null },
         },
         capabilities: {
           analysis: analysisAvailable,

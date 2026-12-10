@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildFinalAnswerCandidates,
+  buildNativeCapabilityPrompt,
+  getNativeCapabilities,
   detectSelectedLanguage,
   evaluateSafeExpression,
   executeAgentTool,
@@ -294,6 +296,95 @@ test("agentic endpoint requires a server-side OpenRouter key", async () => {
   assert.equal(response.status, 503);
   const payload = await response.json() as { code: string };
   assert.equal(payload.code, "AI_NOT_CONFIGURED");
+});
+
+test("native engine payload requires developerMode and rejects provider combination", () => {
+  const withoutDeveloperMode = validateAgenticPayload({ message: "hi", engine: "native" });
+  assert.equal(withoutDeveloperMode.ok, false);
+  if (!withoutDeveloperMode.ok) assert.equal(withoutDeveloperMode.code, "INVALID_AGENTIC_ENGINE");
+
+  const unknownEngine = validateAgenticPayload({ message: "hi", developerMode: true, engine: "auto" });
+  assert.equal(unknownEngine.ok, false);
+  if (!unknownEngine.ok) assert.equal(unknownEngine.code, "INVALID_AGENTIC_ENGINE");
+
+  const valid = validateAgenticPayload({ message: "hi", developerMode: true, engine: "native" });
+  assert.equal(valid.ok, true);
+  if (valid.ok) assert.equal(valid.value.engine, "native");
+
+  const combined = validateAgenticPayload({
+    message: "hi",
+    developerMode: true,
+    engine: "native",
+    provider: { providerId: "groq", baseUrl: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile" },
+  });
+  assert.equal(combined.ok, false);
+  if (!combined.ok) assert.equal(combined.code, "INVALID_AGENTIC_PROVIDER");
+});
+
+test("native agentic request streams only from the Badboy Native Engine without provider keys", async () => {
+  const original = globalThis.fetch;
+  let providerFetchCalled = false;
+  globalThis.fetch = (async () => {
+    providerFetchCalled = true;
+    throw new Error("Native Developer mode must not call external providers.");
+  }) as typeof globalThis.fetch;
+  const encoder = new TextEncoder();
+  let seenModel = "";
+  const nativeAi = {
+    run: async (model: string, input: Record<string, unknown>) => {
+      seenModel = model;
+      assert.equal(input.stream, true);
+      return new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('data: {"response":"Native উত্তর"}\n\n'));
+          controller.close();
+        },
+      });
+    },
+  };
+  try {
+    const response = await handleAgenticAssistantRequest(agentRequest({
+      message: "হ্যালো",
+      mode: "single",
+      developerMode: true,
+      engine: "native",
+    }), { AI: nativeAi }, "owner-a");
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.match(body, /Native উত্তর/);
+    assert.equal(providerFetchCalled, false);
+    assert.ok(seenModel.startsWith("@cf/"), "model id stays server-side in the Workers AI binding call");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("native capability manifest is derived from the registered tools", () => {
+  const capabilities = getNativeCapabilities();
+  const names = capabilities.map((capability) => capability.name);
+  assert.ok(names.includes("calculator"));
+  assert.ok(names.includes("web_research"));
+  assert.ok(names.includes("omni_search"));
+  assert.equal(capabilities.find((capability) => capability.name === "web_research")?.kind, "integration");
+  assert.equal(capabilities.find((capability) => capability.name === "calculator")?.kind, "local");
+  assert.match(buildNativeCapabilityPrompt(), /never invent a tool/);
+  // A future registered tool appears in the manifest without extra wiring.
+  const futurePrompt = buildNativeCapabilityPrompt([
+    { function: { name: "future_feature_tool", description: "Future capability" } },
+  ]);
+  assert.match(futurePrompt, /future_feature_tool/);
+});
+
+test("native agentic request fails closed when the AI binding is not configured", async () => {
+  const response = await handleAgenticAssistantRequest(agentRequest({
+    message: "হ্যালো",
+    mode: "single",
+    developerMode: true,
+    engine: "native",
+  }), {}, "owner-a");
+  assert.equal(response.status, 503);
+  const payload = await response.json() as { code: string };
+  assert.equal(payload.code, "BADBOY_NATIVE_ENGINE_NOT_CONFIGURED");
 });
 
 test("selected provider and model are used for planner, tool calling, reviewer and synthesizer", async () => {

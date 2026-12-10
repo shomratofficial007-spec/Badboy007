@@ -221,7 +221,7 @@ mock.module(mobileModule('lib/assistant/developer'), {
   },
 });
 mock.module(mobileModule('lib/assistant/developerEngine'), {
-  namedExports: { resolveDeveloperEngine: (engine: string) => engine === 'copilot' ? { status: 'unavailable', reason: 'Copilot runtime unavailable' } : { status: 'available', activeEngine: 'native' } },
+  namedExports: { resolveDeveloperEngine: () => ({ status: 'ready', activeEngine: 'native' }) },
 });
 
 const settingsScreenPromise = import('../app/(tabs)/settings');
@@ -408,18 +408,18 @@ test('Settings supports every theme choice and the default cloud voice reset', a
   });
 });
 
-test('Settings can switch every Developer Agent engine option without starting an analysis', async () => {
+test('Settings shows only the Badboy Native Developer Agent engine option', async () => {
   settings.developerMode = true;
   pressables.length = 0;
   settingsUpdates.length = 0;
   await createSettingsHookHarness({ 52: 'all' })();
 
-  for (const [label, engine] of [['Badboy Native', 'native'], ['Copilot SDK', 'copilot'], ['Auto / Hybrid', 'auto']] as const) {
-    const option = pressables.find((item) => item.label.includes(label));
-    assert.ok(option, 'missing engine option: ' + label);
-    option.onPress();
-    assert.deepEqual(settingsUpdates.at(-1), { developerEngine: engine });
-  }
+  const option = pressables.find((item) => item.label.includes('Badboy Native'));
+  assert.ok(option, 'missing engine option: Badboy Native');
+  option.onPress();
+  assert.deepEqual(settingsUpdates.at(-1), { developerEngine: 'native' });
+  assert.equal(pressables.some((item) => item.label.includes('Copilot SDK')), false);
+  assert.equal(pressables.some((item) => item.label.includes('Auto / Hybrid')), false);
 });
 
 
@@ -805,16 +805,17 @@ test('Settings Developer Agent sends private but never sensitive Project Brain n
   assert.equal(developerDataCalls.filter((item) => item.method === 'listDeveloperTasks').length, 0);
 });
 
-test('Settings Developer Agent fails closed on unavailable Copilot and reports empty or failed Native analysis', async () => {
+test('Settings Developer Agent runs a legacy Copilot selection on Badboy Native and reports empty or failed Native analysis', async () => {
   resetTelegramState();
   settings.developerMode = true;
   settings.developerEngine = 'copilot';
   const copilotRender = createSettingsHookHarness({ 32: 'Review Settings' });
   await copilotRender();
   pressables.find((item) => item.label.includes('Analyze with selected engine'))?.onPress();
+  await new Promise((resolve) => setTimeout(resolve, 0));
   let html = await copilotRender();
-  assert.match(html, /Copilot runtime unavailable/);
-  assert.equal(developerAnalysisCalls.length, 0);
+  assert.match(html, /Native analysis result/);
+  assert.equal(developerAnalysisCalls.length, 1);
 
   resetTelegramState();
   settings.developerEngine = 'native';

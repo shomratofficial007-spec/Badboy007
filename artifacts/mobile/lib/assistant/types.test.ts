@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DEFAULT_SETTINGS } from './types';
+import { DEFAULT_SETTINGS, mergeAssistantSettings } from './types';
 
 test('default assistant settings preserve Badboy identity, Bangla voice and privacy-safe defaults', () => {
   assert.equal(DEFAULT_SETTINGS.theme, 'badboy');
@@ -15,6 +15,14 @@ test('default assistant settings preserve Badboy identity, Bangla voice and priv
   assert.equal(DEFAULT_SETTINGS.wakeWordEnabled, true);
   assert.equal(DEFAULT_SETTINGS.autoSubmitVoice, true);
   assert.equal(DEFAULT_SETTINGS.voiceIdentifier, null);
+});
+
+test('legacy developer engine selections migrate to Badboy Native', () => {
+  assert.equal(mergeAssistantSettings({ developerEngine: 'copilot' }).developerEngine, 'native');
+  assert.equal(mergeAssistantSettings({ developerEngine: 'auto' }).developerEngine, 'native');
+  assert.equal(mergeAssistantSettings({ developerEngine: 'native' }).developerEngine, 'native');
+  assert.equal(mergeAssistantSettings({ developerEngine: 'unknown' as never }).developerEngine, 'native');
+  assert.equal(mergeAssistantSettings().developerEngine, 'native');
 });
 
 test('default roadmap keeps all planned Badboy capabilities explicitly enabled', () => {

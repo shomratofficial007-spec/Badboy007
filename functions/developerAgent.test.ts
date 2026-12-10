@@ -36,17 +36,18 @@ test("rejects oversized project context and unknown engines", () => {
   );
 });
 
-test("Copilot remains unavailable until isolated runtime is validated", () => {
+test("legacy Copilot selection resolves to the only engine: Badboy Native", () => {
   const result = resolveDeveloperAnalysisEngine("copilot");
-  assert.equal(result.status, "unavailable");
-  assert.equal(result.activeEngine, null);
+  assert.equal(result.status, "ready");
+  assert.equal(result.activeEngine, "native");
+  assert.match(result.reason ?? "", /Badboy Native/);
 });
 
-test("Auto falls back transparently to Native", () => {
+test("legacy Auto selection resolves directly to Badboy Native (no fallback engine)", () => {
   const result = resolveDeveloperAnalysisEngine("auto");
-  assert.equal(result.status, "fallback");
+  assert.equal(result.status, "ready");
   assert.equal(result.activeEngine, "native");
-  assert.match(result.reason ?? "", /Auto selected Badboy Native/);
+  assert.match(result.reason ?? "", /Badboy Native/);
 });
 
 test("analysis prompt never claims repository access or code execution", () => {
