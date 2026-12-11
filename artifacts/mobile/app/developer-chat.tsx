@@ -252,6 +252,18 @@ export default function DeveloperChatScreen() {
         role,
         content: content.slice(0, 2000),
       }));
+      // Forward the saved GitHub PAT per-request (never stored server-side)
+      // so the Worker's github_* tools can authenticate in Developer Mode.
+      // A stored OAuth connection, when present, takes precedence server-side.
+      let githubToken: string | null = null;
+      if (settings.developerMode) {
+        try {
+          const developerModule = await import('@/lib/assistant/developer');
+          githubToken = await developerModule.getGitHubToken().catch(() => null);
+        } catch {
+          githubToken = null;
+        }
+      }
       await streamAgenticReply(
         text,
         settings,
@@ -270,6 +282,9 @@ export default function DeveloperChatScreen() {
         skillContext,
         [],
         attachmentsToSend,
+        undefined,
+        undefined,
+        githubToken,
       );
       working = { ...working, updatedAt: new Date().toISOString() };
       await persistThread(working);

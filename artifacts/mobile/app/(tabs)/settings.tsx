@@ -1,4 +1,5 @@
 import { Feather } from '@expo/vector-icons';
+import * as WebBrowser from 'expo-web-browser';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useEffect, useRef, useState } from 'react';
@@ -17,7 +18,7 @@ import {
 import { useAssistant } from '@/context/AssistantContext';
 import { useOwnerAuth } from '@/context/OwnerAuthContext';
 import { VOICE_LANGUAGES, getAvailableSpeechVoices, rememberVoiceForLanguage, selectVoiceForLanguage, speak, stopSpeaking, type AvailableSpeechVoice } from '@/lib/assistant/voice';
-import { streamDeveloperAnalysis, streamReply } from '@/lib/assistant/api';
+import { disconnectGithubOAuth, getGithubOAuthConfig, getGithubOAuthStatus, startGithubOAuth, streamDeveloperAnalysis, streamReply } from '@/lib/assistant/api';
 import {
   addDeveloperProjectMemory,
   deleteDeveloperProjectMemory,
@@ -151,6 +152,8 @@ export default function SettingsScreen() {
   const [activeDevTab, setActiveDevTab] = useState<ModuleCategory>('self');
   const [githubToken, setGithubToken] = useState('');
   const [githubTokenDraft, setGithubTokenDraft] = useState('');
+  const [githubOAuthEnabled, setGithubOAuthEnabled] = useState(false);
+  const [githubConnectedLogin, setGithubConnectedLogin] = useState<string | null>(null);
   const [featureRequestInput, setFeatureRequestInput] = useState('');
   const [currentPlan, setCurrentPlan] = useState<DevPlan | null>(null);
   const [devBusy, setDevBusy] = useState(false);
@@ -277,6 +280,19 @@ export default function SettingsScreen() {
       }
     }).catch(() => {
       // Ignore fallback
+    });
+
+    // Optional OAuth connection (alternative to PAT): only surface its UI
+    // when the server has OAuth configured; failures leave PAT flow alone.
+    getGithubOAuthConfig().then(async (config) => {
+      if (!active || !config.enabled) return;
+      setGithubOAuthEnabled(true);
+      const status = await getGithubOAuthStatus().catch(() => null);
+      if (active && status?.connected) {
+        setGithubConnectedLogin(status.login ?? null);
+      }
+    }).catch(() => {
+      // OAuth discovery is optional; PAT flow remains available.
     });
 
     setProjectBrain(getProjectBrainSummary());
@@ -478,6 +494,31 @@ export default function SettingsScreen() {
     await removeGitHubToken();
     setGithubToken('');
     Alert.alert('মুছে ফেলা হয়েছে', 'GitHub টোকেন সরিয়ে ফেলা হয়েছে।');
+  };
+
+  const handleConnectGithub = async () => {
+    try {
+      const { authorizeUrl } = await startGithubOAuth();
+      await WebBrowser.openBrowserAsync(authorizeUrl);
+      const status = await getGithubOAuthStatus().catch(() => null);
+      if (status?.connected) {
+        setGithubConnectedLogin(status.login ?? null);
+        setDevError(null);
+      } else {
+        setDevError('GitHub connect সম্পন্ন হয়নি। Browser থেকে approve করে ফিরে আসুন।');
+      }
+    } catch (cause) {
+      setDevError(cause instanceof Error ? cause.message : 'GitHub connect শুরু করা যায়নি।');
+    }
+  };
+
+  const handleDisconnectGithub = async () => {
+    try {
+      await disconnectGithubOAuth();
+      setGithubConnectedLogin(null);
+    } catch (cause) {
+      setDevError(cause instanceof Error ? cause.message : 'GitHub disconnect করা যায়নি।');
+    }
   };
 
   const handleCreatePlan = () => {
@@ -1023,6 +1064,10 @@ export default function SettingsScreen() {
         setGithubTokenDraft={setGithubTokenDraft}
         handleRemoveGithubToken={() => { void handleRemoveGithubToken(); }}
         handleSaveGithubToken={() => { void handleSaveGithubToken(); }}
+        githubOAuthEnabled={githubOAuthEnabled}
+        githubConnectedLogin={githubConnectedLogin}
+        onConnectGithub={() => { void handleConnectGithub(); }}
+        onDisconnectGithub={() => { void handleDisconnectGithub(); }}
         devError={devError}
         prResult={prResult}
       />

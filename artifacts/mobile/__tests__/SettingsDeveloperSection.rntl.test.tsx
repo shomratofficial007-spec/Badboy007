@@ -214,4 +214,24 @@ describe('SettingsDeveloperSection', () => {
     );
     expect(view.getByText(/এই মোডে ফিচার পরিকল্পনা/)).toBeOnTheScreen();
   });
+
+  it('shows the optional GitHub OAuth connect button when OAuth is enabled', async () => {
+    const onConnectGithub = jest.fn();
+    const view = await render(
+      <SettingsDeveloperSection {...(buildProps({ githubOAuthEnabled: true, githubConnectedLogin: null, onConnectGithub }) as any)} />,
+    );
+    expect(view.getByText('GitHub সংযোগ (OAuth)')).toBeOnTheScreen();
+    await fireEvent.press(view.getByLabelText('Connect with GitHub'));
+    expect(onConnectGithub).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the connected GitHub login and disconnect action', async () => {
+    const onDisconnectGithub = jest.fn();
+    const view = await render(
+      <SettingsDeveloperSection {...(buildProps({ githubOAuthEnabled: true, githubConnectedLogin: 'octocat', onDisconnectGithub }) as any)} />,
+    );
+    expect(view.getByText(/GitHub @octocat \(OAuth\) সংযুক্ত আছে/)).toBeOnTheScreen();
+    await fireEvent.press(view.getByText('GitHub সংযোগ বিচ্ছিন্ন করুন'));
+    expect(onDisconnectGithub).toHaveBeenCalledTimes(1);
+  });
 });
