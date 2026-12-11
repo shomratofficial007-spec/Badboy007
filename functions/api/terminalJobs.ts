@@ -72,6 +72,71 @@ function boundedString(value: unknown, max: number): string {
   return typeof value === 'string' ? value.slice(0, max) : '';
 }
 
+export interface CreatedTerminalJob {
+  id: string;
+  timeoutMs: number;
+  cwd: string | null;
+}
+
+export async function createTerminalJob(
+  db: D1Database,
+  ownerId: string,
+  input: { command: string; cwd?: string | null; timeoutMs?: number },
+): Promise<CreatedTerminalJob> {
+  const now = new Date().toISOString();
+  const jobIdValue = crypto.randomUUID();
+  const cwd = typeof input.cwd === 'string' && input.cwd.trim() ? input.cwd.trim().slice(0, 200) : null;
+  const timeoutMs = clampTimeoutMs(input.timeoutMs);
+  await db.prepare(
+    `INSERT INTO terminal_jobs (job_id, owner_id, command, cwd, timeout_ms, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)`,
+  ).bind(jobIdValue, ownerId, input.command, cwd, timeoutMs, now, now).run();
+  return { id: jobIdValue, timeoutMs, cwd };
+}
+
+export interface TerminalJobView {
+  id: string;
+  command: string;
+  cwd: string | null;
+  timeoutMs: number;
+  status: string;
+  exitCode: number | null;
+  signal: string | null;
+  stdout: string | null;
+  stderr: string | null;
+  truncated: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export async function getTerminalJob(
+  db: D1Database,
+  ownerId: string,
+  jobId: string,
+): Promise<TerminalJobView | null> {
+  const job = await db.prepare(
+    `SELECT job_id, owner_id, command, cwd, timeout_ms, status, exit_code, signal, stdout, stderr, truncated, created_at, updated_at
+     FROM terminal_jobs
+     WHERE job_id = ? AND owner_id = ?
+     LIMIT 1`,
+  ).bind(jobId, ownerId).first<TerminalJobRow>();
+  if (!job) return null;
+  return {
+    id: job.job_id,
+    command: job.command,
+    cwd: job.cwd,
+    timeoutMs: job.timeout_ms,
+    status: job.status,
+    exitCode: job.exit_code,
+    signal: job.signal,
+    stdout: job.stdout,
+    stderr: job.stderr,
+    truncated: job.truncated === 1,
+    createdAt: job.created_at,
+    updatedAt: job.updated_at,
+  };
+}
+
 export async function handleTerminalJobRequest(
   request: Request,
   pathname: string,
@@ -94,14 +159,12 @@ export async function handleTerminalJobRequest(
       if (!command || command.length > MAX_COMMAND_CHARS) {
         return json({ error: 'A command of 1-4000 characters is required.' }, 400);
       }
-      const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim().slice(0, 200) : null;
-      const timeoutMs = clampTimeoutMs(body.timeoutMs);
-      const jobIdValue = crypto.randomUUID();
-      await db.prepare(
-        `INSERT INTO terminal_jobs (job_id, owner_id, command, cwd, timeout_ms, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)`,
-      ).bind(jobIdValue, ownerId, command, cwd, timeoutMs, now, now).run();
-      return json({ id: jobIdValue, status: 'queued', timeoutMs, cwd }, 201);
+      const created = await createTerminalJob(db, ownerId, {
+        command,
+        cwd: typeof body.cwd === 'string' ? body.cwd : null,
+        timeoutMs: typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined,
+      });
+      return json({ id: created.id, status: 'queued', timeoutMs: created.timeoutMs, cwd: created.cwd }, 201);
     }
 
     if (request.method === 'GET' && pathname === '/api/terminal/jobs/next') {
@@ -162,29 +225,9 @@ export async function handleTerminalJobRequest(
     }
 
     if (request.method === 'GET' && jobId && !action) {
-      const job = await db.prepare(
-        `SELECT job_id, owner_id, command, cwd, timeout_ms, status, exit_code, signal, stdout, stderr, truncated, created_at, updated_at
-         FROM terminal_jobs
-         WHERE job_id = ? AND owner_id = ?
-         LIMIT 1`,
-      ).bind(jobId, ownerId).first<TerminalJobRow>();
+      const job = await getTerminalJob(db, ownerId, jobId);
       if (!job) return json({ error: 'Terminal job not found.' }, 404);
-      return json({
-        job: {
-          id: job.job_id,
-          command: job.command,
-          cwd: job.cwd,
-          timeoutMs: job.timeout_ms,
-          status: job.status,
-          exitCode: job.exit_code,
-          signal: job.signal,
-          stdout: job.stdout,
-          stderr: job.stderr,
-          truncated: job.truncated === 1,
-          createdAt: job.created_at,
-          updatedAt: job.updated_at,
-        },
-      });
+      return json({ job });
     }
   } catch {
     return json({ error: 'Terminal job storage could not be read or updated.' }, 503);

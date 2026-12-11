@@ -16,6 +16,7 @@ import { handleAgentMemorySearchRequest } from "./agentMemory.ts";
 import { handleIntegrationRequest, type IntegrationEnv } from "./integrationHub.ts";
 import { handleAttachmentRequest } from "./attachments.ts";
 import { handleTerminalJobRequest } from "./terminalJobs.ts";
+import { handleGithubOAuthRequest } from "./githubOAuth.ts";
 import { buildGeminiTranscriptionInstruction, buildTranscriptionPrompt } from "./transcriptionPrompt.ts";
 import { OPENROUTER_FREE_MODELS, OPENROUTER_FREE_ROUTER } from "./openrouterModels.ts";
 import { formatTemporalContextForPrompt } from "./temporalContext.ts";
@@ -44,6 +45,9 @@ interface Env {
   AI?: WorkersAiBinding;
   BADBOY_NATIVE_MODEL?: string;
   BADBOY_OWNER_TOKEN?: string;
+  GITHUB_OAUTH_CLIENT_ID?: string;
+  GITHUB_OAUTH_CLIENT_SECRET?: string;
+  TOKEN_ENCRYPTION_KEY?: string;
   AGENT_DB?: D1Database;
   TAVILY_API_KEY?: string;
   SERPER_API_KEY?: string;
@@ -1286,6 +1290,13 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
     return jsonResponse({ authenticated: true }, 200);
   }
 
+  // GitHub OAuth browser callback: GitHub redirects here without our owner
+  // header, so it is public like health — the handler itself validates the
+  // single-use state nonce issued to the authenticated owner at /start.
+  if (request.method === "GET" && pathname === "/api/github/oauth/callback") {
+    return handleGithubOAuthRequest(request, pathname, env, "");
+  }
+
   const isPublicHealthCheck = request.method === "GET" &&
     (pathname === "/api/healthz" || pathname === "/api/health");
   let verifiedOwnerId: string | null = null;
@@ -1306,6 +1317,10 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
 
   if (pathname === "/api/terminal/jobs" || pathname.startsWith("/api/terminal/jobs/")) {
     return handleTerminalJobRequest(request, pathname, env.AGENT_DB, verifiedOwnerId ?? "");
+  }
+
+  if (pathname.startsWith("/api/github/oauth/")) {
+    return handleGithubOAuthRequest(request, pathname, env, verifiedOwnerId ?? "");
   }
 
   // Integrations include GET endpoints (status, home-assistant states, slack
