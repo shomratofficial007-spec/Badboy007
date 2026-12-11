@@ -432,7 +432,7 @@ test("onRequestPost - transcribe normalizes English locale tags for Groq Whisper
   }
 });
 
-test("onRequestPost - transcribe falls back to OpenRouter when Groq fails with 429", async () => {
+test("onRequestPost - transcribe returns upstream failure when Groq fails with 429 (no third whisper fallback)", async () => {
   const originalFetch = globalThis.fetch;
   let groqAttempted = false;
   let openrouterAttempted = false;
@@ -447,15 +447,7 @@ test("onRequestPost - transcribe falls back to OpenRouter when Groq fails with 4
     }
     if (url.includes("openrouter.ai/api/v1/audio/transcriptions")) {
       openrouterAttempted = true;
-      assert.ok(init?.signal instanceof AbortSignal, "OpenRouter transcription must have an abort signal");
-      assert.strictEqual(init?.signal?.aborted, false);
-      const body = JSON.parse(String(init?.body || "{}"));
-      assert.strictEqual(body.model, "openai/whisper-large-v3");
-      assert.strictEqual(
-        body.prompt,
-        "হ্যালো, আমি বাংলায় ও English-এ কথা বলছি।",
-      );
-      return new Response(JSON.stringify({ text: "OpenRouter ফলব্যাক ট্রান্সক্রিপশন" }), {
+      return new Response(JSON.stringify({ text: "must never be used" }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       });
@@ -478,13 +470,11 @@ test("onRequestPost - transcribe falls back to OpenRouter when Groq fails with 4
     } as any;
 
     const response = await onRequestPost(context);
-    assert.strictEqual(response.status, 200);
+    assert.strictEqual(response.status, 502);
     const json = (await response.json()) as any;
     assert.strictEqual(groqAttempted, true);
-    assert.strictEqual(openrouterAttempted, true);
-    assert.strictEqual(json.text, "OpenRouter ফলব্যাক ট্রান্সক্রিপশন");
-    assert.strictEqual(json.provider, "openrouter");
-    assert.strictEqual(json.model, "openai/whisper-large-v3");
+    assert.strictEqual(openrouterAttempted, false);
+    assert.strictEqual(json.code, "TRANSCRIPTION_UPSTREAM_FAILED");
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -730,13 +720,15 @@ test("getGroqChatModel defaults to Qwen and rejects GPT-named env overrides", ()
 
 test("onRequestPost - transcribe catches Groq network failure, runs language-agnostic Gemini instruction, and respects abort", async () => {
   const originalFetch = globalThis.fetch;
+  let openrouterCalled = false;
   globalThis.fetch = (async (url: string) => {
     const parsed = new URL(String(url));
     if (parsed.hostname === "api.groq.com") {
       throw new Error("groq socket timeout");
     }
     if (parsed.hostname === "openrouter.ai") {
-      return new Response(JSON.stringify({ text: "OpenRouter recovery" }), { status: 200 });
+      openrouterCalled = true;
+      return new Response(JSON.stringify({ text: "must never be used" }), { status: 200 });
     }
     throw new Error(`Unexpected URL called: ${url}`);
   }) as typeof globalThis.fetch;
@@ -754,8 +746,9 @@ test("onRequestPost - transcribe catches Groq network failure, runs language-agn
       }),
       env: { GROQ_API_KEY: "test-groq-key", OPENROUTER_API_KEY: "test-openrouter-key" },
     } as any);
-    assert.strictEqual(recovered.status, 200);
-    assert.strictEqual(((await recovered.json()) as any).provider, "openrouter");
+    assert.strictEqual(recovered.status, 502);
+    assert.strictEqual(((await recovered.json()) as any).code, "TRANSCRIPTION_UPSTREAM_FAILED");
+    assert.strictEqual(openrouterCalled, false);
 
     let geminiInstruction = "";
     globalThis.fetch = (async (url: string, init?: RequestInit) => {

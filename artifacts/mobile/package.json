@@ -68,11 +68,13 @@
   },
   "dependencies": {
     "expo-audio": "~57.0.5",
+    "expo-device": "~57.0.2",
     "expo-document-picker": "~57.0.3",
     "expo-file-system": "~57.0.7",
     "expo-modules-core": "57.0.21",
     "expo-secure-store": "~57.0.4",
     "expo-speech": "~57.0.3",
-    "expo-speech-recognition": "~57.1.0"
+    "expo-speech-recognition": "~57.1.0",
+    "nodejs-mobile-react-native": "18.20.4"
   }
 }

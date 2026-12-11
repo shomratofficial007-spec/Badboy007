@@ -28,8 +28,18 @@ mock.module('expo-file-system/legacy', {
 mock.module('./ownerAuth.ts', {
   namedExports: { getOwnerToken: async () => 'owner-token-test' },
 });
+const oauthCalls: Array<{ path: string; method: string; body?: unknown }> = [];
+let oauthResponses: Record<string, unknown> = {};
 mock.module('./ownerJsonRequest.ts', {
-  namedExports: { apiUrl: (path: string) => `https://worker.example/api${path}` },
+  namedExports: {
+    apiUrl: (path: string) => `https://worker.example/api${path}`,
+    requestOwnerJson: async (path: string, method: string, body?: unknown) => {
+      oauthCalls.push({ path, method, body });
+      const response = oauthResponses[path];
+      if (response instanceof Error) throw response;
+      return response ?? {};
+    },
+  },
 });
 mock.module('./providerSettings.ts', {
   namedExports: {
@@ -1363,4 +1373,27 @@ test('local agent workflow executes omni_search through /research/omni and rejec
   assert.ok(toolOutputs.some((entry) => entry.includes('omni_search type must be')));
   assert.ok(toolOutputs.some((entry) => entry.includes('"ports":[53,443]')));
   assert.deepEqual(chunks, ['8.8.8.8 ports: 53, 443']);
+});
+
+test('GitHub OAuth helpers call the owner endpoints and return typed results', async () => {
+  const { getGithubOAuthConfig, getGithubOAuthStatus, startGithubOAuth, disconnectGithubOAuth } = await apiPromise;
+  oauthCalls.length = 0;
+  oauthResponses = {
+    '/github/oauth/config': { enabled: true, clientId: 'client-123' },
+    '/github/oauth/start': { authorizeUrl: 'https://github.com/login/oauth/authorize?state=x' },
+    '/github/oauth/status': { enabled: true, connected: true, login: 'octocat', scopes: 'repo', updatedAt: '2026-01-01T00:00:00.000Z' },
+    '/github/oauth/disconnect': { connected: false },
+  };
+  assert.deepEqual(await getGithubOAuthConfig(), { enabled: true, clientId: 'client-123' });
+  assert.deepEqual(await startGithubOAuth(), { authorizeUrl: 'https://github.com/login/oauth/authorize?state=x' });
+  const status = await getGithubOAuthStatus();
+  assert.equal(status.connected, true);
+  assert.equal(status.login, 'octocat');
+  assert.deepEqual(await disconnectGithubOAuth(), { connected: false });
+  assert.deepEqual(oauthCalls.map((call) => `${call.method} ${call.path}`), [
+    'GET /github/oauth/config',
+    'GET /github/oauth/start',
+    'GET /github/oauth/status',
+    'POST /github/oauth/disconnect',
+  ]);
 });

@@ -1,6 +1,5 @@
 import { Feather } from '@expo/vector-icons';
 import { ActivityIndicator, Linking, Pressable, ScrollView, Share, Text, TextInput, View } from 'react-native';
-import { SettingSwitch } from './SettingSwitch';
 import type { AssistantSettings } from '@/lib/assistant/types';
 import type { DevPlan, ModuleCategory, PluginItem, ProjectBrain, QAResult, PRResult } from '@/lib/assistant/developer';
 import type { DeveloperProjectMemoryRecord, DeveloperProjectRecord } from '@/lib/assistant/developerData';
@@ -14,9 +13,10 @@ type Props = {
   featureRequestInput: string; setFeatureRequestInput: (value: string) => void; devBusy: boolean; handleCreatePlan: () => void; currentPlan: DevPlan | null; handleExecutePlanAndPR: () => void;
   projectBrain: ProjectBrain | null; handleSaveProjectBrain: () => void; developerDataBusy: boolean; developerProjects: DeveloperProjectRecord[]; selectedDeveloperProjectId: string; setSelectedDeveloperProjectId: (value: string) => void; developerMemoryDraft: string; setDeveloperMemoryDraft: (value: string) => void; handleAddDeveloperMemory: () => void; developerMemories: DeveloperProjectMemoryRecord[]; handleDeleteDeveloperMemory: (id: string) => void; developerDataError: string | null;
   qaResult: QAResult | null; plugins: PluginItem[]; githubToken: string; githubTokenDraft: string; setGithubTokenDraft: (value: string) => void; handleRemoveGithubToken: () => void; handleSaveGithubToken: () => void; devError: string | null; prResult: PRResult | null;
+  githubOAuthEnabled?: boolean; githubConnectedLogin?: string | null; onConnectGithub?: () => void; onDisconnectGithub?: () => void;
 };
 
-export function SettingsDeveloperSection({ colors, styles, sectionCard, settings, updateSettings, recordSettingsSection, expertReviewInput, setExpertReviewInput, handleExpertReview, expertReviewBusy, expertReviewEvidence, expertReviewError, expertReviewReport, handleShareExpertReport, activeDevTab, setActiveDevTab, developerAnalysisPrompt, setDeveloperAnalysisPrompt, developerAnalysisBusy, developerAnalysisEngine, setDeveloperAnalysisEngine, developerAnalysisFallback, setDeveloperAnalysisFallback, developerAnalysisError, setDeveloperAnalysisError, developerAnalysisReport, handleDeveloperAnalysis, featureRequestInput, setFeatureRequestInput, devBusy, handleCreatePlan, currentPlan, handleExecutePlanAndPR, projectBrain, handleSaveProjectBrain, developerDataBusy, developerProjects, selectedDeveloperProjectId, setSelectedDeveloperProjectId, developerMemoryDraft, setDeveloperMemoryDraft, handleAddDeveloperMemory, developerMemories, handleDeleteDeveloperMemory, developerDataError, qaResult, plugins, githubToken, githubTokenDraft, setGithubTokenDraft, handleRemoveGithubToken, handleSaveGithubToken, devError, prResult }: Props) {
+export function SettingsDeveloperSection({ colors, styles, sectionCard, settings, updateSettings, recordSettingsSection, expertReviewInput, setExpertReviewInput, handleExpertReview, expertReviewBusy, expertReviewEvidence, expertReviewError, expertReviewReport, handleShareExpertReport, activeDevTab, setActiveDevTab, developerAnalysisPrompt, setDeveloperAnalysisPrompt, developerAnalysisBusy, developerAnalysisEngine, setDeveloperAnalysisEngine, developerAnalysisFallback, setDeveloperAnalysisFallback, developerAnalysisError, setDeveloperAnalysisError, developerAnalysisReport, handleDeveloperAnalysis, featureRequestInput, setFeatureRequestInput, devBusy, handleCreatePlan, currentPlan, handleExecutePlanAndPR, projectBrain, handleSaveProjectBrain, developerDataBusy, developerProjects, selectedDeveloperProjectId, setSelectedDeveloperProjectId, developerMemoryDraft, setDeveloperMemoryDraft, handleAddDeveloperMemory, developerMemories, handleDeleteDeveloperMemory, developerDataError, qaResult, plugins, githubToken, githubTokenDraft, setGithubTokenDraft, handleRemoveGithubToken, handleSaveGithubToken, devError, prResult, githubOAuthEnabled, githubConnectedLogin, onConnectGithub, onDisconnectGithub }: Props) {
   return (
     <>
             <Text onLayout={recordSettingsSection('developer')} style={[styles.eyebrow, { color: colors.primary }]}>DEVELOPER TOOLS</Text>
@@ -72,14 +72,6 @@ export function SettingsDeveloperSection({ colors, styles, sectionCard, settings
           <Feather name="code" size={17} color={colors.primary} />
           <Text style={[styles.sectionTitle, { color: colors.foreground }]}>BADBOY Developer Platform</Text>
         </View>
-        <SettingSwitch
-          colors={colors}
-          title="Developer Mode"
-          subtitle="ফোন থেকেই project, code review, QA ও integrations পরিচালনা করুন।"
-          value={settings.developerMode}
-          onValueChange={(value) => updateSettings({ developerMode: value })}
-        />
-
         {settings.developerMode ? (
           <View style={{ marginTop: 12, gap: 10 }}>
             {/* Developer Agent Analysis — Badboy Native only */}
@@ -422,6 +414,38 @@ export function SettingsDeveloperSection({ colors, styles, sectionCard, settings
 
             {/* GitHub Credentials Management */}
             <View style={[styles.rule, { backgroundColor: colors.border }]} />
+            {githubOAuthEnabled ? (
+              <View style={{ gap: 8 }}>
+                <Text style={[styles.label, { color: colors.foreground }]}>GitHub সংযোগ (OAuth)</Text>
+                {githubConnectedLogin ? (
+                  <View style={{ gap: 6 }}>
+                    <View style={[styles.connectedPill, { backgroundColor: colors.secondary }]}>
+                      <Feather name="check" size={14} color={colors.primary} />
+                      <Text style={{ color: colors.secondaryForeground, fontSize: 13, fontWeight: '600' }}>
+                        GitHub @{githubConnectedLogin} (OAuth) সংযুক্ত আছে
+                      </Text>
+                    </View>
+                    <Pressable onPress={onDisconnectGithub} style={styles.textButton}>
+                      <Text style={{ color: colors.destructive, fontWeight: '600' }}>GitHub সংযোগ বিচ্ছিন্ন করুন</Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  <View style={{ gap: 8 }}>
+                    <Text style={[styles.body, { color: colors.mutedForeground }]}>
+                      এক ক্লিকে GitHub approve করলে Developer Chat-এর agent সরাসরি repository পড়তে, লিখতে ও PR বানাতে পারবে। Token server-এ encrypted থাকে, কখনো দেখানো হয় না। PAT-ও নিচে ব্যবহার করা যাবে।
+                    </Text>
+                    <Pressable
+                      onPress={onConnectGithub}
+                      accessibilityRole="button"
+                      accessibilityLabel="Connect with GitHub"
+                      style={[styles.secondaryButton, { backgroundColor: colors.secondary }]}
+                    >
+                      <Text style={{ color: colors.secondaryForeground, fontWeight: '700' }}>Connect with GitHub</Text>
+                    </Pressable>
+                  </View>
+                )}
+              </View>
+            ) : null}
             <Text style={[styles.label, { color: colors.foreground }]}>GitHub Personal Access Token (PAT)</Text>
             {githubToken ? (
               <View style={{ gap: 6 }}>

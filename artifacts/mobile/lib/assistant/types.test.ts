@@ -20,6 +20,45 @@ test('default assistant settings preserve Badboy identity, Bangla voice and priv
   assert.equal(DEFAULT_SETTINGS.voiceIdentifier, null);
 });
 
+test('mergeAssistantSettings migrates retired OpenAI provider and GPT models to Server AI/Groq', () => {
+  const merged = mergeAssistantSettings({
+    aiProvider: 'openai' as any,
+    aiModel: 'gpt-4o-mini',
+    aiBaseUrl: 'https://api.openai.com/v1',
+    aiFallbackProvider: 'openai' as any,
+    aiFallbackModel: 'gpt-4o',
+  });
+  assert.equal(merged.aiProvider, 'server');
+  assert.equal(merged.aiModel, 'qwen/qwen3.8-27b');
+  assert.equal(merged.aiBaseUrl, '');
+  assert.equal(merged.aiFallbackProvider, 'groq');
+  assert.equal(merged.aiFallbackModel, 'qwen/qwen3.8-27b');
+
+  const groq = mergeAssistantSettings({ aiProvider: 'groq', aiModel: 'qwen/qwen3.8-27b' });
+  assert.equal(groq.aiProvider, 'groq');
+  assert.equal(groq.aiModel, 'qwen/qwen3.8-27b');
+
+  // Retired host on a non-retired provider is cleared by hostname check.
+  const retiredHost = mergeAssistantSettings({
+    aiProvider: 'groq',
+    aiModel: 'qwen/qwen3.8-27b',
+    aiBaseUrl: 'https://api.openai.com/v1',
+    aiFallbackProvider: 'gemini',
+    aiFallbackModel: 'gpt-4o',
+  });
+  assert.equal(retiredHost.aiBaseUrl, '');
+  assert.equal(retiredHost.aiFallbackProvider, 'gemini');
+  assert.equal(retiredHost.aiFallbackModel, 'qwen/qwen3.8-27b');
+
+  // Unparseable base URL is left untouched (hostname check cannot throw out).
+  const invalidUrl = mergeAssistantSettings({
+    aiProvider: 'groq',
+    aiModel: 'qwen/qwen3.8-27b',
+    aiBaseUrl: 'not a url',
+  });
+  assert.equal(invalidUrl.aiBaseUrl, 'not a url');
+});
+
 test('legacy developer engine selections migrate to Badboy Native', () => {
   assert.equal(mergeAssistantSettings({ developerEngine: 'copilot' }).developerEngine, 'native');
   assert.equal(mergeAssistantSettings({ developerEngine: 'auto' }).developerEngine, 'native');

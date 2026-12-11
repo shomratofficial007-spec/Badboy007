@@ -8,7 +8,7 @@ import { evaluateSafeExpression, isFreeOpenRouterModel, LocalAgenticWorkflowErro
 
 // This repository deploys its own Worker; do not send native APK traffic to the
 // unrelated legacy Voice-Memory-Assistant Worker.
-import { apiUrl } from "./ownerJsonRequest";
+import { apiUrl, requestOwnerJson } from "./ownerJsonRequest";
 import { DEFAULT_AGENT_PLUGIN_IDS, type AgentPluginId } from "./pluginCatalog";
 import { buildDeviceClock, formatDeviceClockForPrompt } from "./liveClock";
 import { buildLanguageInstruction } from "./languagePolicy";
@@ -962,6 +962,10 @@ export async function streamAgenticReply(
   attachments: Array<AgenticAttachmentInput | ChatAttachmentReference | string> = [],
   onRouteStatus?: (status: AgentRouteStatus) => void,
   onAgentStage?: (status: AgentStageStatus) => void,
+  // Optional per-request GitHub PAT, forwarded only (never stored/logged by
+  // the Worker) so Developer Mode github_* tools can authenticate. The
+  // stored OAuth connection, when present, takes precedence server-side.
+  githubToken?: string | null,
 ) {
   const configuredProvider = settings.aiProvider && settings.aiProvider !== 'server' ? settings.aiProvider : null;
   const selectedPreset = configuredProvider ? AI_PROVIDER_PRESETS.find((item) => item.id === configuredProvider) : undefined;
@@ -1019,6 +1023,7 @@ export async function streamAgenticReply(
         Accept: 'text/event-stream',
         Authorization: await ownerAuthorizationHeader(),
         ...(apiKey ? { 'X-Provider-Key': apiKey } : {}),
+        ...(githubToken ? { 'X-Github-Token': githubToken } : {}),
       },
       ...(signal ? { signal } : {}),
       body: JSON.stringify({
@@ -1491,6 +1496,36 @@ export interface AssistantIntegrationStatus {
   telegram: IntegrationProviderStatus;
   writesRequireOwnerApproval: boolean;
   providerSecretsStayServerSide: boolean;
+}
+
+export interface GithubOAuthConfig {
+  enabled: boolean;
+  clientId: string | null;
+}
+
+export interface GithubOAuthStatus {
+  enabled: boolean;
+  connected: boolean;
+  login?: string;
+  scopes?: string;
+  updatedAt?: string;
+}
+
+/** Optional GitHub OAuth connection (alternative to the phone SecureStore PAT). */
+export async function getGithubOAuthConfig(): Promise<GithubOAuthConfig> {
+  return requestOwnerJson<GithubOAuthConfig>('/github/oauth/config', 'GET');
+}
+
+export async function startGithubOAuth(): Promise<{ authorizeUrl: string }> {
+  return requestOwnerJson<{ authorizeUrl: string }>('/github/oauth/start', 'GET');
+}
+
+export async function getGithubOAuthStatus(): Promise<GithubOAuthStatus> {
+  return requestOwnerJson<GithubOAuthStatus>('/github/oauth/status', 'GET');
+}
+
+export async function disconnectGithubOAuth(): Promise<{ connected: false }> {
+  return requestOwnerJson<{ connected: false }>('/github/oauth/disconnect', 'POST', {});
 }
 
 /** Read only provider readiness flags; never returns tokens or credential metadata. */

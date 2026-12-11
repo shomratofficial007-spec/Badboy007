@@ -27,12 +27,10 @@ const baseProps = {
   mode: 'tools' as const,
   colors,
   insets,
-  developerMode: false,
   messages,
   search: '',
   onChangeSearch: jest.fn(),
   onClose: jest.fn(),
-  onOpenDeveloper: jest.fn(),
   onSelectTool: jest.fn(),
   onCaptureScreen: jest.fn(),
   onChooseAiStyle: jest.fn(),
@@ -57,14 +55,10 @@ describe('ChatModal', () => {
     expect(baseProps.onSelectTool).toHaveBeenCalledWith('Code Helper');
   });
 
-  it('shows the developer platform only in developer mode', async () => {
-    const { rerender } = await render(<ChatModal {...baseProps} />);
+  it('never shows the removed developer platform launcher in tools', async () => {
+    await render(<ChatModal {...baseProps} />);
     expect(screen.queryByText('Developer Platform')).not.toBeOnTheScreen();
-
-    await rerender(<ChatModal {...baseProps} developerMode />);
-    await fireEvent.press(screen.getByLabelText('Open Developer Platform'));
-
-    expect(baseProps.onOpenDeveloper).toHaveBeenCalledTimes(1);
+    expect(screen.queryByLabelText('Open Developer Platform')).not.toBeOnTheScreen();
   });
 
   it('wires the options sheet actions', async () => {

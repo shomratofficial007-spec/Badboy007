@@ -44,7 +44,13 @@ jest.mock('@/lib/assistant/voice', () => ({
   speak: jest.fn(),
   stopSpeaking: jest.fn(),
 }));
-jest.mock('@/lib/assistant/api', () => ({ streamDeveloperAnalysis: jest.fn(), streamReply: jest.fn() }));
+jest.mock('@/lib/assistant/api', () => ({
+  streamDeveloperAnalysis: jest.fn(), streamReply: jest.fn(),
+  getGithubOAuthConfig: jest.fn(async () => ({ enabled: false, clientId: null })),
+  getGithubOAuthStatus: jest.fn(async () => ({ enabled: false, connected: false })),
+  startGithubOAuth: jest.fn(async () => ({ authorizeUrl: 'https://github.com/login/oauth/authorize?test=1' })),
+  disconnectGithubOAuth: jest.fn(async () => ({ connected: false })),
+}));
 jest.mock('@/lib/assistant/developerData', () => ({
   addDeveloperProjectMemory: jest.fn(), deleteDeveloperProjectMemory: jest.fn(), getAnalysisProjectNotes: jest.fn(() => []),
   listDeveloperProjectMemory: jest.fn(async () => []), listDeveloperProjects: jest.fn(async () => []), saveDeveloperProject: jest.fn(),

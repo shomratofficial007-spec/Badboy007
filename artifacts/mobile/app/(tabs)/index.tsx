@@ -1714,6 +1714,11 @@ export default function ChatScreen() {
           setDrawerOpen(false);
           showCreativeOptions();
         }}
+        onDeveloperMode={() => {
+          setDrawerOpen(false);
+          updateSettings({ developerMode: true });
+          router.push('/developer-chat' as never);
+        }}
         onHelp={() => {
           setDrawerOpen(false);
           Alert.alert('Badboy AI', 'ব্যক্তিগত AI সহকারী • Cloudflare');
@@ -1724,15 +1729,10 @@ export default function ChatScreen() {
         mode={drawerModal}
         colors={colors}
         insets={insets}
-        developerMode={settings.developerMode}
         messages={messages}
         search={chatSearch}
         onChangeSearch={setChatSearch}
         onClose={() => setDrawerModal(null)}
-        onOpenDeveloper={() => {
-          setDrawerModal(null);
-          router.push('/(tabs)/settings?section=developer' as never);
-        }}
         onSelectTool={(label) => {
           setDrawerModal(null);
           setDraft(label);
