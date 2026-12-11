@@ -186,3 +186,69 @@ test("oauth disconnect deletes the stored connection", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+test("oauth start reports not configured and callback rejects expired or failed exchanges", async () => {
+  const { db, states } = fakeDb();
+  const unconfigured: GithubOAuthEnv = { AGENT_DB: db as never };
+  const start = await handleGithubOAuthRequest(
+    new Request("https://worker.example/api/github/oauth/start"),
+    "/api/github/oauth/start",
+    unconfigured,
+    "owner-a",
+  );
+  assert.equal(start.status, 503);
+  assert.match(await start.text(), /OAUTH_NOT_CONFIGURED/);
+
+  const env = oauthEnv(db);
+  states.set("stale-state", {
+    state: "stale-state", owner_id: "owner-a",
+    expires_at: new Date(Date.now() - 1000).toISOString(),
+    created_at: new Date().toISOString(),
+  });
+  const expired = await handleGithubOAuthRequest(
+    new Request("https://worker.example/api/github/oauth/callback?code=x&state=stale-state"),
+    "/api/github/oauth/callback",
+    env,
+    "",
+  );
+  assert.match(expired.headers.get("location") ?? "", /github=failed/);
+  assert.equal(states.has("stale-state"), false, "expired state is consumed/deleted");
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json({ error: "bad_verification_code" }, { status: 401 })) as typeof globalThis.fetch;
+  try {
+    const start2 = await handleGithubOAuthRequest(
+      new Request("https://worker.example/api/github/oauth/start"),
+      "/api/github/oauth/start",
+      env,
+      "owner-a",
+    );
+    const { authorizeUrl } = await start2.json() as { authorizeUrl: string };
+    const state = new URL(authorizeUrl).searchParams.get("state");
+    assert.ok(state);
+    const failed = await handleGithubOAuthRequest(
+      new Request(`https://worker.example/api/github/oauth/callback?code=bad&state=${state}`),
+      "/api/github/oauth/callback",
+      env,
+      "",
+    );
+    assert.match(failed.headers.get("location") ?? "", /github=failed/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("resolveGithubToken prefers the stored OAuth token, then the forwarded PAT", async () => {
+  const { db, connections } = fakeDb();
+  const env = oauthEnv(db);
+  const { resolveGithubToken } = await import("./githubOAuth.ts");
+  assert.equal(await resolveGithubToken(env, "owner-a", "ghp_forwarded"), "ghp_forwarded");
+  connections.set("owner-a", {
+    owner_id: "owner-a", github_login: "octocat",
+    encrypted_token: await encryptGithubToken(TEST_KEY, "gho_stored_oauth"),
+    scopes: "repo", created_at: "2026-01-01T00:00:00.000Z", updated_at: "2026-01-01T00:00:00.000Z",
+  });
+  assert.equal(await resolveGithubToken(env, "owner-a", "ghp_forwarded"), "gho_stored_oauth");
+  assert.equal(await resolveGithubToken(env, "owner-b", null), null);
+  assert.equal(await resolveGithubToken({} as GithubOAuthEnv, "owner-a", "ghp_forwarded"), "ghp_forwarded");
+});

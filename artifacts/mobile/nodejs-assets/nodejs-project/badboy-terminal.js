@@ -88,7 +88,10 @@ function runCommand(payload, res) {
   }
   let timeoutMs = Number(payload.timeoutMs);
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) timeoutMs = DEFAULT_TIMEOUT_MS;
-  timeoutMs = Math.min(timeoutMs, MAX_TIMEOUT_MS);
+  if (timeoutMs > MAX_TIMEOUT_MS) {
+    sendJson(res, 400, { error: 'timeoutMs exceeds the maximum allowed duration' });
+    return;
+  }
 
   busy = true;
   log(`run: ${command.slice(0, 120)}`);
