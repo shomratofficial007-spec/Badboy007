@@ -9,6 +9,7 @@ interface IntegrationStatusCardProps {
   colors: WorkflowColors;
   integrationStatus: AssistantIntegrationStatus | null;
   offlineCapability: OfflineCapability;
+  statusError?: string | null;
 }
 
 /** Readiness table for the server-side integrations used by workflows. */
@@ -16,6 +17,7 @@ export function IntegrationStatusCard({
   colors,
   integrationStatus,
   offlineCapability,
+  statusError,
 }: IntegrationStatusCardProps) {
   return (
     <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
@@ -41,7 +43,11 @@ export function IntegrationStatusCard({
           </Text>
         </>
       ) : (
-        <Text style={[styles.meta, { color: colors.mutedForeground }]}>Provider readiness is loading or the backend is unavailable.</Text>
+        <Text style={[styles.meta, { color: colors.mutedForeground }]}>
+          {statusError
+            ? `Integration status could not be loaded: ${statusError}`
+            : 'Provider readiness is loading or the backend is unavailable.'}
+        </Text>
       )}
     </View>
   );

@@ -181,6 +181,24 @@ test("onRequestGet - non-existent path returns 404", async () => {
   assert.strictEqual(json.error, "Endpoint not found.");
 });
 
+test("onRequestGet - integrations status returns configured flags instead of the generic GET 404", async () => {
+  const context = {
+    request: new Request("https://example.com/api/integrations/status"),
+    env: {},
+  } as any;
+
+  const response = await onRequestGet(context);
+  assert.strictEqual(response.status, 200);
+  const json = (await response.json()) as any;
+  assert.strictEqual(json.integrations.research.configured, false);
+  assert.strictEqual(json.integrations.homeAssistant.configured, false);
+  assert.strictEqual(json.integrations.slack.configured, false);
+  assert.strictEqual(json.integrations.discord.configured, false);
+  assert.strictEqual(json.integrations.googleCalendar.configured, false);
+  assert.strictEqual(json.integrations.writesRequireOwnerApproval, true);
+  assert.strictEqual(json.integrations.providerSecretsStayServerSide, true);
+});
+
 test("onRequestPost - returns 503 if OPENROUTER_API_KEY is missing", async () => {
   const context = {
     request: new Request("https://example.com/api/assistant/chat", {
@@ -1160,17 +1178,18 @@ test("onRequestPost - rejects malformed JSON with a consistent error envelope", 
 });
 
 
-test("developer health reports Native capability and unavailable Copilot runtime", async () => {
+test("developer health reports only the Badboy Native engine capability", async () => {
   const context = {
     request: new Request("https://example.com/api/developer/health"),
-    env: { OPENROUTER_API_KEY: "test-key", AGENT_DB: testAgentDb() },
+    env: { AI: { run: async () => ({}) }, AGENT_DB: testAgentDb() },
   } as any;
   const response = await onRequestGet(context);
   assert.strictEqual(response.status, 200);
   const json = (await response.json()) as any;
   assert.strictEqual(json.engines.native.available, true);
-  assert.strictEqual(json.engines.copilot.available, false);
-  assert.strictEqual(json.engines.auto.selectedEngine, "native");
+  assert.strictEqual(json.engines.copilot, undefined);
+  assert.strictEqual(json.engines.auto, undefined);
+  assert.strictEqual(json.engines.providers, undefined);
   assert.strictEqual(json.capabilities.repositoryRead, false);
   assert.strictEqual(json.capabilities.repositoryWrite, false);
 });
@@ -1212,95 +1231,82 @@ test("developer analysis rejects invalid payloads before contacting providers", 
   }
 });
 
-test("developer analysis keeps Copilot unavailable without calling an AI provider", async () => {
-  const originalFetch = globalThis.fetch;
-  let providerCalled = false;
-  globalThis.fetch = (async () => {
-    providerCalled = true;
-    throw new Error("Copilot-unavailable requests must not call Native providers.");
-  }) as typeof globalThis.fetch;
-  try {
-    const context = {
-      request: new Request("https://example.com/api/developer/analyze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: "Inspect the repo", requestedEngine: "copilot" }),
-      }),
-      env: { OPENROUTER_API_KEY: "test-key", AGENT_DB: testAgentDb() },
-    } as any;
-    const response = await onRequestPost(context);
-    assert.strictEqual(response.status, 409);
-    const json = (await response.json()) as any;
-    assert.strictEqual(json.code, "COPILOT_RUNTIME_UNAVAILABLE");
-    assert.strictEqual(providerCalled, false);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+test("legacy Copilot requests resolve to Badboy Native and fail closed without the AI binding", async () => {
+  // No AI binding configured: the only Developer engine is unavailable, so the
+  // endpoint must fail closed with 503 instead of using any other provider.
+  const context = {
+    request: new Request("https://example.com/api/developer/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: "Inspect the repo", requestedEngine: "copilot" }),
+    }),
+    env: { AGENT_DB: testAgentDb() },
+  } as any;
+  const response = await onRequestPost(context);
+  assert.strictEqual(response.status, 503);
+  const json = (await response.json()) as any;
+  assert.strictEqual(json.code, "BADBOY_NATIVE_ENGINE_NOT_CONFIGURED");
 });
 
 test("developer analysis streams Native output with task metadata and safe context", async () => {
-  const originalFetch = globalThis.fetch;
   let sentMessages: any[] = [];
-  globalThis.fetch = (async (_url: string, init?: RequestInit) => {
-    const body = JSON.parse(String(init?.body || "{}"));
-    sentMessages = body.messages;
-    const mockSSE =
-      'data: {"choices":[{"delta":{"content":"পরিকল্পনা প্রস্তুত"}}]}\n\n' +
-      "data: [DONE]\n\n";
-    return new Response(mockSSE, {
-      status: 200,
-      headers: { "Content-Type": "text/event-stream" },
-    });
-  }) as typeof globalThis.fetch;
-  try {
-    const context = {
-      request: new Request("https://example.com/api/developer/analyze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          prompt: "Add a safe repository inspector",
-          projectContext: "Expo + Cloudflare",
-          requestedEngine: "auto",
-        }),
+  const nativeAi = {
+    run: async (_model: string, input: Record<string, unknown>) => {
+      sentMessages = input.messages as any[];
+      const encoder = new TextEncoder();
+      return new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('data: {"response":"পরিকল্পনা প্রস্তুত"}\n\n'));
+          controller.close();
+        },
+      });
+    },
+  };
+  const context = {
+    request: new Request("https://example.com/api/developer/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        prompt: "Add a safe repository inspector",
+        projectContext: "Expo + Cloudflare",
+        requestedEngine: "auto",
       }),
-      env: { OPENROUTER_API_KEY: "test-key", AGENT_DB: testAgentDb() },
-    } as any;
-    const response = await onRequestPost(context);
-    assert.strictEqual(response.status, 200);
-    assert.strictEqual(response.headers.get("X-Badboy-Engine"), "native");
-    assert.ok(response.headers.get("X-Badboy-Task-Id"));
-    assert.strictEqual(sentMessages[0].role, "system");
-    assert.match(sentMessages[0].content, /analysis-only/);
-    assert.ok(sentMessages[1].content.includes("Expo + Cloudflare"));
-    assert.match(sentMessages[1].content, /Add a safe repository inspector/);
-    const stream = await response.text();
-    assert.match(stream, /"status":"started"/);
-    assert.match(stream, /"content":"পরিকল্পনা প্রস্তুত"/);
-    assert.match(stream, /"status":"completed"/);
-    assert.ok(stream.includes("data: [DONE]"));
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+    }),
+    env: { AI: nativeAi, AGENT_DB: testAgentDb() },
+  } as any;
+  const response = await onRequestPost(context);
+  assert.strictEqual(response.status, 200);
+  assert.strictEqual(response.headers.get("X-Badboy-Engine"), "native");
+  assert.ok(response.headers.get("X-Badboy-Task-Id"));
+  assert.strictEqual(sentMessages[0].role, "system");
+  assert.match(sentMessages[0].content, /analysis-only/);
+  assert.ok(sentMessages[1].content.includes("Expo + Cloudflare"));
+  assert.match(sentMessages[1].content, /Add a safe repository inspector/);
+  const stream = await response.text();
+  assert.match(stream, /"status":"started"/);
+  assert.match(stream, /"content":"পরিকল্পনা প্রস্তুত"/);
+  assert.match(stream, /"status":"completed"/);
+  assert.ok(stream.includes("data: [DONE]"));
 });
 
 
 test("developer analysis forwards multiple buffered SSE events before the upstream stream finishes", async () => {
-  const originalFetch = globalThis.fetch;
   let releaseUpstream!: () => void;
   const upstreamGate = new Promise<void>((resolve) => { releaseUpstream = resolve; });
   const encoder = new TextEncoder();
 
-  globalThis.fetch = (async () => new Response(new ReadableStream<Uint8Array>({
-    async start(controller) {
-      controller.enqueue(encoder.encode(
-        'data: {"choices":[{"delta":{"content":"প্রথম অংশ"}}]}\n\n' +
-        'data: {"choices":[{"delta":{"content":"দ্বিতীয় অংশ"}}]}\n\n',
-      ));
-      await upstreamGate;
-      controller.enqueue(encoder.encode("data: [DONE]\n\n"));
-      controller.close();
-    },
-  }), { status: 200, headers: { "Content-Type": "text/event-stream" } })) as typeof globalThis.fetch;
+  const nativeAi = {
+    run: async () => new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(encoder.encode(
+          'data: {"response":"প্রথম অংশ"}\n\n' +
+          'data: {"response":"দ্বিতীয় অংশ"}\n\n',
+        ));
+        await upstreamGate;
+        controller.close();
+      },
+    }),
+  };
 
   try {
     const context = {
@@ -1309,7 +1315,7 @@ test("developer analysis forwards multiple buffered SSE events before the upstre
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "Stream safely" }),
       }),
-      env: { OPENROUTER_API_KEY: "test-key", AGENT_DB: testAgentDb() },
+      env: { AI: nativeAi, AGENT_DB: testAgentDb() },
     } as any;
 
     const response = await onRequestPost(context);
@@ -1344,7 +1350,6 @@ test("developer analysis forwards multiple buffered SSE events before the upstre
     await reader.cancel();
   } finally {
     releaseUpstream();
-    globalThis.fetch = originalFetch;
   }
 });;
 
@@ -1952,8 +1957,10 @@ test("direct Developer Agent helpers cover every engine and payload validation b
   if (noContext.ok) assert.match(buildDeveloperAnalysisMessages(noContext.value)[1].content, /^User task:/);
 
   assert.equal(resolveDeveloperAnalysisEngine("native").status, "ready");
-  assert.equal(resolveDeveloperAnalysisEngine("copilot").status, "unavailable");
-  assert.equal(resolveDeveloperAnalysisEngine("auto").status, "fallback");
+  assert.equal(resolveDeveloperAnalysisEngine("copilot").status, "ready");
+  assert.equal(resolveDeveloperAnalysisEngine("copilot").activeEngine, "native");
+  assert.equal(resolveDeveloperAnalysisEngine("auto").status, "ready");
+  assert.equal(resolveDeveloperAnalysisEngine("auto").activeEngine, "native");
 });
 
 
@@ -2136,80 +2143,74 @@ test("Worker transcription and speech routes reject invalid requests and preserv
 
 
 test("developer analysis finalizes an empty upstream response as a failed task", async () => {
-  const originalFetch = globalThis.fetch;
   const db = testAgentDb();
-  globalThis.fetch = (async () => new Response("data: [DONE]\n\n", {
-    status: 200,
-    headers: { "Content-Type": "text/event-stream" },
-  })) as typeof globalThis.fetch;
+  const nativeAi = {
+    run: async () => new ReadableStream<Uint8Array>({
+      start(controller) { controller.close(); },
+    }),
+  };
 
-  try {
-    const response = await onRequestPost({
-      request: new Request("https://example.com/api/developer/analyze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: "Return a concise plan" }),
-      }),
-      env: { OPENROUTER_API_KEY: "test-key", AGENT_DB: db },
-    } as any);
-    assert.equal(response.status, 200);
-    const stream = await response.text();
-    assert.match(stream, /Developer Agent returned an empty response/);
-    assert.ok(db.calls.some((call) => call.sql.includes("UPDATE agent_tasks") && call.values.includes("failed")));
-    assert.ok(db.calls.some((call) => call.sql.includes("INSERT INTO agent_task_events") && call.values.includes("task_failed")));
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  const response = await onRequestPost({
+    request: new Request("https://example.com/api/developer/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: "Return a concise plan" }),
+    }),
+    env: { AI: nativeAi, AGENT_DB: db },
+  } as any);
+  assert.equal(response.status, 200);
+  const stream = await response.text();
+  assert.match(stream, /Developer Agent returned an empty response/);
+  assert.ok(db.calls.some((call) => call.sql.includes("UPDATE agent_tasks") && call.values.includes("failed")));
+  assert.ok(db.calls.some((call) => call.sql.includes("INSERT INTO agent_task_events") && call.values.includes("task_failed")));
 });
 
-test("developer analysis records a failed task when the provider stream omits its completion marker", async () => {
-  const originalFetch = globalThis.fetch;
+test("developer analysis records a failed task when the native stream breaks mid-response", async () => {
   const db = testAgentDb();
-  globalThis.fetch = (async () => new Response(
-    'data: {"choices":[{"delta":{"content":"partial plan"}}]}\n\n',
-    { status: 200, headers: { "Content-Type": "text/event-stream" } },
-  )) as typeof globalThis.fetch;
+  const encoder = new TextEncoder();
+  const nativeAi = {
+    run: async () => new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(encoder.encode('data: {"response":"partial plan"}\n\n'));
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        controller.error(new Error("native stream broke"));
+      },
+    }),
+  };
 
-  try {
-    const response = await onRequestPost({
-      request: new Request("https://example.com/api/developer/analyze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: "Return a plan" }),
-      }),
-      env: { OPENROUTER_API_KEY: "test-key", AGENT_DB: db },
-    } as any);
-    assert.equal(response.status, 200);
-    const stream = await response.text();
-    assert.match(stream, /partial plan/);
-    assert.match(stream, /Developer Agent stream was interrupted/);
-    assert.ok(db.calls.some((call) => call.sql.includes("UPDATE agent_tasks") && call.values.includes("failed")));
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  const response = await onRequestPost({
+    request: new Request("https://example.com/api/developer/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: "Return a plan" }),
+    }),
+    env: { AI: nativeAi, AGENT_DB: db },
+  } as any);
+  assert.equal(response.status, 200);
+  const stream = await response.text();
+  assert.match(stream, /partial plan/);
+  assert.match(stream, /Developer Agent stream was interrupted/);
+  assert.ok(db.calls.some((call) => call.sql.includes("UPDATE agent_tasks") && call.values.includes("failed")));
 });
 
-test("developer analysis reports upstream network failures and finalizes its task", async () => {
-  const originalFetch = globalThis.fetch;
+test("developer analysis reports native engine failures and finalizes its task", async () => {
   const db = testAgentDb();
-  globalThis.fetch = (async () => { throw new Error("upstream unavailable"); }) as typeof globalThis.fetch;
+  const nativeAi = {
+    run: async () => { throw new Error("native unavailable"); },
+  };
 
-  try {
-    const response = await onRequestPost({
-      request: new Request("https://example.com/api/developer/analyze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: "Return a plan" }),
-      }),
-      env: { OPENROUTER_API_KEY: "test-key", AGENT_DB: db },
-    } as any);
-    assert.equal(response.status, 502);
-    const payload = await response.json() as { code?: string };
-    assert.equal(payload.code, "DEVELOPER_AGENT_UPSTREAM_FAILED");
-    assert.ok(db.calls.some((call) => call.sql.includes("UPDATE agent_tasks") && call.values.includes("failed")));
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  const response = await onRequestPost({
+    request: new Request("https://example.com/api/developer/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: "Return a plan" }),
+    }),
+    env: { AI: nativeAi, AGENT_DB: db },
+  } as any);
+  assert.equal(response.status, 502);
+  const payload = await response.json() as { code?: string };
+  assert.equal(payload.code, "DEVELOPER_AGENT_UPSTREAM_FAILED");
+  assert.ok(db.calls.some((call) => call.sql.includes("UPDATE agent_tasks") && call.values.includes("failed")));
 });
 
 test("assistant chat reports empty, truncated and malformed upstream streams without a false completion marker", async () => {

@@ -364,7 +364,7 @@ describe('ChatScreen UI', () => {
     await fireEvent.press(screen.getByLabelText('Expert Review-এ পাঠান'));
 
     expect(mockAssistantState.lastExpertReviewDraft).toBe('মক উত্তর');
-    expect(mockRouter.push).toHaveBeenCalledWith('/(tabs)/settings');
+    expect(mockRouter.push).toHaveBeenCalledWith('/(tabs)/settings?section=developer');
   });
 
   it('shows a readable error and removes the placeholder when streaming fails', async () => {

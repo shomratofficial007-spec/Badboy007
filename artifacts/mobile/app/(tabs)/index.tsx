@@ -382,7 +382,10 @@ export default function ChatScreen() {
       voiceSessionActiveRef.current = false;
       wakeWordAllowedRef.current = false;
       setWakeWordReady(false);
-      setError(outcome.message);
+      // Android < 14 unsupported platform is expected, not a chat error.
+      if (!outcome.message.includes('Android 14 or newer')) {
+        setError(outcome.message);
+      }
     });
 
     wakeResumePromiseRef.current = resumeTask;
@@ -1302,6 +1305,11 @@ export default function ChatScreen() {
           setTimeout(() => { wakeHandoffRef.current = false; }, 1800);
         });
     });
+    // Android < 14 can never start the offline wake-word listener; that is an
+    // expected platform limitation (explained in Voice settings), not a chat
+    // error, so it must not raise the red banner over the chat screen.
+    const isUnsupportedWakeWordPlatform = (message?: string | null) =>
+      !!message && message.includes('Android 14 or newer');
     const statusSubscription = subscribeToWakeWordStatus((status) => {
       if (!active) return;
       if (status.state === 'listening') {
@@ -1311,7 +1319,9 @@ export default function ChatScreen() {
       if (status.state === 'error') {
         wakeWordAllowedRef.current = false;
         setWakeWordReady(false);
-        setError(status.message ?? 'Hey Badboy-এর wake listener বন্ধ হয়ে গেছে।');
+        if (!isUnsupportedWakeWordPlatform(status.message)) {
+          setError(status.message ?? 'Hey Badboy-এর wake listener বন্ধ হয়ে গেছে।');
+        }
         return;
       }
       if (status.state === 'stopped' && voiceSessionModeRef.current === null && !wakeHandoffRef.current) {
@@ -1335,7 +1345,9 @@ export default function ChatScreen() {
           if (status.state === 'error') {
             wakeWordAllowedRef.current = false;
             setWakeWordReady(false);
-            setError(status.message ?? 'Hey Badboy চালু করা যায়নি।');
+            if (!isUnsupportedWakeWordPlatform(status.message)) {
+              setError(status.message ?? 'Hey Badboy চালু করা যায়নি।');
+            }
           }
         })
         .catch((cause) => {
@@ -1344,7 +1356,9 @@ export default function ChatScreen() {
           if (!active || !wakeWordLifecycle.isCurrent(generation)) return;
           wakeWordAllowedRef.current = false;
           setWakeWordReady(false);
-          setError(cause instanceof Error ? cause.message : 'Hey Badboy চালু করা যায়নি।');
+          if (!isUnsupportedWakeWordPlatform(cause instanceof Error ? cause.message : null)) {
+            setError(cause instanceof Error ? cause.message : 'Hey Badboy চালু করা যায়নি।');
+          }
         });
     };
     void startWakeWordIfPermitted();
@@ -1539,7 +1553,12 @@ export default function ChatScreen() {
   };
 
   const getStatusText = () => {
-    if (voiceStandbyOffline) return 'Badboy AI Offline';
+    // Active voice/chat states come first. voiceStandbyOffline used to be
+    // checked before everything, so on Android < 14 (where the wake-word
+    // listener can never start) the badge permanently read "Badboy AI
+    // Offline" — even while speaking/listening and while the provider strip
+    // correctly showed Online. The floating-assistant text below still
+    // reports standby state; the header badge tracks chat/online state.
     if (transcribing) return 'কথা লেখা হচ্ছে…';
     if (listening) return wakeDetected ? 'Hey Badboy সনাক্ত হয়েছে!' : 'শুনছি…';
     if (speakingMessageId) return 'Badboy বলছে…';
@@ -1577,6 +1596,13 @@ export default function ChatScreen() {
     void setFloatingAssistantStatus(floatingVoiceStatus).catch(() => undefined);
   }, [floatingVoiceStatus, settings.floatingAssistantEnabled]);
 
+  // Clear a stale offline-mode banner when the app comes back online:
+  // sendMessage sets it while Online AI is off, and nothing cleared it on
+  // re-enable, so it stayed visible over an Online/ready header.
+  useEffect(() => {
+    if (settings.onlineAI) setError(null);
+  }, [settings.onlineAI]);
+
   const openYouTubeUrl = async (webUrl: string, appUrl: string) => {
     try {
       const canApp = await Linking.canOpenURL(appUrl).catch(() => false);
@@ -1610,7 +1636,10 @@ export default function ChatScreen() {
       }}
       onExpertReview={(content) => {
         setExpertReviewDraft(content);
-        router.push('/(tabs)/settings' as never);
+        // Land on the Developer category (same deep link as the drawer
+        // entry) where the Expert Review draft is consumed, instead of
+        // whatever category was retained in the Settings tab.
+        router.push('/(tabs)/settings?section=developer' as never);
       }}
       onRegenerate={(message) => {
         void regenerateAnswer(message);
@@ -1640,6 +1669,8 @@ export default function ChatScreen() {
         statusColor={getStatusColor()}
         onOpenDrawer={() => setDrawerOpen(true)}
         onOpenSettings={() => router.push('/(tabs)/settings' as never)}
+        onOpenProviderSettings={() => router.push('/(tabs)/settings?section=ai' as never)}
+        onOpenModelSettings={() => router.push('/(tabs)/settings?section=ai' as never)}
         onOpenTools={() => setDrawerModal('tools')}
         onOpenOptions={showChatOptions}
         onToggleLanguage={() => {

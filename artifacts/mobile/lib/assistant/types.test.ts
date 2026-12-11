@@ -8,6 +8,9 @@ test('default assistant settings preserve Badboy identity, Bangla voice and priv
   assert.equal(DEFAULT_SETTINGS.onlineAI, true);
   assert.equal(DEFAULT_SETTINGS.developerMode, false);
   assert.equal(DEFAULT_SETTINGS.developerEngine, 'native');
+  assert.equal(DEFAULT_SETTINGS.aiModel, 'qwen/qwen3.8-27b');
+  assert.equal(DEFAULT_SETTINGS.aiFallbackProvider, 'groq');
+  assert.equal(DEFAULT_SETTINGS.aiFallbackModel, 'qwen/qwen3.8-27b');
   assert.equal(DEFAULT_SETTINGS.voiceProcessingConsent, false);
   assert.equal(DEFAULT_SETTINGS.voiceInputEnabled, true);
   assert.equal(DEFAULT_SETTINGS.voiceOutputEnabled, true);
@@ -17,7 +20,7 @@ test('default assistant settings preserve Badboy identity, Bangla voice and priv
   assert.equal(DEFAULT_SETTINGS.voiceIdentifier, null);
 });
 
-test('mergeAssistantSettings migrates retired OpenAI provider and GPT models to Server AI/openrouter-free', () => {
+test('mergeAssistantSettings migrates retired OpenAI provider and GPT models to Server AI/Groq', () => {
   const merged = mergeAssistantSettings({
     aiProvider: 'openai' as any,
     aiModel: 'gpt-4o-mini',
@@ -26,10 +29,10 @@ test('mergeAssistantSettings migrates retired OpenAI provider and GPT models to 
     aiFallbackModel: 'gpt-4o',
   });
   assert.equal(merged.aiProvider, 'server');
-  assert.equal(merged.aiModel, 'openrouter/free');
+  assert.equal(merged.aiModel, 'qwen/qwen3.8-27b');
   assert.equal(merged.aiBaseUrl, '');
-  assert.equal(merged.aiFallbackProvider, 'openrouter');
-  assert.equal(merged.aiFallbackModel, 'openrouter/free');
+  assert.equal(merged.aiFallbackProvider, 'groq');
+  assert.equal(merged.aiFallbackModel, 'qwen/qwen3.8-27b');
 
   const groq = mergeAssistantSettings({ aiProvider: 'groq', aiModel: 'qwen/qwen3.8-27b' });
   assert.equal(groq.aiProvider, 'groq');
@@ -45,7 +48,7 @@ test('mergeAssistantSettings migrates retired OpenAI provider and GPT models to 
   });
   assert.equal(retiredHost.aiBaseUrl, '');
   assert.equal(retiredHost.aiFallbackProvider, 'gemini');
-  assert.equal(retiredHost.aiFallbackModel, 'openrouter/free');
+  assert.equal(retiredHost.aiFallbackModel, 'qwen/qwen3.8-27b');
 
   // Unparseable base URL is left untouched (hostname check cannot throw out).
   const invalidUrl = mergeAssistantSettings({
@@ -54,6 +57,14 @@ test('mergeAssistantSettings migrates retired OpenAI provider and GPT models to 
     aiBaseUrl: 'not a url',
   });
   assert.equal(invalidUrl.aiBaseUrl, 'not a url');
+});
+
+test('legacy developer engine selections migrate to Badboy Native', () => {
+  assert.equal(mergeAssistantSettings({ developerEngine: 'copilot' }).developerEngine, 'native');
+  assert.equal(mergeAssistantSettings({ developerEngine: 'auto' }).developerEngine, 'native');
+  assert.equal(mergeAssistantSettings({ developerEngine: 'native' }).developerEngine, 'native');
+  assert.equal(mergeAssistantSettings({ developerEngine: 'unknown' as never }).developerEngine, 'native');
+  assert.equal(mergeAssistantSettings().developerEngine, 'native');
 });
 
 test('default roadmap keeps all planned Badboy capabilities explicitly enabled', () => {

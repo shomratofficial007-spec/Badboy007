@@ -20,6 +20,8 @@ interface ChatHeaderProps {
   statusColor: string;
   onOpenDrawer: () => void;
   onOpenSettings: () => void;
+  onOpenProviderSettings?: () => void;
+  onOpenModelSettings?: () => void;
   onOpenTools: () => void;
   onOpenOptions: () => void;
   onToggleLanguage: () => void;
@@ -42,6 +44,8 @@ export function ChatHeader({
   statusColor,
   onOpenDrawer,
   onOpenSettings,
+  onOpenProviderSettings,
+  onOpenModelSettings,
   onOpenTools,
   onOpenOptions,
   onToggleLanguage,
@@ -85,7 +89,7 @@ export function ChatHeader({
             <View style={styles.titleRow}>
               <Text style={[styles.brandTitle, { color: colors.foreground }]}>Badboy AI</Text>
               <View style={[styles.statusBadge, { backgroundColor: statusColor }]}>
-                <Text style={styles.statusBadgeText}>{statusText}</Text>
+                <Text numberOfLines={1} style={styles.statusBadgeText}>{statusText}</Text>
               </View>
             </View>
             <Text style={[styles.brandSub, { color: colors.mutedForeground }]}>
@@ -141,9 +145,9 @@ export function ChatHeader({
 
       <View style={[styles.providerStrip, { backgroundColor: colors.card, borderColor: colors.border }]}>
         <Pressable
-          onPress={onOpenSettings}
+          onPress={onOpenProviderSettings ?? onOpenSettings}
           accessibilityRole="button"
-          accessibilityLabel="AI Provider: OpenRouter"
+          accessibilityLabel={`AI Provider: ${providerLabel}`}
           style={styles.providerCell}
         >
           <Feather name="hexagon" size={18} color={colors.primary} />
@@ -155,9 +159,9 @@ export function ChatHeader({
         </Pressable>
         <View style={[styles.providerDivider, { backgroundColor: colors.border }]} />
         <Pressable
-          onPress={onOpenSettings}
+          onPress={onOpenModelSettings ?? onOpenSettings}
           accessibilityRole="button"
-          accessibilityLabel="Model: automatic free model routing"
+          accessibilityLabel={`Model: ${modelLabel}`}
           style={styles.providerCell}
         >
           <Feather name="cpu" size={18} color={colors.primary} />
@@ -183,10 +187,14 @@ export function ChatHeader({
 const styles = StyleSheet.create({
   header: { paddingHorizontal: 14, paddingBottom: 10, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', borderBottomWidth: 1, columnGap: 6, rowGap: 8 },
   iconButton: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  brand: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, flexShrink: 1, minWidth: 150 },
-  titleRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
+  // minWidth: 0 + shrinkable badge: with a fixed 150px floor the long listening
+  // status text overflowed the brand box and slid under the settings gear
+  // button on narrow screens (seen on device). The badge now shrinks (its
+  // text ellipsizes to one line) instead of overflowing its row.
+  brand: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, flexShrink: 1, minWidth: 0 },
+  titleRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, flex: 1, minWidth: 0 },
   brandTitle: { fontSize: 16, fontWeight: '700', letterSpacing: 0.5, flexShrink: 1 },
-  statusBadge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, maxWidth: 150 },
+  statusBadge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, maxWidth: 150, flexShrink: 1, minWidth: 0 },
   statusBadgeText: { fontSize: 10, fontWeight: '600', color: '#ffffff' },
   brandSub: { fontSize: 11, marginTop: 2 },
   langToggle: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 6, marginHorizontal: 2, maxWidth: '100%' },

@@ -63,4 +63,25 @@ describe('IntegrationStatusCard', () => {
       screen.getByText('Provider readiness is loading or the backend is unavailable.'),
     ).toBeOnTheScreen();
   });
+
+  it('shows the load failure inside the card instead of an endless loading message', async () => {
+    // Regression (real device): a failed status request left this card on the
+    // loading text forever while the actual error was rendered far below the
+    // builder form, out of sight.
+    await render(
+      <IntegrationStatusCard
+        colors={colors}
+        integrationStatus={null}
+        offlineCapability={offlineCapability}
+        statusError="Endpoint not found."
+      />,
+    );
+
+    expect(
+      screen.getByText('Integration status could not be loaded: Endpoint not found.'),
+    ).toBeOnTheScreen();
+    expect(
+      screen.queryByText('Provider readiness is loading or the backend is unavailable.'),
+    ).not.toBeOnTheScreen();
+  });
 });

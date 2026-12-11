@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildFinalAnswerCandidates,
+  buildNativeCapabilityPrompt,
+  getNativeCapabilities,
   detectSelectedLanguage,
   evaluateSafeExpression,
   executeAgentTool,
@@ -294,6 +296,207 @@ test("agentic endpoint requires a server-side OpenRouter key", async () => {
   assert.equal(response.status, 503);
   const payload = await response.json() as { code: string };
   assert.equal(payload.code, "AI_NOT_CONFIGURED");
+});
+
+test("native engine payload requires developerMode and rejects provider combination", () => {
+  const withoutDeveloperMode = validateAgenticPayload({ message: "hi", engine: "native" });
+  assert.equal(withoutDeveloperMode.ok, false);
+  if (!withoutDeveloperMode.ok) assert.equal(withoutDeveloperMode.code, "INVALID_AGENTIC_ENGINE");
+
+  const unknownEngine = validateAgenticPayload({ message: "hi", developerMode: true, engine: "auto" });
+  assert.equal(unknownEngine.ok, false);
+  if (!unknownEngine.ok) assert.equal(unknownEngine.code, "INVALID_AGENTIC_ENGINE");
+
+  const valid = validateAgenticPayload({ message: "hi", developerMode: true, engine: "native" });
+  assert.equal(valid.ok, true);
+  if (valid.ok) assert.equal(valid.value.engine, "native");
+
+  const combined = validateAgenticPayload({
+    message: "hi",
+    developerMode: true,
+    engine: "native",
+    provider: { providerId: "groq", baseUrl: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile" },
+  });
+  assert.equal(combined.ok, false);
+  if (!combined.ok) assert.equal(combined.code, "INVALID_AGENTIC_PROVIDER");
+});
+
+test("native agentic request streams only from the Badboy Native Engine without provider keys", async () => {
+  const original = globalThis.fetch;
+  let providerFetchCalled = false;
+  globalThis.fetch = (async () => {
+    providerFetchCalled = true;
+    throw new Error("Native Developer mode must not call external providers.");
+  }) as typeof globalThis.fetch;
+  const encoder = new TextEncoder();
+  let seenModel = "";
+  const nativeAi = {
+    run: async (model: string, input: Record<string, unknown>) => {
+      seenModel = model;
+      assert.equal(input.stream, true);
+      return new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('data: {"response":"Native উত্তর"}\n\n'));
+          controller.close();
+        },
+      });
+    },
+  };
+  try {
+    const response = await handleAgenticAssistantRequest(agentRequest({
+      message: "হ্যালো",
+      mode: "single",
+      developerMode: true,
+      engine: "native",
+    }), { AI: nativeAi }, "owner-a");
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.match(body, /Native উত্তর/);
+    assert.equal(providerFetchCalled, false);
+    assert.ok(seenModel.startsWith("@cf/"), "model id stays server-side in the Workers AI binding call");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("native capability manifest is derived from the registered tools", () => {
+  const capabilities = getNativeCapabilities();
+  const names = capabilities.map((capability) => capability.name);
+  assert.ok(names.includes("calculator"));
+  assert.ok(names.includes("web_research"));
+  assert.ok(names.includes("omni_search"));
+  assert.ok(names.includes("integration_status"));
+  assert.ok(names.includes("memory_search"));
+  assert.equal(capabilities.find((capability) => capability.name === "web_research")?.kind, "integration");
+  assert.equal(capabilities.find((capability) => capability.name === "integration_status")?.kind, "integration");
+  assert.equal(capabilities.find((capability) => capability.name === "memory_search")?.kind, "server");
+  assert.equal(capabilities.find((capability) => capability.name === "calculator")?.kind, "local");
+  assert.match(buildNativeCapabilityPrompt(), /never invent a tool/);
+  // A future registered tool appears in the manifest without extra wiring.
+  const futurePrompt = buildNativeCapabilityPrompt([
+    { function: { name: "future_feature_tool", description: "Future capability" } },
+  ]);
+  assert.match(futurePrompt, /future_feature_tool/);
+});
+
+function nativeSequenceAi(responses: unknown[], capturedInputs: Array<Record<string, unknown>>) {
+  const queue = [...responses];
+  const encoder = new TextEncoder();
+  return {
+    run: async (_model: string, input: Record<string, unknown>) => {
+      capturedInputs.push(input);
+      if (input.stream === true) {
+        return new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode('data: {"response":"Native final answer"}\n\n'));
+            controller.close();
+          },
+        });
+      }
+      const next = queue.shift();
+      if (next === undefined) throw new Error("Unexpected native model call");
+      return next;
+    },
+  };
+}
+
+const nativePlanResponse = {
+  response: JSON.stringify({ goal: "g", steps: [{ id: "1", task: "t", success_criteria: "ok" }], risks: [] }),
+};
+
+test("native multi-agent loop rejects an invented tool name at the server allowlist", async () => {
+  const original = globalThis.fetch;
+  let providerFetchCalled = false;
+  globalThis.fetch = (async () => {
+    providerFetchCalled = true;
+    throw new Error("Native Developer mode must not call external providers.");
+  }) as typeof globalThis.fetch;
+  const captured: Array<Record<string, unknown>> = [];
+  const nativeAi = nativeSequenceAi([
+    nativePlanResponse,
+    { response: "", tool_calls: [{ name: "send_email", arguments: { to: "a@example.com", text: "hi" } }] },
+    { response: "executor done without email" },
+    { response: "review ok" },
+  ], captured);
+  try {
+    const response = await handleAgenticAssistantRequest(agentRequest({
+      message: "email this report",
+      mode: "multi",
+      developerMode: true,
+      engine: "native",
+    }), { AI: nativeAi }, "owner-a");
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.match(body, /Native final answer/);
+    assert.equal(providerFetchCalled, false);
+    // Second executor call must carry the allowlist rejection as tool output.
+    const secondExecutorMessages = captured[2].messages as Array<{ role: string; content: string }>;
+    const toolMessage = secondExecutorMessages.find((item) => item.role === "tool");
+    assert.ok(toolMessage, "invented tool call must be answered with a tool error, not executed");
+    assert.match(toolMessage.content, /not in the Badboy allowlist/);
+    // Hard rules are present in the executor system prompt.
+    const executorSystem = (captured[1].messages as Array<{ content: string }>)[0].content;
+    assert.match(executorSystem, /OWNER PERMISSION FIRST/);
+    assert.match(executorSystem, /send_email|ALLOWLIST ONLY/);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("native memory_search tool dispatches to owner-scoped memory and fails closed without D1", async () => {
+  const captured: Array<Record<string, unknown>> = [];
+  const nativeAi = nativeSequenceAi([
+    nativePlanResponse,
+    { response: "", tool_calls: [{ name: "memory_search", arguments: { projectId: "project-1", query: "voice" } }] },
+    { response: "executor done" },
+    { response: "review ok" },
+  ], captured);
+  const response = await handleAgenticAssistantRequest(agentRequest({
+    message: "what did we decide about voice?",
+    mode: "multi",
+    developerMode: true,
+    engine: "native",
+  }), { AI: nativeAi }, "owner-a");
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /Native final answer/);
+  const secondExecutorMessages = captured[2].messages as Array<{ role: string; content: string }>;
+  const toolMessage = secondExecutorMessages.find((item) => item.role === "tool");
+  assert.ok(toolMessage, "memory_search must produce a tool result");
+  assert.match(toolMessage.content, /MEMORY_STORAGE_UNAVAILABLE/);
+});
+
+test("native integration_status tool returns the configured-integration status", async () => {
+  const captured: Array<Record<string, unknown>> = [];
+  const nativeAi = nativeSequenceAi([
+    nativePlanResponse,
+    { response: "", tool_calls: [{ name: "integration_status", arguments: {} }] },
+    { response: "executor done" },
+    { response: "review ok" },
+  ], captured);
+  const response = await handleAgenticAssistantRequest(agentRequest({
+    message: "which integrations are configured?",
+    mode: "multi",
+    developerMode: true,
+    engine: "native",
+  }), { AI: nativeAi }, "owner-a");
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /Native final answer/);
+  const secondExecutorMessages = captured[2].messages as Array<{ role: string; content: string }>;
+  const toolMessage = secondExecutorMessages.find((item) => item.role === "tool");
+  assert.ok(toolMessage, "integration_status must produce a tool result");
+  assert.match(toolMessage.content, /"integrations"/);
+});
+
+test("native agentic request fails closed when the AI binding is not configured", async () => {
+  const response = await handleAgenticAssistantRequest(agentRequest({
+    message: "হ্যালো",
+    mode: "single",
+    developerMode: true,
+    engine: "native",
+  }), {}, "owner-a");
+  assert.equal(response.status, 503);
+  const payload = await response.json() as { code: string };
+  assert.equal(payload.code, "BADBOY_NATIVE_ENGINE_NOT_CONFIGURED");
 });
 
 test("selected provider and model are used for planner, tool calling, reviewer and synthesizer", async () => {

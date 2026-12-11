@@ -142,8 +142,10 @@ describe('SettingsDeveloperSection', () => {
     await fireEvent.press(view.getByText('টোকেন মুছুন'));
     expect(props.handleRemoveGithubToken).toHaveBeenCalledTimes(1);
 
-    await fireEvent.press(view.getByText('Copilot SDK'));
-    expect(props.updateSettings).toHaveBeenCalledWith({ developerEngine: 'copilot' });
+    await fireEvent.press(view.getByText('Badboy Native'));
+    expect(props.updateSettings).toHaveBeenCalledWith({ developerEngine: 'native' });
+    expect(view.queryByText('Copilot SDK')).toBeNull();
+    expect(view.queryByText('Auto / Hybrid')).toBeNull();
     expect(props.setDeveloperAnalysisError).toHaveBeenCalledWith(null);
     await fireEvent.press(view.getByText('GitHub-এ PR দেখুন: #1'));
     expect(Linking.openURL).toHaveBeenCalledWith('https://github.com/example/pr/1');

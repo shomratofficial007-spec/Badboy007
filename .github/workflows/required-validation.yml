@@ -96,45 +96,12 @@ jobs:
           WORKFLOW_NAME: SonarCloud Coverage Analysis
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
 
-  semgrep-security-scan:
-    name: Semgrep Security Scan
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - name: Verify the real Semgrep workflow
-        run: bash .github/scripts/wait-for-workflow-run.sh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          WORKFLOW_NAME: Semgrep Security Scan
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-
-  detekt-kotlin-analysis:
-    name: Detekt Kotlin Analysis
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - name: Verify the real Detekt workflow
-        run: bash .github/scripts/wait-for-workflow-run.sh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          WORKFLOW_NAME: Detekt Kotlin Analysis
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-
-  owasp-zap-baseline:
-    name: OWASP ZAP Baseline
-    if: github.event.pull_request.draft == false
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - name: Verify the real OWASP ZAP workflow
-        run: bash .github/scripts/wait-for-workflow-run.sh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          WORKFLOW_NAME: OWASP ZAP Baseline
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  # Semgrep Security Scan, Detekt Kotlin Analysis, and OWASP ZAP Baseline are
+  # produced directly by their real scan workflows (semgrep.yml, detekt.yml,
+  # ethicalcheck.yml) whose job names match the required contexts. The former
+  # verifier aliases here only waited on those runs, duplicating check noise
+  # and runner time without rescanning; upstream-workflows below still waits
+  # for the real workflows by name.
 
   sbom:
     name: Mobile SBOM
@@ -216,18 +183,40 @@ jobs:
             });
           }
 
+          // Documented in SECURITY-EXCEPTIONS.md (reviewed 2026-12-10).
+          // Only these exact advisories for this transitive package are
+          // tolerated; everything else still fails the gate.
+          const DOCUMENTED_EXCEPTIONS = [
+            {
+              name: 'css-what',
+              ids: ['GHSA-4x64-245j-54h4', 'GHSA-2xp8-p559-r942', 'GHSA-9j36-46c5-8qff'],
+            },
+          ];
+          function isDocumentedException(finding) {
+            const ids = [...new Set(finding.ids)];
+            return DOCUMENTED_EXCEPTIONS.some((exception) => exception.name === finding.name
+              && ids.length > 0
+              && ids.every((id) => exception.ids.includes(id)));
+          }
+
+          const failures = [];
           for (const finding of findings) {
             const ids = [...new Set(finding.ids)];
-            console.log(`AUDIT FINDING: ${finding.name} [${finding.severity}] ${ids.join(', ')} ${finding.range}`);
+            if (isDocumentedException(finding)) {
+              console.log(`DOCUMENTED EXCEPTION: ${finding.name} [${finding.severity}] ${ids.join(', ')} ${finding.range}`);
+            } else {
+              console.log(`AUDIT FINDING: ${finding.name} [${finding.severity}] ${ids.join(', ')} ${finding.range}`);
+              failures.push(finding);
+            }
           }
 
           if (Number(process.env.AUDIT_STATUS) !== 0 && findings.length === 0) {
             throw new Error('pnpm audit returned a failure but no parseable advisory details were found.');
           }
-          if (findings.length) {
-            throw new Error(`Dependency audit found ${findings.length} advisory/advisories.`);
+          if (failures.length) {
+            throw new Error(`Dependency audit found ${failures.length} unexcepted advisory/advisories.`);
           }
-          console.log('Dependency audit passed with zero advisories.');
+          console.log('Dependency audit passed with zero unexcepted advisories.');
           NODE
 
   secret-scan:
