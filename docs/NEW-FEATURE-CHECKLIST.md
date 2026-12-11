@@ -1,7 +1,7 @@
 # New Feature Checklist (Definition of Done)
 
 This checklist is mandatory for every new feature, bug fix, refactor, dependency
-change, API change, and D1 migration in Badboy AI. It implements the Owner's five
+change, API change, and D1 migration in Badboy AI. It implements the Owner's
 Strict Rules and the canonical rulebook in [`CONTRIBUTING.md`](../CONTRIBUTING.md).
 
 > If a change can affect an existing working feature, stop and ask the Owner for
@@ -26,6 +26,13 @@ Strict Rules and the canonical rulebook in [`CONTRIBUTING.md`](../CONTRIBUTING.m
 5. **Single Source of Project Rules.** `CONTRIBUTING.md` is the canonical
    rulebook. `AGENTS.md`, `CLAUDE.md`, and `replit.md` are synchronized mirrors;
    if a mirror conflicts with `CONTRIBUTING.md`, `CONTRIBUTING.md` wins.
+6. **No OpenAI / GPT Models.** No OpenAI provider and no GPT-family model may
+   be used anywhere in this project (runtime, fallback, transcription, CI, or
+   docs presenting them as an option), and no GPT model may author, edit, or
+   commit code for this repository. See the canonical rule in
+   `CONTRIBUTING.md` ("Strict Rule: No OpenAI / GPT Models"). Grep non-test
+   runtime code before merge; any provider/model hit other than the
+   documented `types.ts` migration blocks the merge.
 
 ## 2. Before You Start
 
