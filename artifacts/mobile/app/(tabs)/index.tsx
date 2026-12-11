@@ -1740,7 +1740,14 @@ export default function ChatScreen() {
       />
 
       {!messages.length ? (
-        <ChatWelcome colors={colors} onOpenTools={() => setDrawerModal('tools')} />
+        <ChatWelcome
+          colors={colors}
+          onOpenTools={() => setDrawerModal('tools')}
+          onSelectTool={(label) => {
+            setDrawerModal(null);
+            setDraft(label);
+          }}
+        />
       ) : (
         <FlatList
           ref={listRef}

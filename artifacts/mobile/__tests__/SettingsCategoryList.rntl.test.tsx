@@ -34,6 +34,10 @@ describe('SettingsCategoryList', () => {
     expect(screen.getByText('Jarvis Assistant')).toBeOnTheScreen();
     expect(screen.getByText('AI & Models')).toBeOnTheScreen();
     expect(screen.getByText('More Settings')).toBeOnTheScreen();
+    expect(screen.getByText('Account & Access')).toBeOnTheScreen();
+    expect(screen.getByText('AI & Features')).toBeOnTheScreen();
+    expect(screen.getAllByText('Appearance').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('App Management')).toBeOnTheScreen();
   });
 
   it('forwards search changes and category selection', async () => {

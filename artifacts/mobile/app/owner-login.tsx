@@ -73,13 +73,13 @@ export default function OwnerLoginScreen() {
         <View style={styles.loginCard}>
           <View style={styles.lockBadge}><Text style={styles.lockGlyph}>♙</Text></View>
           <Text style={[styles.title, { fontSize: 27 * scale, letterSpacing: scale }]}>OWNER <Text style={styles.titleAccent}>LOGIN</Text></Text>
-          <Text style={styles.description}>Enter your Owner Token to access all Badboy AI features.</Text><Text style={styles.secureCaption}>Secure Sign In</Text>
+          <Text style={styles.description}>Enter your Owner Token to access Badboy AI features</Text><Text style={styles.secureCaption}>Secure Sign In</Text>
           <View style={styles.inputWrap}>
             <Text style={styles.inputGlyph}>⌑</Text>
             <TextInput
               value={token}
               onChangeText={setToken}
-              placeholder="Paste Owner Token"
+              placeholder="Owner Token"
               placeholderTextColor="#a99ab8"
               autoCapitalize="none"
               autoCorrect={false}
@@ -117,8 +117,8 @@ export default function OwnerLoginScreen() {
           <View style={styles.warning}>
             <Text style={styles.warningIcon}>!</Text>
             <View style={{ flex: 1 }}>
-              <Text style={styles.warningTitle}>Secure Owner Access</Text>
-              <Text style={styles.warningText}>Without Owner Login, you cannot access the main app.</Text>
+              <Text style={styles.warningTitle}>Without Owner Login,</Text>
+              <Text style={styles.warningText}>You cannot access the main app!</Text>
             </View>
           </View>
         </View>
@@ -127,7 +127,7 @@ export default function OwnerLoginScreen() {
           <View style={[styles.feature, width < 360 && styles.featureCompact]}><Text style={styles.featureIcon}>◆</Text><Text style={styles.featureTitle}>Secure</Text><Text style={styles.featureCaption}>Access</Text></View>
           <View style={[styles.feature, width < 360 && styles.featureCompact]}><Text style={styles.featureIcon}>♛</Text><Text style={styles.featureTitle}>Owner</Text><Text style={styles.featureCaption}>Control</Text></View>
           <View style={[styles.feature, width < 360 && styles.featureCompact]}><Text style={styles.featureIcon}>ϟ</Text><Text style={styles.featureTitle}>Full Features</Text><Text style={styles.featureCaption}>Unlocked</Text></View>
-          <View style={[styles.feature, width < 360 && styles.featureCompact]}><Text style={styles.featureIcon}>◇</Text><Text style={styles.featureTitle}>Multi-AI</Text><Text style={styles.featureCaption}>Premium</Text></View>
+          <View style={[styles.feature, width < 360 && styles.featureCompact]}><Text style={styles.featureIcon}>◇</Text><Text style={styles.featureTitle}>Badboy AI</Text><Text style={styles.featureCaption}>Premium</Text></View>
         </View>
         <Text style={styles.version}>✦ BADBOY AI  •  V1.0.0 ✦</Text>
         <Text style={styles.footerTagline}>Built for the Real Power Users…</Text>

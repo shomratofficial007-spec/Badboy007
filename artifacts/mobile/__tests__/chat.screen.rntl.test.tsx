@@ -651,7 +651,8 @@ describe('ChatScreen UI', () => {
 
     expect(screen.getByText('Welcome to')).toBeOnTheScreen();
     expect(screen.getByText(/Ask anything, explore ideas, get help/)).toBeOnTheScreen();
-    expect(screen.getByLabelText('Open all Badboy AI tools')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Open tool More Tools')).toBeOnTheScreen();
+    expect(screen.getByText('Code Helper')).toBeOnTheScreen();
   });
 
   it('shares an assistant answer through the native share sheet', async () => {
@@ -912,7 +913,9 @@ describe('ChatScreen UI', () => {
     await fireEvent.press(screen.getByLabelText('সব AI Tools খুলুন'));
     expect(screen.getByText('Badboy AI Tools')).toBeOnTheScreen();
 
-    await fireEvent.press(screen.getByText('Code Helper'));
+    const codeHelperLabels = screen.getAllByText('Code Helper');
+    expect(codeHelperLabels.length).toBeGreaterThanOrEqual(2);
+    await fireEvent.press(codeHelperLabels[codeHelperLabels.length - 1]);
 
     expect(screen.getByTestId('chat-input').props.value).toBe('Code Helper');
     expect(screen.queryByText('Badboy AI Tools')).not.toBeOnTheScreen();

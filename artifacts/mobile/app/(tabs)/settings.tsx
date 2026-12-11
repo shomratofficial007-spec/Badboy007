@@ -32,6 +32,7 @@ import { buildExpertReviewPrompt, inspectBadboyRepository, type RepositoryEviden
 import { useColors } from '@/hooks/useColors';
 import { ProviderManagerSection } from '@/components/ProviderManagerSection';
 import { SettingsCategoryList, SETTINGS_CATEGORIES } from '@/components/settings/SettingsCategoryList';
+import { SettingsProfileCard } from '@/components/settings/SettingsProfileCard';
 import { SettingsHeader } from '@/components/settings/SettingsHeader';
 import { SettingsAccountSection } from '@/components/settings/SettingsAccountSection';
 import { SettingsAiSection } from '@/components/settings/SettingsAiSection';
@@ -873,6 +874,16 @@ export default function SettingsScreen() {
       <SettingsHeader colors={colors} onBack={() => router.back()} />
 
       {activeSettingsCategory === null ? (
+        <>
+        <SettingsProfileCard
+          colors={colors}
+          onlineAI={settings.onlineAI}
+          onOpenAccount={() => {
+            setActiveSettingsCategory('account');
+            setSettingsSearchQuery('');
+            settingsScrollRef.current?.scrollTo({ y: 0, animated: true });
+          }}
+        />
         <SettingsCategoryList
           colors={colors}
           searchQuery={settingsSearchQuery}
@@ -883,6 +894,7 @@ export default function SettingsScreen() {
             settingsScrollRef.current?.scrollTo({ y: 0, animated: true });
           }}
         />
+        </>
       ) : (
         <View style={{ gap: 8 }}>
           <Pressable

@@ -90,7 +90,7 @@ test('Owner Login waits for session restoration before showing the token form', 
   hookState.length = 0;
   const html = renderOwnerLogin(OwnerLoginScreen);
   assert.match(html, /loading/);
-  assert.doesNotMatch(html, /Paste Owner Token/);
+  assert.doesNotMatch(html, /Owner Token/);
   authReady = true;
 });
 
@@ -111,7 +111,10 @@ test('Owner Login starts with a disabled secure-token action and explains local 
   const html = renderOwnerLogin(OwnerLoginScreen);
   assert.match(html, /BADBOY/);
   assert.match(html, /Owner Login/);
-  assert.match(html, /Paste Owner Token/);
+  assert.match(html, /Owner Token/);
+  assert.match(html, /Without Owner Login,/);
+  assert.match(html, /You cannot access the main app!/);
+  assert.match(html, /Badboy AI/);
   assert.match(html, /Secure Sign In/);
   assert.match(html, />OR</);
   assert.match(html, /Built for the Real Power Users/);

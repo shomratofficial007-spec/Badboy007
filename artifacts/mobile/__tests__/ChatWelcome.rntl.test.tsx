@@ -26,12 +26,22 @@ describe('ChatWelcome', () => {
     expect(screen.getByLabelText('Badboy AI hooded character artwork')).toBeOnTheScreen();
   });
 
-  it('opens the tools sheet from the launcher', async () => {
+  it('shows the inline tool tiles and routes More Tools to the tools sheet', async () => {
     const onOpenTools = jest.fn();
-    await render(<ChatWelcome colors={colors} onOpenTools={onOpenTools} />);
+    const onSelectTool = jest.fn();
+    await render(<ChatWelcome colors={colors} onOpenTools={onOpenTools} onSelectTool={onSelectTool} />);
 
-    await fireEvent.press(screen.getByLabelText('Open all Badboy AI tools'));
+    for (const label of [
+      'Image Generator', 'Code Helper', 'Creative Ideas', 'Study Helper',
+      'General Chat', 'Music Assistant', 'Android Control', 'More Tools',
+    ]) {
+      expect(screen.getByText(label)).toBeOnTheScreen();
+    }
 
+    await fireEvent.press(screen.getByLabelText('Open tool Code Helper'));
+    expect(onSelectTool).toHaveBeenCalledWith('Code Helper');
+
+    await fireEvent.press(screen.getByLabelText('Open tool More Tools'));
     expect(onOpenTools).toHaveBeenCalledTimes(1);
   });
 });

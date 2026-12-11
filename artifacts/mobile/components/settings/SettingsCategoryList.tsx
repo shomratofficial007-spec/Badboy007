@@ -23,6 +23,22 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
   { id: 'management', label: 'More Settings', description: 'Roadmap, Telegram and app integrations', keywords: 'more roadmap telegram integrations bot automation', icon: 'layers' },
 ];
 
+export interface SettingsCategoryGroup {
+  id: string;
+  label: string;
+  icon: ComponentProps<typeof Feather>['name'];
+  categoryIds: readonly string[];
+}
+
+/** Screenshot-style grouping; every existing category stays reachable. */
+export const SETTINGS_GROUPS: readonly SettingsCategoryGroup[] = [
+  // Jarvis stays first in the first group so it remains visible without scrolling.
+  { id: 'account-access', label: 'Account & Access', icon: 'user', categoryIds: ['jarvis', 'account', 'privacy'] },
+  { id: 'ai-features', label: 'AI & Features', icon: 'cpu', categoryIds: ['ai', 'developer', 'voice'] },
+  { id: 'appearance', label: 'Appearance', icon: 'sliders', categoryIds: ['appearance'] },
+  { id: 'app-management', label: 'App Management', icon: 'settings', categoryIds: ['management'] },
+];
+
 const CATEGORY_SHORT_LABELS: Record<string, string> = {
   management: 'More',
   developer: 'Developer',
@@ -66,41 +82,55 @@ export function SettingsCategoryList({
         returnKeyType="search"
         style={[styles.searchInput, { color: colors.foreground, borderColor: colors.input }]}
       />
-      <View style={[styles.list, { backgroundColor: colors.card, borderColor: colors.border }]}>
-        {filteredCategories.map((category, index) => (
-          <Pressable
-            key={category.id}
-            accessibilityRole="button"
-            accessibilityLabel={`Go to ${CATEGORY_SHORT_LABELS[category.id] ?? category.label} settings`}
-            onPress={() => onSelectCategory(category.id)}
-            style={[
-              styles.row,
-              {
-                borderBottomWidth: index === filteredCategories.length - 1 ? 0 : StyleSheet.hairlineWidth,
-                borderColor: colors.border,
-              },
-            ]}
-          >
-            <View style={[styles.iconWrap, { backgroundColor: colors.secondary }]}>
-              <Feather name={category.icon} size={17} color={colors.primary} />
+      {SETTINGS_GROUPS.map((group) => {
+        const items = filteredCategories.filter((category) => group.categoryIds.includes(category.id));
+        if (items.length === 0) return null;
+        return (
+          <View key={group.id} style={{ gap: 8 }}>
+            <View style={styles.groupHeading}>
+              <Feather name={group.icon} size={16} color={colors.primary} />
+              <Text style={[styles.groupTitle, { color: colors.primary }]}>{group.label}</Text>
             </View>
-            <View style={styles.copy}>
-              <Text style={[styles.label, { color: colors.foreground }]}>{category.label}</Text>
-              <Text style={[styles.body, { color: colors.mutedForeground }]}>{category.description}</Text>
+            <View style={[styles.list, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              {items.map((category, index) => (
+                <Pressable
+                  key={category.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Go to ${CATEGORY_SHORT_LABELS[category.id] ?? category.label} settings`}
+                  onPress={() => onSelectCategory(category.id)}
+                  style={[
+                    styles.row,
+                    {
+                      borderBottomWidth: index === items.length - 1 ? 0 : StyleSheet.hairlineWidth,
+                      borderColor: colors.border,
+                    },
+                  ]}
+                >
+                  <View style={[styles.iconWrap, { backgroundColor: colors.secondary }]}>
+                    <Feather name={category.icon} size={17} color={colors.primary} />
+                  </View>
+                  <View style={styles.copy}>
+                    <Text style={[styles.label, { color: colors.foreground }]}>{category.label}</Text>
+                    <Text style={[styles.body, { color: colors.mutedForeground }]}>{category.description}</Text>
+                  </View>
+                  <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
+                </Pressable>
+              ))}
             </View>
-            <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
-          </Pressable>
-        ))}
-        {filteredCategories.length === 0 ? (
-          <Text style={[styles.empty, { color: colors.mutedForeground }]}>No matching settings categories</Text>
-        ) : null}
-      </View>
+          </View>
+        );
+      })}
+      {filteredCategories.length === 0 ? (
+        <Text style={[styles.empty, { color: colors.mutedForeground }]}>No matching settings categories</Text>
+      ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   searchInput: { borderWidth: 1, borderRadius: 13, paddingHorizontal: 12, paddingVertical: 11, fontSize: 14 },
+  groupHeading: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 },
+  groupTitle: { fontSize: 14, fontWeight: '800' },
   list: { borderWidth: 1, borderRadius: 14, padding: 14, paddingVertical: 4 },
   row: { minHeight: 66, flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10 },
   iconWrap: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
