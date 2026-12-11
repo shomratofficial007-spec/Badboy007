@@ -783,7 +783,7 @@ async function requestLocalOmniRoute(
       clearTimeout(connectTimeout);
       const streamTimeout = setTimeout(() => controller.abort(), 120_000);
       try {
-        await streamOpenAICompatibleResponse(response, onChunk ?? (() => undefined));
+        await streamGroqCompatibleResponse(response, onChunk ?? (() => undefined));
       } finally {
         clearTimeout(streamTimeout);
       }

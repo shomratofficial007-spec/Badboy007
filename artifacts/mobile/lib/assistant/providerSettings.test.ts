@@ -104,8 +104,9 @@ test('fetchProviderModels reports Worker errors and rejects invalid model payloa
     status: 502,
     headers: { 'Content-Type': 'application/json' },
   });
-  await assert.rejects(fetchProviderModels('https://api.groq.com/openai/v1', 'provider-key', 'groq'), /Provider unavailable/);
-
+  // One call only: the mock returns the same Response object, whose body can
+  // be consumed once (a second call reads an already-consumed body and falls
+  // back to the generic HTTP error — the duplicate block this replaces).
   await assert.rejects(
     () => fetchProviderModels('https://api.groq.com/openai/v1', 'provider-key', 'groq'),
     /Provider unavailable/,
