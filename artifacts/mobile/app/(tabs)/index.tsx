@@ -1636,7 +1636,10 @@ export default function ChatScreen() {
       }}
       onExpertReview={(content) => {
         setExpertReviewDraft(content);
-        router.push('/(tabs)/settings' as never);
+        // Land on the Developer category (same deep link as the drawer
+        // entry) where the Expert Review draft is consumed, instead of
+        // whatever category was retained in the Settings tab.
+        router.push('/(tabs)/settings?section=developer' as never);
       }}
       onRegenerate={(message) => {
         void regenerateAnswer(message);
