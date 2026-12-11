@@ -33,6 +33,8 @@ const baseProps = {
   statusColor: '#00e676',
   onOpenDrawer: jest.fn(),
   onOpenSettings: jest.fn(),
+  onOpenProviderSettings: jest.fn(),
+  onOpenModelSettings: jest.fn(),
   onOpenTools: jest.fn(),
   onOpenOptions: jest.fn(),
   onToggleLanguage: jest.fn(),
@@ -49,6 +51,9 @@ describe('ChatHeader', () => {
 
     expect(screen.getByText('Badboy AI')).toBeOnTheScreen();
     expect(screen.getByText('প্রস্তুত')).toBeOnTheScreen();
+    // Badge clipping regression (device): long status text must ellipsize to
+    // one line inside the shrinkable badge instead of overflowing the row.
+    expect(screen.getByText('প্রস্তুত').props.numberOfLines).toBe(1);
     expect(screen.getByText('Server AI')).toBeOnTheScreen();
     expect(screen.getByText('Auto Free Model')).toBeOnTheScreen();
     expect(screen.getByText('Online')).toBeOnTheScreen();
@@ -98,7 +103,10 @@ describe('ChatHeader', () => {
     await fireEvent.press(screen.getByLabelText('Model: Auto Free Model'));
 
     expect(baseProps.onOpenDrawer).toHaveBeenCalledTimes(1);
-    expect(baseProps.onOpenSettings).toHaveBeenCalledTimes(3);
+    // Gear opens the settings list; provider/model cells deep-link to AI.
+    expect(baseProps.onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(baseProps.onOpenProviderSettings).toHaveBeenCalledTimes(1);
+    expect(baseProps.onOpenModelSettings).toHaveBeenCalledTimes(1);
     expect(baseProps.onOpenTools).toHaveBeenCalledTimes(1);
     expect(baseProps.onOpenOptions).toHaveBeenCalledTimes(1);
     expect(baseProps.onToggleLanguage).toHaveBeenCalledTimes(1);

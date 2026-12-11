@@ -1666,6 +1666,8 @@ export default function ChatScreen() {
         statusColor={getStatusColor()}
         onOpenDrawer={() => setDrawerOpen(true)}
         onOpenSettings={() => router.push('/(tabs)/settings' as never)}
+        onOpenProviderSettings={() => router.push('/(tabs)/settings?section=ai' as never)}
+        onOpenModelSettings={() => router.push('/(tabs)/settings?section=ai' as never)}
         onOpenTools={() => setDrawerModal('tools')}
         onOpenOptions={showChatOptions}
         onToggleLanguage={() => {

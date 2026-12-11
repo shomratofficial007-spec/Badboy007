@@ -6,10 +6,11 @@ import { DEFAULT_SETTINGS } from '@/lib/assistant/types';
 const mockUpdateSettings = jest.fn();
 const mockBack = jest.fn();
 const mockSettings = { ...DEFAULT_SETTINGS, onlineAI: true, developerMode: false };
+let mockRouteParams: Record<string, string> = {};
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({ back: mockBack }),
-  useLocalSearchParams: () => ({}),
+  useLocalSearchParams: () => mockRouteParams,
 }));
 jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
@@ -69,7 +70,10 @@ jest.mock('@/lib/assistant/jarvis', () => ({
 import SettingsScreen from '@/app/(tabs)/settings';
 
 describe('SettingsScreen', () => {
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockRouteParams = {};
+  });
 
   it('renders the category home and filters categories', async () => {
     const view = await render(<SettingsScreen />);
@@ -86,5 +90,17 @@ describe('SettingsScreen', () => {
     await fireEvent.press(view.getByLabelText('Go to Voice settings'));
     expect(view.getByText('Voice Control Center')).toBeOnTheScreen();
     expect(view.getByLabelText('Back to Settings categories')).toBeOnTheScreen();
+  });
+
+  it('opens the AI category directly from a section deep link', async () => {
+    // Regression (device audit): Chat's provider/model cells deep-link with
+    // ?section=ai but Settings ignored it for category selection, landing on
+    // whatever category was left open in the tab.
+    mockRouteParams = { section: 'ai' };
+    const view = await render(<SettingsScreen />);
+
+    expect(view.getByLabelText('Back to Settings categories')).toBeOnTheScreen();
+    expect(view.queryByLabelText('Go to Voice settings')).not.toBeOnTheScreen();
+    expect(view.getByText('AI Provider & Model')).toBeOnTheScreen();
   });
 });

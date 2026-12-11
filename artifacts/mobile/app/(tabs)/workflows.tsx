@@ -66,9 +66,10 @@ export default function WorkflowsScreen() {
       }
     }).catch((cause) => {
       if (active) {
-        const message = cause instanceof Error ? cause.message : "Integration status could not be loaded.";
-        setIntegrationStatusError(message);
-        setError(message);
+        // Shown inside the Integration Status card (statusError prop), so do
+        // not also raise the shared top error for this load — that would
+        // duplicate the same message in two places.
+        setIntegrationStatusError(cause instanceof Error ? cause.message : "Integration status could not be loaded.");
       }
     });
     return () => { active = false; };
@@ -262,6 +263,10 @@ export default function WorkflowsScreen() {
         offlineCapability={offlineCapability}
         statusError={integrationStatusError}
       />
+      {/* Shared action errors render at the top of the screen (under the
+          Integration Status card) instead of below the builder form, where
+          they were off-screen after save/run/delete failures on device. */}
+      {error ? <Text style={{ color: colors.destructive, marginVertical: 10 }}>{error}</Text> : null}
 
       <ReadOnlyIntegrationCard
         colors={colors}
@@ -368,7 +373,6 @@ export default function WorkflowsScreen() {
         loading={loading}
       />
       {loading ? <ActivityIndicator color={colors.primary} /> : null}
-      {error ? <Text style={{ color: colors.destructive, marginVertical: 10 }}>{error}</Text> : null}
       <Text style={[styles.sectionTitle, { color: colors.foreground, marginTop: 18 }]}>আপনার Workflows ({workflows.length})</Text>
       {!loading ? (
         <WorkflowList
