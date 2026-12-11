@@ -107,14 +107,14 @@ cancelled, or skipped checks are not passes.
 
 - **Build and test:** Mobile checks, Build and Test, Coverage Validation,
   SonarCloud Code Analysis, SonarCloud Coverage Analysis.
-- **Security:** Secret Scan, Semgrep SAST and Secrets, Semgrep Security Scan,
+- **Security:** Secret Scan, Semgrep Security Scan,
   CodeQL (actions, JavaScript/TypeScript, Java/Kotlin), Dependency Review,
   License Compliance, Mobile SBOM.
 - **Backend and data:** D1 Migration Validation, API Security Tests,
   Authentication Tests.
 - **Android:** Validate and build Android debug APK, Prebuild Expo Android and
   assemble release APK, Upstream Workflows.
-- **Other required checks:** Detekt, OWASP ZAP Baseline, AI SDK validation.
+- **Other required checks:** Detekt Kotlin Analysis, OWASP ZAP Baseline, AI SDK validation.
 
 If a check is flaky, rerun it and report the real result. Never describe a
 pending or skipped check as passed.
