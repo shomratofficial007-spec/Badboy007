@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Badboy AI",
+    "name": "Badboy Wake Test",
     "slug": "badboy-ai",
     "version": "1.0.0",
     "orientation": "default",
@@ -20,7 +20,7 @@
       }
     },
     "android": {
-      "package": "com.badboyai.assistant",
+      "package": "com.badboyai.assistant.wake26test",
       "usesCleartextTraffic": true,
       "permissions": [
         "RECORD_AUDIO",
