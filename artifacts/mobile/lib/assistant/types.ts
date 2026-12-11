@@ -130,5 +130,21 @@ export function mergeAssistantSettings(
     if (!partial.aiModel || partial.aiModel === 'best') merged.aiModel = 'openrouter/free';
     merged.aiBaseUrl = '';
   }
+  // Retired OpenAI provider/GPT models must never survive a settings reload:
+  // map persisted values from older installs onto the Server AI (Groq-first)
+  // route so chat keeps working without a preset for the removed provider.
+  if (String(partial.aiProvider ?? '') === 'openai' || String(merged.aiProvider) === 'openai') {
+    merged.aiProvider = 'server';
+    merged.aiBaseUrl = '';
+  }
+  if (String(partial.aiFallbackProvider ?? '') === 'openai' || String(merged.aiFallbackProvider) === 'openai') {
+    merged.aiFallbackProvider = 'openrouter';
+    merged.aiFallbackModel = 'openrouter/free';
+  }
+  if (/gpt/i.test(merged.aiModel ?? '')) merged.aiModel = 'openrouter/free';
+  if (/gpt/i.test(merged.aiFallbackModel ?? '')) merged.aiFallbackModel = 'openrouter/free';
+  try {
+    if (merged.aiBaseUrl && new URL(merged.aiBaseUrl).hostname === 'api.openai.com') merged.aiBaseUrl = '';
+  } catch { /* relative or empty base URL: nothing to clear */ }
   return merged;
 }

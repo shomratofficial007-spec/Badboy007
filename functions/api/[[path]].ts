@@ -23,7 +23,7 @@ import { formatTemporalContextForPrompt } from "./temporalContext.ts";
 // Ordinary /api/assistant/chat remains on its existing OpenRouter route.
 
 const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
-const GROQ_BASE_URL = "https://api.groq.com/groq/v1";
+const GROQ_BASE_URL = "https://api.groq.com/openai/v1";
 const OPENROUTER_MODEL_ID = OPENROUTER_FREE_ROUTER;
 const OPENROUTER_FREE_FALLBACKS = OPENROUTER_FREE_MODELS;
 const RETRYABLE_UPSTREAM_STATUSES = new Set([404, 408, 429, 500, 502, 503, 504]);
@@ -631,7 +631,7 @@ async function handleTranscriptionRequest(request: Request, env: Env): Promise<R
     }, 499);
   }
 
-  // Final fallback: OpenRouter transcription (whisper-large-v3)
+  // Final fallback: OpenRouter transcription (openai/whisper-large-v3)
   if (!openrouterApiKey) {
     return jsonResponse({
       code: "TRANSCRIPTION_UPSTREAM_FAILED",
@@ -650,7 +650,7 @@ async function handleTranscriptionRequest(request: Request, env: Env): Promise<R
           "X-Title": "Badboy Voice Memory Assistant",
         },
         body: JSON.stringify({
-          model: "whisper-large-v3",
+          model: "openai/whisper-large-v3",
           input_audio: {
             data: audioBase64,
             format,
@@ -683,7 +683,7 @@ async function handleTranscriptionRequest(request: Request, env: Env): Promise<R
       return jsonResponse({
         text: result.text,
         provider: "openrouter",
-        model: "whisper-large-v3",
+        model: "openai/whisper-large-v3",
         ...(result.usage !== undefined ? { usage: result.usage } : {}),
       });
     } finally {

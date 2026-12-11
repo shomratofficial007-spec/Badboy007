@@ -260,7 +260,7 @@ export async function streamSseResponse(
   }
 }
 
-export async function streamOpenAICompatibleResponse(
+export async function streamGroqCompatibleResponse(
   response: Response,
   onChunk: (chunk: string) => void,
   timeouts: ProviderStreamTimeouts | number = {},
@@ -372,26 +372,22 @@ interface ChatChainStop {
   firstTokenTimeoutMs: number;
 }
 
-// Owner decision 2026-12-08: Groq keeps every free chat model that is still
-// live: qwen3.8 @0s, gpt-oss-120b @0s, gpt-oss-20b @2s. qwen/qwen3.6-27b is
-// NOT used because Groq decommissioned it on 2026-09-14 (replacement
-// qwen/qwen3.8-27b) - see console.groq.com/docs/deprecations. PRIORITY 2
-// schedule still anchors Gemini@3s, OpenRouter@5s, OpenAI@8s.
+// Owner decision: Groq primary (qwen/qwen3.8-27b, two staggered attempts),
+// then Gemini and OpenRouter free as non-GPT fallbacks. No GPT-named model
+// and no retired-provider stop anywhere in the chain.
 const CHAT_PROVIDER_CHAIN: readonly ChatChainStop[] = [
   { id: 'groq', model: 'qwen/qwen3.8-27b', staggerMs: 0, firstTokenTimeoutMs: 12_000 },
-  { id: 'groq', model: 'openai/gpt-oss-120b', staggerMs: 0, firstTokenTimeoutMs: 12_000 },
-  { id: 'groq', model: 'openai/gpt-oss-20b', staggerMs: 2_000, firstTokenTimeoutMs: 12_000 },
+  { id: 'groq', model: 'qwen/qwen3.8-27b', staggerMs: 2_000, firstTokenTimeoutMs: 12_000 },
   { id: 'gemini', model: 'gemini-2.5-flash', staggerMs: 3_000, firstTokenTimeoutMs: 11_000 },
   { id: 'openrouter', model: 'openrouter/free', staggerMs: 5_000, firstTokenTimeoutMs: 20_000 },
-  { id: 'openai', model: 'gpt-4o-mini', staggerMs: 8_000, firstTokenTimeoutMs: 20_000 },
 ];
 type AvailableChatChainStop = ChatChainStop & { preset: AIProviderPreset };
 // A user-selected chain-family provider still routes through the automatic
-// race. OpenAI is kept here for backward compatibility: selecting OpenAI has
+// race. Groq is kept here for backward compatibility: selecting Groq has
 // always run the Groq-first chain, and users with only a Groq key rely on it.
 const AUTO_CHAIN_ROUTED_PROVIDER_IDS: ReadonlySet<string> = new Set<string>([
   ...CHAT_PROVIDER_CHAIN.map((provider) => provider.id),
-  'openai',
+  'groq',
 ]);
 async function hasAnyChatChainKey(): Promise<boolean> {
   for (const provider of CHAT_PROVIDER_CHAIN) {
@@ -560,8 +556,8 @@ async function streamChainProvidersRace(
         signal: controller.signal,
       });
       // PRIORITY 5 + 7: a single first-token deadline plus a total cap, both
-      // enforced inside streamOpenAICompatibleResponse (no extra abort timer).
-      await streamOpenAICompatibleResponse(response, emit, {
+      // enforced inside streamGroqCompatibleResponse (no extra abort timer).
+      await streamGroqCompatibleResponse(response, emit, {
         firstTokenMs: stop.firstTokenTimeoutMs,
         idleMs: 45_000,
         totalMs: 120_000,
@@ -587,7 +583,7 @@ async function streamConfiguredProviderReply(message: string, settings: Assistan
   const attempt = async (id: Exclude<typeof providerId, 'server'>, endpoint: string, selectedModel: string, onText: (chunk: string) => void, timeouts?: ProviderStreamTimeouts) => {
     const apiKey = await getProviderApiKey(id);
     if (!apiKey) throw new Error('Provider ' + id + ' এর API Key Secure Storage-এ নেই।');
-    // No AbortController deadline here — streamOpenAICompatibleResponse handles
+    // No AbortController deadline here — streamGroqCompatibleResponse handles
     // first-token deadline. AbortController kept only for user cancel (not used).
     const response = await expoFetch(apiUrl('/assistant/provider-chat'), {
       method: 'POST',
@@ -605,7 +601,7 @@ async function streamConfiguredProviderReply(message: string, settings: Assistan
       }),
     });
     try {
-      await streamOpenAICompatibleResponse(response, onText, timeouts);
+      await streamGroqCompatibleResponse(response, onText, timeouts);
     } finally {
       // no deadline to clear
     }

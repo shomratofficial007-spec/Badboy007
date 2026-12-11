@@ -11,7 +11,7 @@ providers in this order:
 
 | Order | Provider | Endpoint | Notes |
 | --- | --- | --- | --- |
-| 1 | Groq | `https://api.groq.com/groq/v1/chat/completions` | Fastest first token. Default model `qwen/qwen3.8-27b`, overridable with `GROQ_MODEL`. Connect deadline 4 s. |
+| 1 | Groq | `https://api.groq.com/openai/v1/chat/completions` | Fastest first token. Default model `qwen/qwen3.8-27b`, overridable with `GROQ_MODEL`. Connect deadline 4 s. |
 | 2 | Gemini | `streamGenerateContent?alt=sse` | Only when `GEMINI_API_KEY` exists. Default model `gemini-3.5-flash-lite`, overridable with `GEMINI_MODEL`. Connect deadline 8 s, and the same reply-length cap as the other providers (`maxOutputTokens`). |
 | 3 | OpenRouter | `/chat/completions` | Latency-ranked free models (`openrouter/free` and `:free` ids only). Unchanged from before. |
 
