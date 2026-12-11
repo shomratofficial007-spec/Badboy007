@@ -17,6 +17,7 @@ interface ChatDrawerProps {
   onSettings: () => void;
   onAiStyle: () => void;
   onCreative: () => void;
+  onDeveloperMode: () => void;
   onHelp: () => void;
 }
 
@@ -33,6 +34,7 @@ export function ChatDrawer({
   onSettings,
   onAiStyle,
   onCreative,
+  onDeveloperMode,
   onHelp,
 }: ChatDrawerProps) {
   if (!open) return null;
@@ -90,6 +92,11 @@ export function ChatDrawer({
         <Pressable style={styles.drawerItem} onPress={onCreative}>
           <Feather name="edit-3" size={18} color={colors.foreground} />
           <Text style={[styles.drawerItemText, { color: colors.foreground }]}>সৃজনশীল লেখা</Text>
+        </Pressable>
+        <Pressable style={styles.drawerItem} onPress={onDeveloperMode} accessibilityRole="button" accessibilityLabel="Developer Mode খুলুন">
+          <Feather name="code" size={18} color={colors.foreground} />
+          <Text style={[styles.drawerItemText, { color: colors.foreground }]}>Developer Mode</Text>
+          <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
         </Pressable>
         <View style={{ flex: 1 }} />
         <View style={[styles.drawerDivider, { backgroundColor: colors.border }]} />

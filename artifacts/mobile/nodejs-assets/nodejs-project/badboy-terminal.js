@@ -1,0 +1,229 @@
+'use strict';
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
+const rnBridge = require('rn-bridge');
+
+const HOST = '127.0.0.1';
+const PORT = 3000;
+const MAX_BODY_BYTES = 64 * 1024;
+const MAX_OUTPUT_BYTES = 64 * 1024;
+const DEFAULT_TIMEOUT_MS = 30000;
+const MAX_TIMEOUT_MS = 120000;
+
+let server = null;
+let expectedToken = null;
+let busy = false;
+
+const dataDir = rnBridge.app.datadir();
+const workspaceDir = path.join(dataDir, 'terminal-workspace');
+fs.mkdirSync(workspaceDir, { recursive: true });
+
+function log(message) {
+  const line = `[terminal] ${message}`;
+  console.log(line);
+  try {
+    rnBridge.channel.post('terminal-log', line);
+  } catch (_err) {
+    // React Native side may not be listening yet; the log line still went to logcat.
+  }
+}
+
+function tokenMatches(candidate) {
+  if (!expectedToken || typeof candidate !== 'string' || candidate.length === 0) return false;
+  const a = Buffer.from(candidate);
+  const b = Buffer.from(expectedToken);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function sendJson(res, status, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) });
+  res.end(body);
+}
+
+function readBody(req, callback) {
+  const chunks = [];
+  let size = 0;
+  req.on('data', (chunk) => {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) {
+      callback(new Error('request body too large'));
+      req.destroy();
+      return;
+    }
+    chunks.push(chunk);
+  });
+  req.on('end', () => callback(null, Buffer.concat(chunks).toString('utf8')));
+  req.on('error', (err) => callback(err));
+}
+
+function resolveWorkspacePath(requested) {
+  if (!requested) return workspaceDir;
+  const resolved = path.resolve(workspaceDir, String(requested));
+  if (resolved !== workspaceDir && !resolved.startsWith(workspaceDir + path.sep)) {
+    return null;
+  }
+  return resolved;
+}
+
+function runCommand(payload, res) {
+  const command = typeof payload.command === 'string' ? payload.command : '';
+  if (!command.trim() || command.length > 4000) {
+    sendJson(res, 400, { error: 'command is required (max 4000 chars)' });
+    return;
+  }
+  if (busy) {
+    sendJson(res, 409, { error: 'terminal is busy' });
+    return;
+  }
+  const cwd = resolveWorkspacePath(payload.cwd);
+  if (!cwd) {
+    sendJson(res, 400, { error: 'cwd must stay inside the terminal workspace' });
+    return;
+  }
+  let timeoutMs = Number(payload.timeoutMs);
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) timeoutMs = DEFAULT_TIMEOUT_MS;
+  timeoutMs = Math.min(timeoutMs, MAX_TIMEOUT_MS);
+
+  busy = true;
+  log(`run: ${command.slice(0, 120)}`);
+  const child = spawn('/system/bin/sh', ['-c', command], {
+    cwd,
+    env: {
+      PATH: '/system/bin',
+      HOME: workspaceDir,
+      TMPDIR: dataDir,
+    },
+  });
+
+  const stdoutChunks = [];
+  const stderrChunks = [];
+  let outputBytes = 0;
+  let truncated = false;
+  const collect = (store) => (chunk) => {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    if (outputBytes + buf.length > MAX_OUTPUT_BYTES) {
+      truncated = true;
+      const remaining = MAX_OUTPUT_BYTES - outputBytes;
+      if (remaining > 0) store.push(buf.subarray(0, remaining));
+      outputBytes = MAX_OUTPUT_BYTES;
+      return;
+    }
+    outputBytes += buf.length;
+    store.push(buf);
+  };
+  child.stdout.on('data', collect(stdoutChunks));
+  child.stderr.on('data', collect(stderrChunks));
+
+  const timer = setTimeout(() => {
+    try { child.kill('SIGKILL'); } catch (_err) { /* already exited */ }
+  }, timeoutMs);
+
+  child.on('error', (err) => {
+    clearTimeout(timer);
+    busy = false;
+    log(`spawn failed: ${err.message}`);
+    sendJson(res, 500, { error: 'failed to start shell', detail: err.message });
+  });
+  child.on('close', (code, signal) => {
+    if (res.writableEnded) return;
+    clearTimeout(timer);
+    busy = false;
+    log(`exit: ${code === null ? signal : code}`);
+    sendJson(res, 200, {
+      exitCode: code,
+      signal: signal || null,
+      timedOut: signal === 'SIGKILL',
+      stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+      stderr: Buffer.concat(stderrChunks).toString('utf8'),
+      truncated,
+    });
+  });
+}
+
+function shutdownServer(done) {
+  if (!server) {
+    if (done) done();
+    return;
+  }
+  const closing = server;
+  server = null;
+  expectedToken = null;
+  closing.close(() => {
+    log('terminal http server stopped');
+    if (done) done();
+  });
+}
+
+function startServer(token) {
+  if (server) {
+    log('terminal http server already running');
+    return;
+  }
+  expectedToken = typeof token === 'string' && token.length > 0 ? token : null;
+  server = http.createServer((req, res) => {
+    const tokenHeader = req.headers['x-badboy-terminal-token'];
+    if (!tokenMatches(tokenHeader)) {
+      sendJson(res, 401, { error: 'unauthorized' });
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/health') {
+      sendJson(res, 200, { ok: true, busy, port: PORT });
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/shutdown') {
+      sendJson(res, 200, { ok: true });
+      shutdownServer();
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/run') {
+      readBody(req, (err, body) => {
+        if (err) {
+          sendJson(res, 400, { error: err.message });
+          return;
+        }
+        let payload;
+        try {
+          payload = JSON.parse(body || '{}');
+        } catch (_err) {
+          sendJson(res, 400, { error: 'invalid JSON body' });
+          return;
+        }
+        runCommand(payload, res);
+      });
+      return;
+    }
+    sendJson(res, 404, { error: 'not found' });
+  });
+  server.on('error', (err) => {
+    log(`http server error: ${err.message}`);
+    server = null;
+  });
+  server.listen(PORT, HOST, () => {
+    log(`terminal http server listening on http://${HOST}:${PORT}/run`);
+    try {
+      rnBridge.channel.post('terminal-ready', { port: PORT });
+    } catch (_err) { /* listener optional */ }
+  });
+}
+
+rnBridge.channel.on('terminal-control', (payload) => {
+  if (!payload || typeof payload !== 'object') return;
+  if (payload.action === 'start') {
+    startServer(payload.token);
+  } else if (payload.action === 'stop') {
+    shutdownServer();
+  }
+});
+
+rnBridge.channel.on('message', (msg) => {
+  log(`message from react native: ${typeof msg === 'string' ? msg.slice(0, 200) : JSON.stringify(msg).slice(0, 200)}`);
+});
+
+log('badboy terminal node project loaded');
+rnBridge.channel.send('Node was initialized.');

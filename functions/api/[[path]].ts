@@ -15,6 +15,7 @@ import {
 import { handleAgentMemorySearchRequest } from "./agentMemory.ts";
 import { handleIntegrationRequest, type IntegrationEnv } from "./integrationHub.ts";
 import { handleAttachmentRequest } from "./attachments.ts";
+import { handleTerminalJobRequest } from "./terminalJobs.ts";
 import { buildGeminiTranscriptionInstruction, buildTranscriptionPrompt } from "./transcriptionPrompt.ts";
 import { OPENROUTER_FREE_MODELS, OPENROUTER_FREE_ROUTER } from "./openrouterModels.ts";
 import { formatTemporalContextForPrompt } from "./temporalContext.ts";
@@ -1315,6 +1316,10 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
 
   if (pathname === "/api/attachments" || pathname.startsWith("/api/attachments/")) {
     return handleAttachmentRequest(request, pathname, env.AGENT_DB, verifiedOwnerId ?? "");
+  }
+
+  if (pathname === "/api/terminal/jobs" || pathname.startsWith("/api/terminal/jobs/")) {
+    return handleTerminalJobRequest(request, pathname, env.AGENT_DB, verifiedOwnerId ?? "");
   }
 
   if (request.method === "GET") {

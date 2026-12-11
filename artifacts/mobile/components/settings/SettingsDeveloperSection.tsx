@@ -1,6 +1,5 @@
 import { Feather } from '@expo/vector-icons';
 import { ActivityIndicator, Linking, Pressable, ScrollView, Share, Text, TextInput, View } from 'react-native';
-import { SettingSwitch } from './SettingSwitch';
 import type { AssistantSettings } from '@/lib/assistant/types';
 import type { DevPlan, ModuleCategory, PluginItem, ProjectBrain, QAResult, PRResult } from '@/lib/assistant/developer';
 import type { DeveloperProjectMemoryRecord, DeveloperProjectRecord } from '@/lib/assistant/developerData';
@@ -72,14 +71,6 @@ export function SettingsDeveloperSection({ colors, styles, sectionCard, settings
           <Feather name="code" size={17} color={colors.primary} />
           <Text style={[styles.sectionTitle, { color: colors.foreground }]}>BADBOY Developer Platform</Text>
         </View>
-        <SettingSwitch
-          colors={colors}
-          title="Developer Mode"
-          subtitle="ফোন থেকেই project, code review, QA ও integrations পরিচালনা করুন।"
-          value={settings.developerMode}
-          onValueChange={(value) => updateSettings({ developerMode: value })}
-        />
-
         {settings.developerMode ? (
           <View style={{ marginTop: 12, gap: 10 }}>
             {/* Multi-engine Developer Agent Analysis */}

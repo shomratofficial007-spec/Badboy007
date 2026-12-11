@@ -11,12 +11,10 @@ interface ChatModalProps {
   mode: ChatModalMode;
   colors: ChatColors;
   insets: ChatInsets;
-  developerMode: boolean;
   messages: ChatMessage[];
   search: string;
   onChangeSearch: (value: string) => void;
   onClose: () => void;
-  onOpenDeveloper: () => void;
   onSelectTool: (label: string) => void;
   onCaptureScreen: () => void;
   onChooseAiStyle: () => void;
@@ -52,12 +50,10 @@ export function ChatModal({
   mode,
   colors,
   insets,
-  developerMode,
   messages,
   search,
   onChangeSearch,
   onClose,
-  onOpenDeveloper,
   onSelectTool,
   onCaptureScreen,
   onChooseAiStyle,
@@ -119,26 +115,6 @@ export function ChatModal({
 
           {mode === 'tools' ? (
             <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 20, gap: 14 }}>
-              {developerMode ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Open Developer Platform"
-                  onPress={onOpenDeveloper}
-                  style={[
-                    styles.toolsLauncher,
-                    { borderColor: colors.border, backgroundColor: colors.background, flexDirection: 'row', alignItems: 'center', gap: 10 },
-                  ]}
-                >
-                  <Feather name="code" size={20} color={colors.primary} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ color: colors.foreground, fontWeight: '700', fontSize: 14 }}>Developer Platform</Text>
-                    <Text style={{ color: colors.mutedForeground, fontSize: 12, marginTop: 3 }}>
-                      Analysis Copilot, QA, Project Brain, GitHub preview ও developer controls
-                    </Text>
-                  </View>
-                  <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
-                </Pressable>
-              ) : null}
               <View style={styles.toolsGrid}>
                 {TOOLS.filter((tool) => tool.label !== 'Read Current Screen' || Platform.OS === 'android').map((tool) => (
                   <Pressable
@@ -254,7 +230,6 @@ const styles = StyleSheet.create({
   modalHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 12 },
   title: { fontSize: 16, fontWeight: '700', letterSpacing: 0.5, flexShrink: 1 },
   iconButton: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  toolsLauncher: { minHeight: 48, borderWidth: 1, borderRadius: 14, paddingHorizontal: 13 },
   toolsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   toolTile: { width: '31%', minWidth: 96, minHeight: 84, borderWidth: 1, borderRadius: 14, paddingVertical: 12, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center', gap: 8, flexGrow: 1 },
   drawerItem: { minHeight: 46, flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 10, borderRadius: 10 },

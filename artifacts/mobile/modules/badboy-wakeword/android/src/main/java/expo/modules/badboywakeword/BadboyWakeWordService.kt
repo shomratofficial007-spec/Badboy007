@@ -17,6 +17,14 @@ import java.nio.channels.FileChannel
 import kotlin.math.*
 
 class BadboyWakeWordService : Service() {
+ companion object {
+  const val ACTION_START_WAKE="expo.modules.badboywakeword.START_WAKE"
+  const val ACTION_START_TERMINAL="expo.modules.badboywakeword.START_TERMINAL"
+  const val ACTION_STOP_WAKE="expo.modules.badboywakeword.STOP_WAKE"
+  const val ACTION_STOP_TERMINAL="expo.modules.badboywakeword.STOP_TERMINAL"
+  const val ACTION_STOP_ALL="expo.modules.badboywakeword.STOP_ALL"
+  const val NOTIFICATION_ID=7401
+ }
  @Volatile private var running=false
  @Volatile private var stopRequested=false
  @Volatile private var audio:AudioRecord?=null
@@ -33,29 +41,65 @@ class BadboyWakeWordService : Service() {
  override fun onCreate(){super.onCreate();val channel=NotificationChannel("badboy_wake_silent_v2","Hey Badboy",NotificationManager.IMPORTANCE_LOW).apply{setSound(null,null);enableVibration(false);enableLights(false)};getSystemService(NotificationManager::class.java).createNotificationChannel(channel)}
  override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
   try{
-   if(checkSelfPermission("android.permission.RECORD_AUDIO")!=PackageManager.PERMISSION_GRANTED){
-    running=false
-    BadboyWakeWordBridge.update("error",false,"Microphone permission is required to start Hey Badboy.")
-    stopSelf()
-    return START_NOT_STICKY
+   val action=intent?.action
+   val saved=CombinedServiceState.load(this)
+   if(action==ACTION_STOP_TERMINAL||action==ACTION_STOP_WAKE||action==ACTION_STOP_ALL){
+    val updated=when(action){
+     ACTION_STOP_TERMINAL->saved.copy(terminalRunning=false)
+     ACTION_STOP_WAKE->saved.copy(wakeWordRunning=false)
+     else->NotificationState.STOPPED
+    }
+    CombinedServiceState.save(this,updated)
+    if(action!=ACTION_STOP_TERMINAL)stopWakeWorker()
+    BadboyWakeWordBridge.terminalUpdated(updated)
+    if(!updated.wakeWordRunning&&!updated.terminalRunning){
+     stopForeground(STOP_FOREGROUND_REMOVE)
+     getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
+     BadboyWakeWordBridge.stopped()
+     stopSelf()
+     return START_NOT_STICKY
+    }
+    refreshNotification(updated)
+    return START_STICKY
    }
-   if(Build.VERSION.SDK_INT>=33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED){
+   var wantWake=if(action==ACTION_START_TERMINAL)saved.wakeWordRunning else true
+   var wantTerminal=when(action){
+    ACTION_START_TERMINAL->true
+    ACTION_START_WAKE->saved.terminalRunning
+    else->saved.terminalRunning
+   }
+   if(wantWake&&checkSelfPermission("android.permission.RECORD_AUDIO")!=PackageManager.PERMISSION_GRANTED){
+    wantWake=false
+    BadboyWakeWordBridge.update("error",false,"Microphone permission is required to start Hey Badboy.")
+   }
+   if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED){
     running=false
     BadboyWakeWordBridge.update("error",false,"Notification permission is required to show Hey Badboy standby status.")
     stopSelf()
     return START_NOT_STICKY
    }
+   if(!wantWake&&!wantTerminal){
+    stopSelf()
+    return START_NOT_STICKY
+   }
    threshold=(intent?.getDoubleExtra("threshold",0.696)?:0.696).toFloat()
-   val n=NotificationCompat.Builder(this,"badboy_wake_silent_v2").setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentTitle("Hey Badboy সক্রিয়").setContentText("বলুন: Hey Badboy").setOngoing(true).setSilent(true).build()
-   if(Build.VERSION.SDK_INT>=29)startForeground(7401,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) else startForeground(7401,n)
+   val combined=NotificationState.CombinedFlags(wantWake,wantTerminal)
+   CombinedServiceState.save(this,combined)
+   startForegroundCompat(combined)
+   acquireWakeLock()
+   BadboyWakeWordBridge.terminalUpdated(combined)
    synchronized(this){
-    if(workerThread?.isAlive==true){
-     BadboyWakeWordBridge.update(if(running) "listening" else "starting",running)
-     return START_STICKY
+    if(wantWake){
+     if(workerThread?.isAlive==true){
+      BadboyWakeWordBridge.update(if(running) "listening" else "starting",running)
+      return START_STICKY
+     }
+     stopRequested=false
+     workerThread=Thread({detect()},"BadboyWakeWord").also{it.start()}
+    }else{
+     stopRequested=true
+     running=false
     }
-    stopRequested=false
-    acquireWakeLock()
-    workerThread=Thread({detect()},"BadboyWakeWord").also{it.start()}
    }
    return START_STICKY
   }catch(cause:Exception){
@@ -64,6 +108,62 @@ class BadboyWakeWordService : Service() {
    stopSelf()
    return START_NOT_STICKY
   }
+ }
+ private fun startForegroundCompat(combined:NotificationState.CombinedFlags){
+  val n=buildNotification(combined)
+  if(Build.VERSION.SDK_INT>=29){
+   var mask=0
+   for(kind in NotificationState.foregroundKinds(combined)){
+    mask=mask or when(kind){
+     NotificationState.ForegroundKind.MICROPHONE->ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+     NotificationState.ForegroundKind.SPECIAL_USE->if(Build.VERSION.SDK_INT>=34)ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+    }
+   }
+   startForeground(NOTIFICATION_ID,n,mask)
+  }else startForeground(NOTIFICATION_ID,n)
+ }
+ private fun refreshNotification(combined:NotificationState.CombinedFlags){
+  if(!combined.wakeWordRunning&&!combined.terminalRunning){
+   stopForeground(STOP_FOREGROUND_REMOVE)
+   getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
+   stopSelf()
+   return
+  }
+  acquireWakeLock()
+  startForegroundCompat(combined)
+ }
+ private fun buildNotification(combined:NotificationState.CombinedFlags):Notification{
+  val title=NotificationState.title(combined)?:"Hey Badboy সক্রিয়"
+  val text=when{
+   combined.wakeWordRunning&&combined.terminalRunning->"বলুন: Hey Badboy · Terminal চলছে"
+   combined.wakeWordRunning->"বলুন: Hey Badboy"
+   else->"Local terminal engine চলছে"
+  }
+  val builder=NotificationCompat.Builder(this,"badboy_wake_silent_v2")
+   .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+   .setContentTitle(title)
+   .setContentText(text)
+   .setOngoing(true)
+   .setSilent(true)
+  for(actionKind in NotificationState.actions(combined)){
+   val (icon,action,code)=when(actionKind){
+    NotificationState.ActionKind.TERMINAL->Triple(expo.modules.badboywakeword.R.drawable.ic_badboy_terminal,ACTION_STOP_TERMINAL,7411)
+    NotificationState.ActionKind.MIC->Triple(expo.modules.badboywakeword.R.drawable.ic_badboy_mic,ACTION_STOP_WAKE,7412)
+   }
+   val pendingIntent=Intent(this,ServiceActionReceiver::class.java).setAction(action)
+   val pending=PendingIntent.getBroadcast(this,code,pendingIntent,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+   builder.addAction(icon,"Exit",pending)
+  }
+  return builder.build()
+ }
+ private fun stopWakeWorker(){
+  stopRequested=true
+  running=false
+  val worker=workerThread
+  if(worker!=null&&worker!==Thread.currentThread()){
+   try{worker.join(1500)}catch(_:InterruptedException){Thread.currentThread().interrupt()}
+  }
+  synchronized(this){if(workerThread===worker)workerThread=null}
  }
  private fun attachAudioEffects(sessionId:Int){
   try{
@@ -155,7 +255,7 @@ class BadboyWakeWordService : Service() {
     stopSelf()
    }
   }
-  finally{running=false;try{audio?.stop()}catch(_:Exception){};audio?.release();audio=null;releaseAudioEffects();model?.close();model=null;releaseWakeLock()}
+  finally{running=false;try{audio?.stop()}catch(_:Exception){};audio?.release();audio=null;releaseAudioEffects();model?.close();model=null}
  }
  private fun infer(){
   val x=FloatArray(size);var peak=0f;var energy=0.0
@@ -180,7 +280,16 @@ class BadboyWakeWordService : Service() {
    audio=null
    BadboyWakeWordBridge.update("triggered",true)
    BadboyWakeWordBridge.detected(ema.toFloat())
-   stopSelf()
+   val saved=CombinedServiceState.load(this)
+   if(saved.terminalRunning){
+    val updated=saved.copy(wakeWordRunning=false)
+    CombinedServiceState.save(this,updated)
+    BadboyWakeWordBridge.terminalUpdated(updated)
+    refreshNotification(updated)
+   }else{
+    CombinedServiceState.save(this,saved.copy(wakeWordRunning=false))
+    stopSelf()
+   }
   }
  }
  private fun features(x:FloatArray):Array<FloatArray>{
