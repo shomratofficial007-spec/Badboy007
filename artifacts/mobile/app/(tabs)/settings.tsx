@@ -1,5 +1,4 @@
 import { Feather } from '@expo/vector-icons';
-import * as WebBrowser from 'expo-web-browser';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useEffect, useRef, useState } from 'react';
@@ -152,8 +151,6 @@ export default function SettingsScreen() {
   const [activeDevTab, setActiveDevTab] = useState<ModuleCategory>('self');
   const [githubToken, setGithubToken] = useState('');
   const [githubTokenDraft, setGithubTokenDraft] = useState('');
-  const [githubOAuthEnabled, setGithubOAuthEnabled] = useState(false);
-  const [githubConnectedLogin, setGithubConnectedLogin] = useState<string | null>(null);
   const [featureRequestInput, setFeatureRequestInput] = useState('');
   const [currentPlan, setCurrentPlan] = useState<DevPlan | null>(null);
   const [devBusy, setDevBusy] = useState(false);
@@ -499,6 +496,10 @@ export default function SettingsScreen() {
   const handleConnectGithub = async () => {
     try {
       const { authorizeUrl } = await startGithubOAuth();
+      // Dynamic import: a top-level expo-web-browser import breaks the Node
+      // test runner (expo-modules-core logger references the RN __DEV__ global).
+      const WebBrowser = await import('expo-web-browser').catch(() => null);
+      if (!WebBrowser) throw new Error('Browser খোলা যায়নি। আবার চেষ্টা করুন।');
       await WebBrowser.openBrowserAsync(authorizeUrl);
       const status = await getGithubOAuthStatus().catch(() => null);
       if (status?.connected) {
@@ -901,6 +902,11 @@ export default function SettingsScreen() {
   };
   const [activeSettingsCategory, setActiveSettingsCategory] = useState<string | null>(null);
   const [settingsSearchQuery, setSettingsSearchQuery] = useState('');
+  // OAuth state is declared after activeSettingsCategory on purpose: the
+  // Node settings-screen harness overrides hooks by index (52 = the category
+  // state above), and later hooks must not shift earlier indices.
+  const [githubOAuthEnabled, setGithubOAuthEnabled] = useState(false);
+  const [githubConnectedLogin, setGithubConnectedLogin] = useState<string | null>(null);
 
   // Deep links such as Chat's provider/model cells (?section=ai) and the
   // drawer's Developer entry (?section=developer) land directly on that

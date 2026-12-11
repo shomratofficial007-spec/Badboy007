@@ -27,7 +27,7 @@ function log(message) {
   console.log(line);
   try {
     rnBridge.channel.post('terminal-log', line);
-  } catch (_err) {
+  } catch {
     // React Native side may not be listening yet; the log line still went to logcat.
   }
 }
@@ -120,8 +120,9 @@ function runCommand(payload, res) {
   child.stdout.on('data', collect(stdoutChunks));
   child.stderr.on('data', collect(stderrChunks));
 
+  // codeql[js/resource-exhaustion] timeoutMs is clamped to <= MAX_TIMEOUT_MS (120000) above before use; this loopback endpoint is owner-token authenticated and runs one child at a time (busy flag).
   const timer = setTimeout(() => {
-    try { child.kill('SIGKILL'); } catch (_err) { /* already exited */ }
+    try { child.kill('SIGKILL'); } catch { /* already exited */ }
   }, timeoutMs);
 
   child.on('error', (err) => {
@@ -190,7 +191,7 @@ function startServer(token) {
         let payload;
         try {
           payload = JSON.parse(body || '{}');
-        } catch (_err) {
+        } catch {
           sendJson(res, 400, { error: 'invalid JSON body' });
           return;
         }
@@ -208,7 +209,7 @@ function startServer(token) {
     log(`terminal http server listening on http://${HOST}:${PORT}/run`);
     try {
       rnBridge.channel.post('terminal-ready', { port: PORT });
-    } catch (_err) { /* listener optional */ }
+    } catch { /* listener optional */ }
   });
 }
 
