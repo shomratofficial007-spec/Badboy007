@@ -53,9 +53,27 @@ jest.mock('@/hooks/useColors', () => ({
     destructive: '#f00', input: '#333', radius: 14,
   }),
 }));
+let mockTerminalLogEmit: ((text: string) => void) | null = null;
+
 jest.mock('@/lib/assistant/api', () => ({
   streamAgenticReply: (...args: unknown[]) => mockStreamAgenticReply(...args),
   searchAgentMemory: jest.fn(async () => []),
+  uploadAgentAttachment: jest.fn(async () => ({ id: 'att-1', name: 'file.txt', mimeType: 'text/plain', size: 10 })),
+  deleteAttachment: jest.fn(async () => undefined),
+}));
+jest.mock('@/lib/assistant/voice', () => ({
+  speak: jest.fn(() => true),
+  stopSpeaking: jest.fn(),
+  dictateOnce: jest.fn(() => () => undefined),
+  getVoiceErrorMessage: jest.fn((errorType: string) => errorType),
+}));
+jest.mock('expo-document-picker', () => ({
+  getDocumentAsync: jest.fn(async () => ({ canceled: true, assets: [] })),
+}));
+jest.mock('expo-file-system/legacy', () => ({
+  readAsStringAsync: jest.fn(async () => ''),
+  getInfoAsync: jest.fn(async () => ({ size: 10 })),
+  EncodingType: { Base64: 'base64' },
 }));
 jest.mock('@/lib/assistant/developerData', () => ({
   listDeveloperProjects: jest.fn(async () => []),
@@ -72,7 +90,10 @@ jest.mock('@/lib/assistant/terminalEngine', () => ({
   isTerminalNodeAvailable: jest.fn(() => false),
   startTerminalEngine: jest.fn(async () => ({ wakeWordRunning: false, terminalRunning: true, state: 'starting' })),
   stopTerminalEngine: jest.fn(async () => ({ wakeWordRunning: false, terminalRunning: false, state: 'stopped' })),
-  subscribeToTerminalLogs: jest.fn(() => ({ remove: jest.fn() })),
+  subscribeToTerminalLogs: jest.fn((callback: (text: string) => void) => {
+    mockTerminalLogEmit = callback;
+    return { remove: jest.fn() };
+  }),
   openTerminalBatteryOptimizationSettings: jest.fn(async () => true),
   getTerminalLocalToken: jest.fn(() => null),
   TERMINAL_HTTP_BASE_URL: 'http://127.0.0.1:3000',
@@ -97,8 +118,20 @@ describe('DeveloperChatScreen', () => {
     expect(await screen.findByText('Developer Chat')).toBeOnTheScreen();
     expect(screen.getByLabelText('নতুন চ্যাট D')).toBeOnTheScreen();
     expect(screen.getByLabelText('চ্যাট স্টোরি D')).toBeOnTheScreen();
-    expect(screen.getByText(/ইঞ্জিন স্ট্যাটাস:/)).toBeOnTheScreen();
+    // Conversation view: with a thread active the setup controls (mode switch
+    // + full engine card) move out of the way so the chat body fills the
+    // screen; the card text must not be on screen in this view.
+    expect(screen.queryByText(/ইঞ্জিন স্ট্যাটাস:/)).not.toBeOnTheScreen();
     expect(await screen.findByText('আগের ডেভেলপার বার্তা')).toBeOnTheScreen();
+  });
+
+  it('shows live terminal output in the pinned strip above the conversation', async () => {
+    await render(<DeveloperChatScreen />);
+    await screen.findByText('আগের ডেভেলপার বার্তা');
+
+    mockTerminalLogEmit?.('> npm test');
+    expect(await screen.findByText(/npm test/)).toBeOnTheScreen();
+    expect(screen.getByText(/1 lines/)).toBeOnTheScreen();
   });
 
   it('opens the separate story list and deletes a developer thread after confirmation', async () => {
@@ -118,14 +151,15 @@ describe('DeveloperChatScreen', () => {
 
     await fireEvent.press(screen.getByLabelText('নতুন চ্যাট D'));
     await waitFor(() => expect(mockCreateThread).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText('নতুন ডেভেলপার চ্যাট')).toBeOnTheScreen();
   });
 
   it('sends through the existing developer reply path and saves to the developer thread', async () => {
     await render(<DeveloperChatScreen />);
     await screen.findByText('আগের ডেভেলপার বার্তা');
 
-    await fireEvent.changeText(screen.getByPlaceholderText('ডেভেলপার বার্তা লিখুন...'), 'একটা কাজ করো');
-    await fireEvent.press(screen.getByLabelText('বার্তা পাঠান'));
+    await fireEvent.changeText(screen.getByLabelText('আপনার প্রশ্ন'), 'একটা কাজ করো');
+    await fireEvent.press(screen.getByLabelText('পাঠান'));
 
     await waitFor(() => expect(mockStreamAgenticReply).toHaveBeenCalled());
     const [, usedSettings] = mockStreamAgenticReply.mock.calls[0] as unknown[];
