@@ -1303,6 +1303,23 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
     return handleAttachmentRequest(request, pathname, env.AGENT_DB, verifiedOwnerId ?? "");
   }
 
+  // Integrations include GET endpoints (status, home-assistant states, slack
+  // history, calendar events, discord messages), so this branch must run
+  // before the GET-only health/404 block below; otherwise every authenticated
+  // GET integration request falls through to the generic 404.
+  if (pathname.startsWith("/api/integrations/") || pathname === "/api/research/search" || pathname === "/api/research/omni") {
+    // Pass only the identity established by authenticatePersonalOwner and the
+    // server-side D1 binding; request payloads never choose an approval owner.
+    return handleIntegrationRequest(
+      request,
+      pathname,
+      env as IntegrationEnv,
+      fetch,
+      verifiedOwnerId ?? "",
+      env.AGENT_DB,
+    );
+  }
+
   if (request.method === "GET") {
     if (pathname === "/api/developer/health") {
       const nativeAvailable = isNativeEngineConfigured(env);
@@ -1369,19 +1386,6 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
       );
     }
     return jsonResponse({ error: "Endpoint not found." }, 404);
-  }
-
-  if (pathname.startsWith("/api/integrations/") || pathname === "/api/research/search" || pathname === "/api/research/omni") {
-    // Pass only the identity established by authenticatePersonalOwner and the
-    // server-side D1 binding; request payloads never choose an approval owner.
-    return handleIntegrationRequest(
-      request,
-      pathname,
-      env as IntegrationEnv,
-      fetch,
-      verifiedOwnerId ?? "",
-      env.AGENT_DB,
-    );
   }
 
   if (request.method === "POST" && pathname === "/api/developer/analyze") {
