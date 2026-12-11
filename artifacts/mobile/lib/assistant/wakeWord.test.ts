@@ -141,14 +141,14 @@ test('missing native module fails closed without throwing from support/status/st
   await assert.rejects(bridge.startOfflineWakeWord(), /unavailable in this app build/);
 });
 
-test('an Android build below API 34 reports a clear unsupported reason instead of failing silently', async () => {
+test('an Android build below API 26 reports a clear unsupported reason instead of failing silently', async () => {
   const { bridge, calls } = harness('android', true, true, true, false);
   assert.equal(bridge.isOfflineWakeWordSupported(), false);
   assert.deepEqual(await bridge.getOfflineWakeWordStatus(), {
     ...stopped,
-    message: 'Hey Badboy wake word requires Android 14 or newer.',
+    message: 'Hey Badboy wake word requires Android 8 (API 26) or newer.',
   });
-  await assert.rejects(bridge.startOfflineWakeWord(), /requires Android 14 or newer/);
+  await assert.rejects(bridge.startOfflineWakeWord(), /requires Android 8 \(API 26\) or newer/);
   assert.equal(calls.some((call) => call.method === 'start'), false);
   assert.equal(calls.some((call) => call.method === 'ensureMicrophonePermission'), false);
 });

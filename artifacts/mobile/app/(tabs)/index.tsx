@@ -382,8 +382,8 @@ export default function ChatScreen() {
       voiceSessionActiveRef.current = false;
       wakeWordAllowedRef.current = false;
       setWakeWordReady(false);
-      // Android < 14 unsupported platform is expected, not a chat error.
-      if (!outcome.message.includes('Android 14 or newer')) {
+      // Below-API-26 unsupported platform is expected, not a chat error.
+      if (!outcome.message.includes('Android 8 (API 26) or newer')) {
         setError(outcome.message);
       }
     });
@@ -1305,11 +1305,11 @@ export default function ChatScreen() {
           setTimeout(() => { wakeHandoffRef.current = false; }, 1800);
         });
     });
-    // Android < 14 can never start the offline wake-word listener; that is an
+    // Below API 26 the offline wake-word listener can never start; that is an
     // expected platform limitation (explained in Voice settings), not a chat
     // error, so it must not raise the red banner over the chat screen.
     const isUnsupportedWakeWordPlatform = (message?: string | null) =>
-      !!message && message.includes('Android 14 or newer');
+      !!message && message.includes('Android 8 (API 26) or newer');
     const statusSubscription = subscribeToWakeWordStatus((status) => {
       if (!active) return;
       if (status.state === 'listening') {
@@ -1554,8 +1554,7 @@ export default function ChatScreen() {
 
   const getStatusText = () => {
     // Active voice/chat states come first. voiceStandbyOffline used to be
-    // checked before everything, so on Android < 14 (where the wake-word
-    // listener can never start) the badge permanently read "Badboy AI
+    // checked before everything, so on unsupported Android versions the badge permanently read "Badboy AI
     // Offline" — even while speaking/listening and while the provider strip
     // correctly showed Online. The floating-assistant text below still
     // reports standby state; the header badge tracks chat/online state.

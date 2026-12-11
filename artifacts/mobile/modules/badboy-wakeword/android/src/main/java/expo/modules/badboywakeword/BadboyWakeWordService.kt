@@ -38,7 +38,9 @@ class BadboyWakeWordService : Service() {
  private val ring=FloatArray(size); private var pos=0; private var filled=0
  private var last=0L; private var streak=0; private var ema=0.0
  private val filters=mutableListOf<Biquad>()
- override fun onCreate(){super.onCreate();val channel=NotificationChannel("badboy_wake_silent_v2","Hey Badboy",NotificationManager.IMPORTANCE_LOW).apply{setSound(null,null);enableVibration(false);enableLights(false)};getSystemService(NotificationManager::class.java).createNotificationChannel(channel)}
+ // NotificationChannel requires API 26; the module gate now admits API 26+,
+ // and this guard keeps the service safe if it is ever started below that.
+ override fun onCreate(){super.onCreate();if(Build.VERSION.SDK_INT>=26){val channel=NotificationChannel("badboy_wake_silent_v2","Hey Badboy",NotificationManager.IMPORTANCE_LOW).apply{setSound(null,null);enableVibration(false);enableLights(false)};getSystemService(NotificationManager::class.java).createNotificationChannel(channel)}}
  override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
   try{
    val action=intent?.action
