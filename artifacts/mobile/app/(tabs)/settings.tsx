@@ -861,6 +861,20 @@ export default function SettingsScreen() {
   const [activeSettingsCategory, setActiveSettingsCategory] = useState<string | null>(null);
   const [settingsSearchQuery, setSettingsSearchQuery] = useState('');
 
+  // Deep links such as Chat's provider/model cells (?section=ai) and the
+  // drawer's Developer entry (?section=developer) land directly on that
+  // category instead of whatever category was left open in this tab.
+  // Applied once per requested section (like the scroll guard above) so
+  // manually returning to "All settings" is not overridden on re-render.
+  const lastAppliedSection = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!requestedSection || lastAppliedSection.current === requestedSection) return;
+    if (!SETTINGS_CATEGORIES.some((item) => item.id === requestedSection)) return;
+    lastAppliedSection.current = requestedSection;
+    setActiveSettingsCategory(requestedSection);
+    setSettingsSearchQuery('');
+  }, [requestedSection]);
+
   const activeSettingsCategoryDetails = SETTINGS_CATEGORIES.find((item) => item.id === activeSettingsCategory);
 
   return (

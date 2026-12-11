@@ -22,7 +22,9 @@ export function SettingSwitch({ colors, title, subtitle, value, onValueChange }:
         value={value}
         onValueChange={onValueChange}
         trackColor={{ false: colors.border, true: colors.primary }}
-        thumbColor={colors.card}
+        // The thumb must contrast with the primary track; colors.card made it
+        // blend into the row background so ON switches looked half-clipped.
+        thumbColor={colors.primaryForeground ?? colors.foreground}
         accessibilityLabel={title}
       />
     </View>

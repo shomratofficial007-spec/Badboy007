@@ -215,6 +215,7 @@ const styles = StyleSheet.create({
   },
   messageActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 8,
     marginTop: 7,
