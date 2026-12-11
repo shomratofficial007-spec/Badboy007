@@ -195,7 +195,7 @@ function deltaFromChunk(payload: string): string {
   }
 }
 
-function toOpenAiSseStream(source: ReadableStream<Uint8Array>, signal?: AbortSignal): ReadableStream<Uint8Array> {
+function toCompatibleSseStream(source: ReadableStream<Uint8Array>, signal?: AbortSignal): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
@@ -262,7 +262,7 @@ function toOpenAiSseStream(source: ReadableStream<Uint8Array>, signal?: AbortSig
 /**
  * Run one Badboy native completion.
  *
- * Returns an OpenAI-compatible-shaped Response so existing Developer/agentic
+ * Returns a compatible-shaped Response so existing Developer/agentic
  * stream parsers keep working unchanged:
  * - stream mode: SSE `data:` delta chunks terminated by `data: [DONE]`
  * - single mode: JSON `{choices:[{message:{content, tool_calls?}}]}`
@@ -296,7 +296,7 @@ export async function runNativeCompletion(
   );
   if (options.stream) {
     const body = isReadableStream(result)
-      ? toOpenAiSseStream(result, options.signal)
+      ? toCompatibleSseStream(result, options.signal)
       : new ReadableStream<Uint8Array>({
         async start(controller) {
           const text = extractText(result);

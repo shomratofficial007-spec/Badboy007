@@ -531,9 +531,8 @@ async function tryGeminiTranscription(options: {
 async function handleTranscriptionRequest(request: Request, env: Env): Promise<Response> {
   const groqApiKey = env.GROQ_API_KEY?.trim() || "";
   const geminiApiKey = env.GEMINI_API_KEY?.trim() || "";
-  const openrouterApiKey = env.OPENROUTER_API_KEY?.trim() || "";
 
-  if (!groqApiKey && !geminiApiKey && !openrouterApiKey) {
+  if (!groqApiKey && !geminiApiKey) {
     return jsonResponse({
       code: "AI_NOT_CONFIGURED",
       error: "Speech transcription service is not configured on the server.",
@@ -623,71 +622,12 @@ async function handleTranscriptionRequest(request: Request, env: Env): Promise<R
     }, 499);
   }
 
-  // Final fallback: OpenRouter transcription (openai/whisper-large-v3)
-  if (!openrouterApiKey) {
-    return jsonResponse({
-      code: "TRANSCRIPTION_UPSTREAM_FAILED",
-      error: "Speech transcription failed across configured providers.",
-    }, 502);
-  }
-
-  try {
-    const upstreamAbort = createUpstreamAbortSignal(request);
-    try {
-      const upstream = await fetch(`${OPENROUTER_BASE_URL}/audio/transcriptions`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${openrouterApiKey}`,
-          "Content-Type": "application/json",
-          "X-Title": "Badboy Voice Memory Assistant",
-        },
-        body: JSON.stringify({
-          model: "openai/whisper-large-v3",
-          input_audio: {
-            data: audioBase64,
-            format,
-          },
-          ...(lang ? { language: lang } : {}),
-          ...(transcriptionPrompt ? { prompt: transcriptionPrompt } : {}),
-        }),
-        signal: upstreamAbort.signal,
-      });
-
-      if (upstream.status === 429) {
-        return jsonResponse({
-          code: "OPENROUTER_RATE_LIMIT",
-          error: "Speech transcription rate limit reached. Please wait and try again.",
-        }, 429);
-      }
-
-      if (!upstream.ok) {
-        console.error(`[CF Function Error] OpenRouter transcription returned status ${upstream.status}.`);
-        return jsonResponse({
-          code: "TRANSCRIPTION_UPSTREAM_FAILED",
-          error: `Speech transcription failed (HTTP ${upstream.status}). Try again later.`,
-        }, 502);
-      }
-
-      const result = await upstream.json() as { text?: unknown; usage?: unknown };
-      if (typeof result.text !== "string") {
-        return jsonResponse({ code: "TRANSCRIPTION_EMPTY", error: "No transcript was returned." }, 502);
-      }
-      return jsonResponse({
-        text: result.text,
-        provider: "openrouter",
-        model: "openai/whisper-large-v3",
-        ...(result.usage !== undefined ? { usage: result.usage } : {}),
-      });
-    } finally {
-      upstreamAbort.cleanup();
-    }
-  } catch (err) {
-    console.error("[CF Function Error] Transcription request failed:", err instanceof Error ? err.message : String(err));
-    return jsonResponse({
-      code: "TRANSCRIPTION_REQUEST_FAILED",
-      error: "Could not reach the speech transcription service. Check the internet and try again.",
-    }, 502);
-  }
+  // No third whisper fallback: transcription runs on Groq Whisper
+  // (primary) and Gemini (Bengali-preferred) only.
+  return jsonResponse({
+    code: "TRANSCRIPTION_UPSTREAM_FAILED",
+    error: "Speech transcription failed across configured providers.",
+  }, 502);
 }
 
 const EDGE_TTS_VOICE_MAP: Record<string, string> = {
