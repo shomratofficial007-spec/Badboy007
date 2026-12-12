@@ -14,6 +14,14 @@ These five rules are mandatory for every change. They apply in addition to the s
 4. **Android Compatibility.** Develop every feature so it works reliably across Android versions, device brands, models, and screen sizes. Do not introduce device-specific or Android-version-specific regressions, and ensure broad Android compatibility across supported targets.
 5. **Single Source of Project Rules.** This rulebook is the primary rulebook for the Badboy AI project. Follow all of its rules consistently. Even if another project document conflicts with this rulebook, follow this rulebook as the Owner's authoritative rule and permission reference.
 
+## Strict Rule: AI Identity / System Prompt Files (Owner Mandate)
+
+- The files under `prompts/` (especially `prompts/badboy007-system-prompt.md`) and any AI identity / system-prompt files are protected.
+- **Only with explicit Owner permission** may these files be edited.
+- AI agents may create **Draft PRs only** for these specific AI identity / prompt files.
+- All other files and any change outside these prompt files must be handled by the Owner manually.
+- **Merging to main** must be done only by the Owner by hand. No AI agent may merge any PR to main.
+
 ## Strict Rule: No OpenAI / GPT Models — Runtime or Coding Agent (Owner mandate, 2026-12-11)
 
 - **No OpenAI provider and no GPT-family model anywhere in this project.** This bans OpenAI/GPT as a chat, voice, transcription, embedding, fallback, or any other runtime provider/model — in presets, defaults, samples, CI, or docs presenting them as an option.
