@@ -82,6 +82,8 @@ jobs:
           functions/api/upstreamAbort.test.ts
           functions/api/openrouterModels.test.ts
           functions/api/nativeEngine.test.ts
+          functions/api/terminalJobs.test.ts
+          functions/api/githubOAuth.test.ts
           &&
           node --experimental-strip-types scripts/chat-provider-coverage.test.ts
           &&

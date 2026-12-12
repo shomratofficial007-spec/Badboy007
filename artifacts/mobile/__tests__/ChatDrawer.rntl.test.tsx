@@ -31,6 +31,7 @@ const baseProps = {
   onSettings: jest.fn(),
   onAiStyle: jest.fn(),
   onCreative: jest.fn(),
+  onDeveloperMode: jest.fn(),
   onHelp: jest.fn(),
 };
 
@@ -56,6 +57,7 @@ describe('ChatDrawer', () => {
       'সেটিংস',
       'AI ব্যক্তিত্ব',
       'সৃজনশীল লেখা',
+      'Developer Mode',
       'সাহায্য ও অ্যাপের তথ্য',
     ]) {
       expect(screen.getByText(label)).toBeOnTheScreen();
@@ -72,6 +74,7 @@ describe('ChatDrawer', () => {
     await fireEvent.press(screen.getByText('সেটিংস'));
     await fireEvent.press(screen.getByText('AI ব্যক্তিত্ব'));
     await fireEvent.press(screen.getByText('সৃজনশীল লেখা'));
+    await fireEvent.press(screen.getByLabelText('Developer Mode খুলুন'));
     await fireEvent.press(screen.getByText('সাহায্য ও অ্যাপের তথ্য'));
 
     expect(baseProps.onNewChat).toHaveBeenCalledTimes(1);
@@ -81,6 +84,7 @@ describe('ChatDrawer', () => {
     expect(baseProps.onSettings).toHaveBeenCalledTimes(1);
     expect(baseProps.onAiStyle).toHaveBeenCalledTimes(1);
     expect(baseProps.onCreative).toHaveBeenCalledTimes(1);
+    expect(baseProps.onDeveloperMode).toHaveBeenCalledTimes(1);
     expect(baseProps.onHelp).toHaveBeenCalledTimes(1);
   });
 

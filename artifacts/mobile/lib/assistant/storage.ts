@@ -1,5 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
+
+import { clearDeveloperThreads } from './developerChatStorage';
 import type { AssistantSettings, ChatMessage, MemoryNote } from './types';
 
 const CHAT_KEY = 'oi-assistant-chat-v1';
@@ -187,5 +189,6 @@ export async function clearLocalAssistantData() {
   const indexValue = await AsyncStorage.getItem(MEMORY_INDEX_KEY);
   const index = parseMemoryIndex(indexValue);
   await Promise.all(index.map((item) => deleteSecureOrFallback(MEMORY_PREFIX + item.id)));
+  await clearDeveloperThreads();
   await AsyncStorage.multiRemove([CHAT_KEY, SETTINGS_KEY, MEMORY_INDEX_KEY]);
 }

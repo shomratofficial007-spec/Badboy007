@@ -59,3 +59,13 @@ Thumbs.db
 # Generated Android local configuration
 artifacts/mobile/android/local.properties
 artifacts/mobile/static-build/
+
+# nodejs-mobile postinstall copies (rn-bridge, samples, generated lists).
+# The authored nodejs-project/badboy-terminal.js + package.json stay tracked.
+artifacts/mobile/nodejs-assets/nodejs-project/node_modules/
+artifacts/mobile/nodejs-assets/nodejs-project/sample-*.js
+artifacts/mobile/nodejs-assets/nodejs-project/sample-*.json
+artifacts/mobile/nodejs-assets/nodejs-project/file.list
+artifacts/mobile/nodejs-assets/nodejs-project/dir.list
+artifacts/mobile/nodejs-assets/BUILD_NATIVE_MODULES.txt
+artifacts/mobile/nodejs-assets/build-native-modules-*-helper-script-*.sh

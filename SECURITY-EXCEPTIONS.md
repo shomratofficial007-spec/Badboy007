@@ -1,5 +1,13 @@
 # Security exception register
 
+## Active: tar 6.2.1 — 25 GitHub advisories (see workflow allowlist for exact IDs)
+
+- Status: **active exception, documented 2026-12-11; Dependency Review allowlists only the exact advisory IDs listed in `.github/workflows/required-validation.yml` for this package.**
+- Dependency path: `nodejs-mobile-react-native → nodejs-mobile-gyp@0.4.0 → make-fetch-happen@13.0.1 → cacache@18.0.4 → tar@6.2.1` (see `pnpm-lock.yaml`). This is **build-time tooling only**: it fetches/extracts Node-gyp resources on developer/CI machines during the native build. It is not shipped in the APK — the APK carries `libnode.so` plus the app JS bundle, and `badboy-terminal.js` uses Node builtins only.
+- Severity: critical/high/moderate advisories with vulnerable ranges up to `<8.0.2`. A fix requires a `cacache`/`nodejs-mobile-gyp` release that consumes `tar >= 8.0.2` (or a `nodejs-mobile-react-native` upgrade carrying one); forcing `tar` 8.x under `cacache` 18.x without upstream compatibility proof risks breaking native builds.
+- Review conclusion: keep the locked version until upstream ships the compatible upgrade; re-check on every dependency update. Any other advisory — including future `tar` advisories beyond the allowlisted IDs — still fails Dependency Review.
+- Removal condition: delete this entry (and the workflow allowlist) as soon as the lockfile no longer resolves `tar < 8.0.2` for build tooling.
+
 ## Active: css-what 6.2.2 — GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff
 
 - Status: **active exception, documented 2026-12-10; Dependency Review allowlists only these three advisories for this package.**

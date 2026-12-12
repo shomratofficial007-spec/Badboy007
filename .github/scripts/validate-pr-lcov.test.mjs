@@ -79,11 +79,12 @@ test("fails closed when GitHub omits the changed-source patch", () => {
   );
 });
 
-test("excludes tests, declarations, removed files, and Expo Router screens", () => {
+test("excludes tests, declarations, removed files, Expo Router screens, and jest-lane components", () => {
   assert.equal(isCoverageSource(sourceFile("@@ -1,0 +1,1 @@\n+x")), true);
   assert.equal(isCoverageSource(sourceFile("@@ -1,0 +1,1 @@\n+x", { filename: "functions/foo.test.ts" })), false);
   assert.equal(isCoverageSource(sourceFile("@@ -1,0 +1,1 @@\n+x", { filename: "lib/types.d.ts" })), false);
   assert.equal(isCoverageSource(sourceFile("@@ -1,0 +1,1 @@\n+x", { filename: "artifacts/mobile/app/index.tsx" })), false);
+  assert.equal(isCoverageSource(sourceFile("@@ -1,0 +1,1 @@\n+x", { filename: "artifacts/mobile/components/chat/ChatHeader.tsx" })), false);
   assert.equal(isCoverageSource(sourceFile("@@ -1,0 +1,1 @@\n+x", { status: "removed" })), false);
 });
 

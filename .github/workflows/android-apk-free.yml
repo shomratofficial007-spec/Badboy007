@@ -188,7 +188,12 @@ jobs:
           # Increase HTTP timeouts and retry transient dependency-download failures.
           for attempt in 1 2 3; do
             echo "Gradle release build attempt $attempt of 3"
-            if ./gradlew --no-daemon -Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.repository.max.retries=5 -Dorg.gradle.internal.repository.initial.backoff=1000 assembleRelease; then
+            # nodejs-mobile-react-native ships libnode.so for arm64-v8a,
+            # armeabi-v7a and x86_64 only. The default RN architecture list
+            # includes 32-bit x86, whose CMake build then fails on the missing
+            # libnode.so, so restrict the release build to the shipped ABIs
+            # (the library inherits the app abiFilters).
+            if ./gradlew --no-daemon -PreactNativeArchitectures=arm64-v8a,armeabi-v7a,x86_64 -Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.repository.max.retries=5 -Dorg.gradle.internal.repository.initial.backoff=1000 assembleRelease; then
               exit 0
             fi
             if [ "$attempt" -lt 3 ]; then

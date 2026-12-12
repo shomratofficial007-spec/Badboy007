@@ -31,7 +31,12 @@ export type WakeWordRetryOutcome =
   | { status: 'failed'; message: string };
 
 const DEFAULT_ATTEMPTS = 3;
-const DEFAULT_STATUS_CHECKS = 24;
+// 60 polls x 150ms = 9s per attempt: the combined wake service needs a few
+// seconds on slower devices to load the model and open the recorder before
+// it can report 'listening' (seen on a real Android 12 device, where the
+// old 3.6s window kept expiring mid-warmup and each retry stopped the
+// service just before it became ready).
+const DEFAULT_STATUS_CHECKS = 60;
 const DEFAULT_STATUS_INTERVAL_MS = 150;
 const DEFAULT_RETRY_DELAY_MS = 400;
 const DEFAULT_ERROR = 'Hey Badboy পুনরায় চালু করা যায়নি।';
@@ -167,11 +172,22 @@ export async function runWakeWordRetry(
       await stopSafely();
       return beforeRetry;
     }
-    await stopSafely();
+    // 'starting' means the service is still warming up (model load +
+    // recorder init). Stopping it here killed every resume attempt just
+    // before 'listening'. Leave it running: the next attempt's start()
+    // reuses the warming worker, and even after the final attempt the
+    // chat effect's status subscription flips wakeWordReady when the
+    // listener finally reports 'listening'. Only a hard 'error' state
+    // (or an exception above) releases the listener between attempts.
+    const timedOutStarting = status.state === 'starting';
+    if (!timedOutStarting) await stopSafely();
     if (attempt + 1 < attempts) {
       await dependencies.sleep(retryDelayMs);
       const afterDelay = cancellation();
-      if (afterDelay) return afterDelay;
+      if (afterDelay) {
+        await stopSafely();
+        return afterDelay;
+      }
     }
   }
 

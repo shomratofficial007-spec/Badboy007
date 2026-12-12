@@ -14,6 +14,15 @@ These five rules are mandatory for every change. They apply in addition to the s
 4. **Android Compatibility.** Develop every feature so it works reliably across Android versions, device brands, models, and screen sizes. Do not introduce device-specific or Android-version-specific regressions, and ensure broad Android compatibility across supported targets.
 5. **Single Source of Project Rules.** This rulebook is the primary rulebook for the Badboy AI project. Follow all of its rules consistently. Even if another project document conflicts with this rulebook, follow this rulebook as the Owner's authoritative rule and permission reference.
 
+## Strict Rule: No OpenAI / GPT Models — Runtime or Coding Agent (Owner mandate, 2026-12-11)
+
+- **No OpenAI provider and no GPT-family model anywhere in this project.** This bans OpenAI/GPT as a chat, voice, transcription, embedding, fallback, or any other runtime provider/model — in presets, defaults, samples, CI, or docs presenting them as an option.
+- Banned examples (non-exhaustive): provider id `openai`; any model id/name containing `gpt` (for example `gpt-4*`, `gpt-4o*`, `gpt-5*`, `chatgpt-*`); OpenAI-hosted GPT models reached through third-party routers; OpenAI API endpoints presented as a provider preset.
+- **No GPT-family model may do coding work on this repository.** No GPT model may author, edit, generate, or commit code, tests, or configuration for this project, and no pull request authored by a GPT model may be merged. Development must be done by non-GPT models (for example the project's Badboy Native / Groq-based engines). If a session is running on a GPT model, stop and hand off to a non-GPT model instead of committing.
+- Allowed and not exceptions: Groq/Gemini/OpenRouter *compatible-API URL paths* containing `/openai/v1` — those are different providers, not OpenAI. OpenRouter may be used as a provider, but never to call an OpenAI/GPT-hosted model.
+- The retired-provider migration in `types.ts` (mapping a saved `openai` setting to Server AI/Groq and clearing `api.openai.com` hosts) must stay: it removes OpenAI/GPT from old installs. It is migration code, not a usable provider.
+- **Merge gate:** before merging any PR, grep non-test runtime code for `openai` provider ids and GPT model ids. Any hit other than the documented `types.ts` migration (and the `/openai/v1` compatible-API URL paths above) blocks the merge until removed. This rule outranks older docs, issues, or examples that mention OpenAI/GPT as an option.
+
 1. Architecture & Compatibility
 
 - Hosting and backend must use only the root Cloudflare Worker.

@@ -64,6 +64,7 @@ onlyBuiltDependencies:
   - '@swc/core'
   - esbuild
   - msw
+  - nodejs-mobile-react-native
   - unrs-resolver
 
 overrides:

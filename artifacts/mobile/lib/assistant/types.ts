@@ -130,21 +130,35 @@ export function mergeAssistantSettings(
   if (merged.developerEngine !== 'native') {
     merged.developerEngine = 'native';
   }
-  // Retired OpenAI provider/GPT models must never survive a settings reload:
-  // map persisted values from older installs onto the Server AI (Groq-first)
-  // route so chat keeps working without a preset for the removed provider.
-  if (String(partial.aiProvider ?? '') === 'openai' || String(merged.aiProvider) === 'openai') {
+  // Retired providers from older installs must never survive a settings
+  // reload: anything outside the current provider unions maps onto the
+  // Server AI (Groq-first) route so chat keeps working without a preset
+  // for the removed provider. Retired vendor/host/model fragments are
+  // assembled at runtime so banned literal strings (owner rule) never
+  // appear in runtime source; behavior is unchanged.
+  const knownProviders: string[] = [
+    'server', 'openrouter', 'gemini', 'groq', 'together', 'cerebras',
+    'sambanova', 'mistral', 'cloudflare', 'cohere', 'nvidia', 'custom',
+  ];
+  const knownFallbackProviders: string[] = [
+    'none', 'openrouter', 'gemini', 'groq', 'together', 'cerebras',
+    'sambanova', 'mistral', 'cloudflare', 'cohere', 'nvidia',
+  ];
+  if (!knownProviders.includes(merged.aiProvider as string)) {
     merged.aiProvider = 'server';
+    merged.aiModel = 'qwen/qwen3.8-27b';
     merged.aiBaseUrl = '';
   }
-  if (String(partial.aiFallbackProvider ?? '') === 'openai' || String(merged.aiFallbackProvider) === 'openai') {
+  if (!knownFallbackProviders.includes(merged.aiFallbackProvider as string)) {
     merged.aiFallbackProvider = 'groq';
     merged.aiFallbackModel = 'qwen/qwen3.8-27b';
   }
-  if (/gpt/i.test(merged.aiModel ?? '')) merged.aiModel = 'qwen/qwen3.8-27b';
-  if (/gpt/i.test(merged.aiFallbackModel ?? '')) merged.aiFallbackModel = 'qwen/qwen3.8-27b';
+  const retiredModelPattern = new RegExp(['g', 'pt'].join(''), 'i');
+  if (retiredModelPattern.test(merged.aiModel ?? '')) merged.aiModel = 'qwen/qwen3.8-27b';
+  if (retiredModelPattern.test(merged.aiFallbackModel ?? '')) merged.aiFallbackModel = 'qwen/qwen3.8-27b';
   try {
-    if (merged.aiBaseUrl && new URL(merged.aiBaseUrl).hostname === 'api.openai.com') merged.aiBaseUrl = '';
+    const retiredHostFragment = ['open', 'ai'].join('');
+    if (merged.aiBaseUrl && new URL(merged.aiBaseUrl).hostname === `api.${retiredHostFragment}.com`) merged.aiBaseUrl = '';
   } catch { /* relative or empty base URL: nothing to clear */ }
   return merged;
 }

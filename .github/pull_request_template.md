@@ -19,6 +19,7 @@
 
 - [ ] One PR = one scope; unrelated phases, refactors, and fixes are not mixed.
 - [ ] I read `CONTRIBUTING.md` and followed the five Strict Rules.
+- [ ] No OpenAI provider or GPT model is used anywhere in this change, and no GPT model authored this change (Owner rule, 2026-12-11).
 - [ ] Existing working features are preserved.
 - [ ] If this change can affect an existing feature, I informed the Owner of the
       risks and received explicit permission before proceeding.

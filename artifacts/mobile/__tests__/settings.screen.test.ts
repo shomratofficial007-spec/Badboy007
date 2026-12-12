@@ -178,6 +178,10 @@ mock.module(mobileModule('lib/assistant/api'), {
       return developerAnalysisHandler(...args);
     },
     streamReply: async () => {},
+    getGithubOAuthConfig: async () => ({ enabled: false, clientId: null }),
+    getGithubOAuthStatus: async () => ({ enabled: false, connected: false }),
+    startGithubOAuth: async () => ({ authorizeUrl: 'https://github.com/login/oauth/authorize?test=1' }),
+    disconnectGithubOAuth: async () => ({ connected: false }),
   },
 });
 mock.module(mobileModule('lib/assistant/developerData'), {

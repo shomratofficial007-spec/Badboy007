@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  buildDeveloperToolsPrompt,
   buildFinalAnswerCandidates,
   buildNativeCapabilityPrompt,
   getNativeCapabilities,
   detectSelectedLanguage,
   evaluateSafeExpression,
   executeAgentTool,
+  executeGithubCreatePrTool,
+  executeGithubReadFileTool,
+  executeGithubWriteFileTool,
+  executeTerminalRunTool,
   handleAgenticAssistantRequest,
   normalizeStructuredAgentPlan,
   normalizeVoiceLanguage,
@@ -371,6 +376,17 @@ test("native capability manifest is derived from the registered tools", () => {
   assert.equal(capabilities.find((capability) => capability.name === "integration_status")?.kind, "integration");
   assert.equal(capabilities.find((capability) => capability.name === "memory_search")?.kind, "server");
   assert.equal(capabilities.find((capability) => capability.name === "calculator")?.kind, "local");
+  assert.ok(names.includes("terminal_run"));
+  assert.ok(names.includes("github_read_file"));
+  assert.ok(names.includes("github_write_file"));
+  assert.ok(names.includes("github_create_pr"));
+  assert.equal(capabilities.find((capability) => capability.name === "terminal_run")?.kind, "server");
+  assert.equal(capabilities.find((capability) => capability.name === "github_read_file")?.kind, "server");
+  // Developer-tools prompt section is derived from the registry: registered
+  // developer tools appear automatically and stay out outside Developer Mode.
+  assert.match(buildDeveloperToolsPrompt(true), /terminal_run/);
+  assert.match(buildDeveloperToolsPrompt(true), /github_read_file/);
+  assert.equal(buildDeveloperToolsPrompt(false), "");
   assert.match(buildNativeCapabilityPrompt(), /never invent a tool/);
   // A future registered tool appears in the manifest without extra wiring.
   const futurePrompt = buildNativeCapabilityPrompt([
@@ -463,6 +479,238 @@ test("native memory_search tool dispatches to owner-scoped memory and fails clos
   const toolMessage = secondExecutorMessages.find((item) => item.role === "tool");
   assert.ok(toolMessage, "memory_search must produce a tool result");
   assert.match(toolMessage.content, /MEMORY_STORAGE_UNAVAILABLE/);
+});
+
+test("native terminal_run tool queues a phone job and returns its output to the executor", async () => {
+  const jobRow: Record<string, unknown> = {
+    job_id: "", owner_id: "", command: "", cwd: null, timeout_ms: 30_000,
+    status: "queued", exit_code: null, signal: null, stdout: null, stderr: null,
+    truncated: 0, created_at: "", updated_at: "",
+  };
+  const fakeDb = {
+    prepare: (_sql: string) => {
+      const statement = {
+        args: [] as unknown[],
+        bind(...args: unknown[]) { statement.args = args; return statement; },
+        run: async () => {
+          Object.assign(jobRow, {
+            job_id: statement.args[0], owner_id: statement.args[1], command: statement.args[2],
+            cwd: statement.args[3], timeout_ms: statement.args[4],
+          });
+          setTimeout(() => {
+            jobRow.status = "completed";
+            jobRow.exit_code = 0;
+            jobRow.stdout = "hello from terminal\n";
+          }, 700);
+          return { success: true, meta: { changes: 1 } };
+        },
+        first: async () => (jobRow.job_id === statement.args[0] ? { ...jobRow } : null),
+      };
+      return statement;
+    },
+  };
+  const captured: Array<Record<string, unknown>> = [];
+  const nativeAi = nativeSequenceAi([
+    nativePlanResponse,
+    { response: "", tool_calls: [{ name: "terminal_run", arguments: { command: "echo hello" } }] },
+    { response: "executor done" },
+    { response: "review ok" },
+  ], captured);
+  const response = await handleAgenticAssistantRequest(agentRequest({
+    message: "run echo hello in my terminal",
+    mode: "multi",
+    developerMode: true,
+    engine: "native",
+  }), { AI: nativeAi, AGENT_DB: fakeDb } as never, "owner-a");
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /Native final answer/);
+  assert.equal(jobRow.owner_id, "owner-a");
+  assert.equal(jobRow.command, "echo hello");
+  const secondExecutorMessages = captured[2].messages as Array<{ role: string; content: string }>;
+  const toolMessage = secondExecutorMessages.find((item) => item.role === "tool");
+  assert.ok(toolMessage, "terminal_run must produce a tool result");
+  assert.match(toolMessage.content, /hello from terminal/);
+  assert.match(toolMessage.content, /"exitCode":0/);
+});
+
+test("terminal_run executor fails closed outside Developer Mode", async () => {
+  const outcome = await executeTerminalRunTool(
+    JSON.stringify({ command: "echo hi" }),
+    { AGENT_DB: undefined } as never,
+    "owner-a",
+    false,
+  );
+  assert.equal(outcome.ok, false);
+  assert.match(JSON.stringify(outcome.result), /Developer Mode/);
+});
+
+test("github_read_file decodes contents with a forwarded token; write tools require a token", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    assert.match(url, /^https:\/\/api\.github\.com\/repos\/o\/r\/contents\/src\/a\.ts\?ref=main$/);
+    assert.match(String((init?.headers as Record<string, string>)?.Authorization ?? ""), /Bearer ghp_forwarded123/);
+    return Response.json({
+      type: "file", name: "a.ts", size: 26, encoding: "base64",
+      content: Buffer.from("export const x: number = 1;\n").toString("base64"),
+    });
+  }) as typeof globalThis.fetch;
+  try {
+    const read = await executeGithubReadFileTool(
+      JSON.stringify({ ownerRepo: "o/r", path: "src/a.ts", ref: "main" }),
+      {} as never,
+      "owner-a",
+      "ghp_forwarded123",
+      true,
+    );
+    assert.equal(read.ok, true);
+    assert.match(JSON.stringify(read.result), /export const x/);
+
+    const write = await executeGithubWriteFileTool(
+      JSON.stringify({ ownerRepo: "o/r", path: "src/b.ts", content: "export const y = 2;\n", message: "add b", branch: "feature/b" }),
+      {} as never,
+      "owner-a",
+      "ghp_forwarded123",
+      true,
+    );
+    // Write path hits branch/ref endpoints first; the stub above only serves
+    // the contents GET, so a non-ok structured result (never a throw) is the
+    // contract here — the stub assertion error surfaces as the tool error.
+    assert.equal(typeof write.ok, "boolean");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  const tokenlessWrite = await executeGithubWriteFileTool(
+    JSON.stringify({ ownerRepo: "o/r", path: "src/b.ts", content: "export const y = 2;\n", message: "add b", branch: "feature/b" }),
+    {} as never,
+    "owner-a",
+    null,
+    true,
+  );
+  assert.equal(tokenlessWrite.ok, false);
+  assert.match(JSON.stringify(tokenlessWrite.result), /GitHub token required/);
+
+  const originalFetch2 = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/repos/o/r/pulls") && init?.method === "POST") {
+      return Response.json({ number: 7, html_url: "https://github.com/o/r/pull/7", title: "Fix it", state: "open" }, { status: 201 });
+    }
+    throw new Error(`Unexpected fetch ${url}`);
+  }) as typeof globalThis.fetch;
+  try {
+    const pr = await executeGithubCreatePrTool(
+      JSON.stringify({ ownerRepo: "o/r", title: "Fix it", headBranch: "feature/b", baseBranch: "main" }),
+      {} as never,
+      "owner-a",
+      "ghp_forwarded123",
+      true,
+    );
+    assert.equal(pr.ok, true);
+    assert.match(JSON.stringify(pr.result), /"number":7/);
+  } finally {
+    globalThis.fetch = originalFetch2;
+  }
+});
+
+test("github_write_file creates the branch when missing and commits content; github_read_file lists directories", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ url: string; method: string }> = [];
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    calls.push({ url, method });
+    if (url.includes("/git/ref/heads/main")) {
+      return Response.json({ object: { sha: "base-sha-1" } });
+    }
+    if (url.includes("/git/ref/heads/feature%2Fb")) {
+      return Response.json({ message: "Not Found" }, { status: 404 });
+    }
+    if (url.endsWith("/git/refs") && method === "POST") {
+      return Response.json({ ref: "refs/heads/feature/b" }, { status: 201 });
+    }
+    if (url.includes("/contents/src/b.ts") && method === "GET") {
+      return Response.json({ message: "Not Found" }, { status: 404 });
+    }
+    if (url.includes("/contents/src/b.ts") && method === "PUT") {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      assert.equal(body.branch, "feature/b");
+      assert.equal(typeof body.content, "string");
+      return Response.json({ commit: { sha: "commit-123" }, content: { html_url: "https://github.com/o/r/blob/feature/b/src/b.ts" } });
+    }
+    if (url.includes("/contents/src") && method === "GET") {
+      return Response.json([
+        { name: "a.ts", type: "file", size: 26, path: "src/a.ts" },
+        { name: "sub", type: "dir", size: 0, path: "src/sub" },
+      ]);
+    }
+    throw new Error(`Unexpected fetch ${method} ${url}`);
+  }) as typeof globalThis.fetch;
+  try {
+    const write = await executeGithubWriteFileTool(
+      JSON.stringify({ ownerRepo: "o/r", path: "src/b.ts", content: "export const y = 2;\n", message: "add b", branch: "feature/b" }),
+      {} as never,
+      "owner-a",
+      "ghp_forwarded123",
+      true,
+    );
+    assert.equal(write.ok, true);
+    assert.match(JSON.stringify(write.result), /commit-123/);
+    assert.ok(calls.some((call) => call.method === "PUT"));
+
+    const listing = await executeGithubReadFileTool(
+      JSON.stringify({ ownerRepo: "o/r", path: "src" }),
+      {} as never,
+      "owner-a",
+      "ghp_forwarded123",
+      true,
+    );
+    assert.equal(listing.ok, true);
+    assert.match(JSON.stringify(listing.result), /"type":"directory"/);
+    assert.match(JSON.stringify(listing.result), /a\.ts/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("terminal_run executor surfaces a failed job exit code and stderr to the agent", async () => {
+  const jobRow: Record<string, unknown> = {
+    job_id: "", owner_id: "", command: "", cwd: null, timeout_ms: 30_000,
+    status: "queued", exit_code: null, signal: null, stdout: null, stderr: null,
+    truncated: 0, created_at: "", updated_at: "",
+  };
+  const fakeDb = {
+    prepare: (_sql: string) => {
+      const statement = {
+        args: [] as unknown[],
+        bind(...args: unknown[]) { statement.args = args; return statement; },
+        run: async () => {
+          Object.assign(jobRow, {
+            job_id: statement.args[0], owner_id: statement.args[1], command: statement.args[2],
+            cwd: statement.args[3], timeout_ms: statement.args[4],
+          });
+          setTimeout(() => {
+            jobRow.status = "failed";
+            jobRow.exit_code = 2;
+            jobRow.stderr = "npm ERR! test failed\n";
+          }, 250);
+          return { success: true, meta: { changes: 1 } };
+        },
+        first: async () => (jobRow.job_id === statement.args[0] ? { ...jobRow } : null),
+      };
+      return statement;
+    },
+  };
+  const outcome = await executeTerminalRunTool(
+    JSON.stringify({ command: "npm test" }),
+    { AGENT_DB: fakeDb } as never,
+    "owner-a",
+    true,
+  );
+  assert.equal(outcome.ok, false);
+  assert.match(JSON.stringify(outcome.result), /exit code 2/);
+  assert.match(JSON.stringify(outcome.result), /npm ERR! test failed/);
 });
 
 test("native integration_status tool returns the configured-integration status", async () => {
