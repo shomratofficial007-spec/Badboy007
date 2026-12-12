@@ -10,6 +10,7 @@ import { LanguageRouter } from '../router.ts';
 import { runPipeline } from '../pipeline.ts';
 import { LocalExecutor } from '../executor.ts';
 import { dockerRunArgv, shellQuote } from '../docker.ts';
+import { assessDockerReport, dockerLanguages, selectDockerLanguages } from '../docker-test.ts';
 
 const config = await loadLanguagesConfig();
 const router = new LanguageRouter(config);
@@ -341,6 +342,55 @@ languages:
 
   it('allows case-variant extensions owned by the same language (R .R/.r)', () => {
     expect(() => parseLanguagesConfig(base.replace('extensions: [".sample"]', 'extensions: [".Sample", ".sample"]'))).not.toThrow();
+  });
+});
+
+describe('docker test selection', () => {
+  it('defaults to the fast subset of small-image languages', () => {
+    const selected = selectDockerLanguages(config, []);
+    expect(selected.map((language) => language.id)).toEqual(['bash', 'lua', 'ruby', 'quasar', 'linguine']);
+  });
+
+  it('selects every Docker fallback language with --all and excludes local-only ones', () => {
+    const selected = selectDockerLanguages(config, ['--all']);
+    expect(selected.map((language) => language.id)).toEqual(dockerLanguages(config).map((l) => l.id));
+    expect(selected.length).toBe(19);
+    for (const id of ['glp', 'ion', 'pluto', 'vale', 'hylo', 'jai', 'hoon']) {
+      expect(selected.some((language) => language.id === id)).toBe(false);
+    }
+  });
+
+  it('rejects unknown languages and local-only languages explicitly', () => {
+    expect(() => selectDockerLanguages(config, ['nope'])).toThrow(/Unknown language/);
+    expect(() => selectDockerLanguages(config, ['jai'])).toThrow(/no Docker fallback/);
+    expect(() => selectDockerLanguages(config, ['--all', 'bash'])).toThrow(/cannot be combined/);
+  });
+
+  it('assesses Solidity by build and other languages by build+run', () => {
+    const stage = (name: string, status: 'passed' | 'failed' | 'unsupported' | 'skipped') =>
+      ({ stage: name, status, executor: 'docker' as const, durationMs: 1, diagnostics: [] });
+    const report = (stages: ReturnType<typeof stage>[]) =>
+      ({
+        ok: true,
+        language: 'x',
+        languageName: 'X',
+        detection: { language: 'x', confidence: 1, reason: '', candidates: [] },
+        stages,
+        diagnostics: [],
+      }) as never;
+
+    const solidity = config.languages.find((l) => l.id === 'solidity')!;
+    expect(
+      assessDockerReport(solidity, report([stage('build', 'passed'), stage('run', 'unsupported')])).ok,
+    ).toBe(true);
+
+    const bash = config.languages.find((l) => l.id === 'bash')!;
+    expect(
+      assessDockerReport(bash, report([stage('build', 'unsupported'), stage('run', 'passed')])).ok,
+    ).toBe(true);
+    expect(
+      assessDockerReport(bash, report([stage('build', 'unsupported'), stage('run', 'failed')])).ok,
+    ).toBe(false);
   });
 });
 

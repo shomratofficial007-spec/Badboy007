@@ -15,6 +15,7 @@
     "multilang:list": "node --experimental-strip-types --no-warnings src/multilang/cli.ts list",
     "multilang:typecheck": "tsc --noEmit -p tsconfig.multilang.json",
     "multilang:test": "vitest run src/multilang/tests",
+    "multilang:docker-test": "node --experimental-strip-types --no-warnings src/multilang/docker-test.ts",
     "test:vitest": "vitest run"
   },
   "private": true,

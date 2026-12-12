@@ -150,6 +150,41 @@ Behaviour:
 - Transpilation-first languages (`quasar`, `linguine`) generate a local
   deterministic subset and then run it with `python3` (local or Docker).
 
+## Docker testing (PC / CI)
+
+`src/multilang/docker-test.ts` runs hello samples inside real containers:
+
+```sh
+# Prerequisites: Docker CLI on PATH and a running daemon
+docker info
+
+# Fast subset (small images): bash, lua, ruby, quasar, linguine
+pnpm multilang:docker-test
+
+# Specific languages
+pnpm multilang:docker-test -- bash lua gleam
+
+# Everything with a Docker fallback (19 languages; slow, needs network)
+pnpm multilang:docker-test -- --all
+```
+
+Notes:
+
+- Exit code `2` means Docker is unavailable or the arguments are wrong;
+  the script prints the exact remedy. Exit `1` means a container run failed.
+- Images are pulled on first use (several GB total for `--all`); cached
+  images make later runs much faster. `MULTILANG_DOCKER_TIMEOUT_MS` can
+  raise the per-command timeout (default 15 minutes).
+- Network is allowed inside the container only for languages whose registry
+  entry needs it (package installs, source builds).
+- Solidity passes on `build` alone; its `run` is unsupported without a test
+  function. The 7 local-only languages (`glp`, `ion`, `pluto`, `vale`,
+  `hylo`, `jai`, `hoon`) have no Docker image and are skipped by selection.
+- GitHub Actions runs the same script via `.github/workflows/multilang-docker.yml`:
+  fast subset on multilang-related pull requests, full suite weekly and on
+  manual dispatch. The Android/proot host has no Docker daemon, so there the
+  script exits with code `2` and instructions instead of pretending to run.
+
 ## Honest limitations
 
 - Gleam projects download `gleam_stdlib` from Hex; the generated `gleam.toml`
@@ -172,8 +207,9 @@ Behaviour:
 - `qasida` is pinned to `qasida==2.4.0`; newer releases may add CLI flags.
 - `synoema` upstream was not reachable during verification, so its CLI behavior
   is documented from the existing registry and adapter only.
-- Dockerd is usually unavailable in this environment; Docker tests cover argv
-  construction and gating, not a real container run.
+- Dockerd is usually unavailable on the Android/proot host; the vitest suite
+  covers Docker argv construction and gating, while real container runs use
+  `src/multilang/docker-test.ts` on a PC or GitHub Actions (see above).
 - Source-only detection is heuristic: a bare `println("Hello")` with no
   filename, shebang or distinctive markers is genuinely ambiguous between
   several languages, so pass `--lang` or a filename for those.

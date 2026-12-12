@@ -1,0 +1,70 @@
+name: Multilang Docker
+
+# Real container execution test for the 26-language registry.
+# - pull_request (multilang paths only): fast subset (small images)
+# - workflow_dispatch: choose fast or all
+# - schedule (weekly, default branch only): full suite
+# This workflow is intentionally separate from ci.yml so slow image pulls
+# and source builds never block the required checks.
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "Which Docker languages to run"
+        required: true
+        default: fast
+        type: choice
+        options:
+          - fast
+          - all
+  schedule:
+    - cron: "17 6 * * 1"
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "src/multilang/**"
+      - "config/languages.yaml"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/multilang-docker.yml"
+
+concurrency:
+  group: multilang-docker-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  multilang-docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10.8.1
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Select suite
+        id: suite
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.suite }}" = "all" ]; then
+            echo "args=--all" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Verify Docker daemon
+        run: docker info --format '{{.ServerVersion}}'
+      - name: Run multilang Docker test
+        env:
+          MULTILANG_DOCKER_TIMEOUT_MS: "1200000"
+        run: node --experimental-strip-types --no-warnings src/multilang/docker-test.ts ${{ steps.suite.outputs.args }}
