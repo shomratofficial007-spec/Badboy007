@@ -10,7 +10,7 @@ import { LanguageRouter } from '../router.ts';
 import { runPipeline } from '../pipeline.ts';
 import { LocalExecutor } from '../executor.ts';
 import { dockerRunArgv, shellQuote } from '../docker.ts';
-import { assessDockerReport, dockerLanguages, selectDockerLanguages } from '../docker-test.ts';
+import { assessDockerReport, dockerLanguages, parseRetryLimit, selectDockerLanguages } from '../docker-test.ts';
 
 const config = await loadLanguagesConfig();
 const router = new LanguageRouter(config);
@@ -364,6 +364,15 @@ describe('docker test selection', () => {
     expect(() => selectDockerLanguages(config, ['nope'])).toThrow(/Unknown language/);
     expect(() => selectDockerLanguages(config, ['jai'])).toThrow(/no Docker fallback/);
     expect(() => selectDockerLanguages(config, ['--all', 'bash'])).toThrow(/cannot be combined/);
+  });
+
+  it('clamps the auto-retry limit for transient Docker failures', () => {
+    expect(parseRetryLimit(undefined)).toBe(1);
+    expect(parseRetryLimit('0')).toBe(0);
+    expect(parseRetryLimit('2')).toBe(2);
+    expect(parseRetryLimit('99')).toBe(3);
+    expect(parseRetryLimit('-5')).toBe(0);
+    expect(parseRetryLimit('junk')).toBe(1);
   });
 
   it('assesses Solidity by build and other languages by build+run', () => {

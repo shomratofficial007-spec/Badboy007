@@ -175,15 +175,20 @@ Notes:
 - Images are pulled on first use (several GB total for `--all`); cached
   images make later runs much faster. `MULTILANG_DOCKER_TIMEOUT_MS` can
   raise the per-command timeout (default 15 minutes).
+- Transient failures auto-recover: the script waits for a booting daemon,
+  and a failed language is retried once after re-pulling its image
+  (`MULTILANG_DOCKER_RETRIES` controls this, default 1, max 3). A
+  deterministic registry/code bug still fails loudly after the retries.
 - Network is allowed inside the container only for languages whose registry
   entry needs it (package installs, source builds).
 - Solidity passes on `build` alone; its `run` is unsupported without a test
   function. The 7 local-only languages (`glp`, `ion`, `pluto`, `vale`,
   `hylo`, `jai`, `hoon`) have no Docker image and are skipped by selection.
 - GitHub Actions runs the same script via `.github/workflows/multilang-docker.yml`:
-  fast subset on multilang-related pull requests, full suite weekly and on
-  manual dispatch. The Android/proot host has no Docker daemon, so there the
-  script exits with code `2` and instructions instead of pretending to run.
+  fast subset on multilang-related pull requests, full suite roughly every
+  15 days (1st and 16th) and on manual dispatch. The Android/proot host has
+  no Docker daemon, so there the script exits with code `2` and instructions
+  instead of pretending to run.
 
 ## Honest limitations
 

@@ -110,16 +110,27 @@ async function preflightDocker(executor: LocalExecutor): Promise<void> {
       'Docker CLI not found on PATH. Install Docker Engine (Linux) or Docker Desktop (Windows/macOS), then re-run.',
     );
   }
-  const info = await executor.run(['docker', 'info', '--format', '{{.ServerVersion}}'], {
-    cwd: process.cwd(),
-    timeoutMs: 15_000,
-    maxOutputBytes: 4096,
-  });
-  if (info.exitCode !== 0) {
-    throw new DockerTestUsageError(
-      'Docker daemon is not reachable (`docker info` failed). Start Docker Engine / Docker Desktop and re-run.',
-    );
+  // Docker Desktop / a freshly booted daemon can take a few seconds to
+  // accept connections; poll briefly instead of failing the first attempt.
+  for (let attempt = 1; attempt <= 6; attempt += 1) {
+    const info = await executor.run(['docker', 'info', '--format', '{{.ServerVersion}}'], {
+      cwd: process.cwd(),
+      timeoutMs: 15_000,
+      maxOutputBytes: 4096,
+    });
+    if (info.exitCode === 0) return;
+    if (attempt < 6) await new Promise((resolve) => setTimeout(resolve, 5_000));
   }
+  throw new DockerTestUsageError(
+    'Docker daemon is not reachable (`docker info` failed after waiting ~30s). Start Docker Engine / Docker Desktop and re-run.',
+  );
+}
+
+/** Extra attempts after a failed run (default 1, clamped to 0..3). */
+export function parseRetryLimit(value: string | undefined): number {
+  const parsed = Number(value ?? '1');
+  if (!Number.isFinite(parsed)) return 1;
+  return Math.min(3, Math.max(0, Math.floor(parsed)));
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -135,6 +146,7 @@ async function main(argv: string[]): Promise<number> {
   await preflightDocker(executor);
 
   const timeoutMs = Number(process.env.MULTILANG_DOCKER_TIMEOUT_MS ?? 900_000);
+  const maxRetries = parseRetryLimit(process.env.MULTILANG_DOCKER_RETRIES);
   process.stdout.write(
     `Docker execution test: ${selected.length} language(s): ${selected.map((l) => l.id).join(', ')}\n`,
   );
@@ -142,17 +154,37 @@ async function main(argv: string[]): Promise<number> {
   let passed = 0;
   const failures: string[] = [];
   for (const language of selected) {
-    const report = await runPipeline(
-      { language: language.id, stages: ['build', 'run'] },
-      {
-        config,
-        mode: 'docker',
-        executor,
-        timeoutMs,
-        allowNetwork: dockerNetworkRequired(language.docker),
-      },
-    );
-    const assessment = assessDockerReport(language, report);
+    const runOnce = (): Promise<PipelineReport> =>
+      runPipeline(
+        { language: language.id, stages: ['build', 'run'] },
+        {
+          config,
+          mode: 'docker',
+          executor,
+          timeoutMs,
+          allowNetwork: dockerNetworkRequired(language.docker),
+        },
+      );
+
+    let report = await runOnce();
+    let assessment = assessDockerReport(language, report);
+    // Transient failures (registry/network flakes, cold image cache) get an
+    // automatic second chance: re-pull the image, then re-run the pipeline.
+    // A deterministic code/registry bug still fails after the retries, and
+    // both attempts are visible in the output.
+    for (let attempt = 0; !assessment.ok && attempt < maxRetries; attempt += 1) {
+      process.stdout.write(
+        `RETRY ${language.id.padEnd(12)} attempt ${attempt + 2} after re-pulling ${language.docker.image}\n`,
+      );
+      await executor.run(['docker', 'pull', language.docker.image], {
+        cwd: process.cwd(),
+        timeoutMs: Math.min(timeoutMs, 600_000),
+        maxOutputBytes: 4096,
+        ...(dockerNetworkRequired(language.docker) ? { network: true } : {}),
+      });
+      report = await runOnce();
+      assessment = assessDockerReport(language, report);
+    }
     if (assessment.ok) {
       passed += 1;
       process.stdout.write(`PASS ${language.id.padEnd(12)} ${assessment.detail}\n`);

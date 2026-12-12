@@ -3,7 +3,7 @@ name: Multilang Docker
 # Real container execution test for the 26-language registry.
 # - pull_request (multilang paths only): fast subset (small images)
 # - workflow_dispatch: choose fast or all
-# - schedule (weekly, default branch only): full suite
+# - schedule (twice monthly on the 1st and 16th, default branch only): full suite
 # This workflow is intentionally separate from ci.yml so slow image pulls
 # and source builds never block the required checks.
 
@@ -19,9 +19,10 @@ on:
           - fast
           - all
   schedule:
-    # Weekly full Docker suite (Mondays 06:17 UTC); active once this workflow
-    # reaches the default branch. Manual runs: Actions tab -> Multilang Docker.
-    - cron: "17 6 * * 1"
+    # Full Docker suite roughly every 15 days (1st and 16th, 06:17 UTC);
+    # active once this workflow reaches the default branch.
+    # Manual runs: Actions tab -> Multilang Docker.
+    - cron: "17 6 1,16 * *"
   pull_request:
     types: [opened, synchronize, reopened]
     paths:
@@ -55,7 +56,8 @@ jobs:
           node-version: 22
           cache: pnpm
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: |
+          pnpm install --frozen-lockfile || { echo "Install failed, retrying once..."; sleep 10; pnpm install --frozen-lockfile; }
       - name: Select suite
         id: suite
         run: |
