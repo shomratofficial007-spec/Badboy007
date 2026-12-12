@@ -1,0 +1,957 @@
+# Badboy AI — multi-language code generation, validation and execution registry.
+#
+# This file is the single source of truth for the LanguageRouter and every
+# adapter. Commands are argv arrays (never shell strings) so the executor can
+# run them without a shell. {file}, {out}, {project} and {transpiled} are
+# replaced by the pipeline with absolute paths inside the job workdir.
+#
+# Rules:
+#   * Only documented CLI commands are allowed here.
+#   * A language with a usable toolchain must use Docker/transpilation as a
+#     fallback. Closed-source or research languages may be validator-only
+#     (`fallback.order: [local]` with an empty `docker.image`); the pipeline
+#     then reports toolchain_unavailable instead of inventing a command.
+#   * Secrets are never stored in this file or in generated code.
+#
+# The file is parsed with the `yaml` package and validated strictly by
+# src/multilang/config.ts. See docs/MULTILANG.md for the support matrix.
+
+version: 1
+
+defaults:
+  timeoutMs: 120000
+  maxOutputBytes: 65536
+  maxSourceBytes: 262144
+  network: false
+  sandbox: true
+
+languages:
+  - id: csharp
+    name: "C# (.NET)"
+    family: compiled
+    status: stable
+    extensions: [".cs", ".csx"]
+    shebangs: []
+    markers: ["using System;", "namespace ", "public class ", "internal class "]
+    entrypoint: "Program.cs"
+    toolchain:
+      binaries: ["dotnet"]
+      versionArgs: ["dotnet", "--version"]
+      install: "https://dotnet.microsoft.com/download"
+    commands:
+      syntax:
+        argv: ["dotnet", "build", "--nologo", "--verbosity", "quiet"]
+      build:
+        argv: ["dotnet", "build", "--nologo", "--verbosity", "quiet"]
+      run:
+        argv: ["dotnet", "run", "--no-build"]
+      lint:
+        argv: ["dotnet", "format", "--verify-no-changes", "--no-restore"]
+      test:
+        argv: ["dotnet", "test", "--nologo"]
+    optional: [lint, test]
+    docker:
+      image: "mcr.microsoft.com/dotnet/sdk:8.0"
+      network: false
+      setup: []
+    fallback:
+      order: [local, docker]
+      notes: "The SDK image already contains the compiler and runtime."
+    docs:
+      - "https://learn.microsoft.com/dotnet/core/tools/dotnet-build"
+      - "https://learn.microsoft.com/dotnet/core/tools/dotnet-run"
+    limits:
+      - "The adapter writes a minimal SDK-style .csproj; a repository that pins a different TargetFramework must provide its own project file."
+
+  - id: ruby
+    name: "Ruby"
+    family: interpreted
+    status: stable
+    extensions: [".rb", ".rake"]
+    shebangs: ["ruby"]
+    markers: ["def ", "require '", "require \""]
+    entrypoint: "main.rb"
+    toolchain:
+      binaries: ["ruby"]
+      versionArgs: ["ruby", "--version"]
+      install: "https://www.ruby-lang.org/en/documentation/installation/"
+    commands:
+      syntax:
+        argv: ["ruby", "-c", "{file}"]
+      run:
+        argv: ["ruby", "{file}"]
+      lint:
+        argv: ["rubocop", "{file}"]
+      test:
+        argv: ["ruby", "{file}"]
+    optional: [lint]
+    runWithBundler:
+      argv: ["bundle", "exec", "ruby", "{file}"]
+      requires: ["Gemfile", "bundle"]
+    docker:
+      image: "ruby:3.3-alpine"
+      network: false
+      setup: []
+    fallback:
+      order: [local, docker]
+      notes: "bundle exec is used only when a Gemfile exists and Bundler is installed."
+    docs:
+      - "https://docs.ruby-lang.org/en/master/ruby.html"
+      - "https://bundler.io/man/bundle-exec.1.html"
+    limits:
+      - "Native gems need a matching platform image; the default Docker image is Alpine."
+      - "RuboCop is optional and is never required for a successful run."
+
+  - id: solidity
+    name: "Solidity"
+    family: compiled
+    status: stable
+    extensions: [".sol"]
+    shebangs: []
+    markers: ["pragma solidity", "// SPDX-License-Identifier:", "contract ", "library "]
+    entrypoint: "src/Hello.sol"
+    toolchain:
+      binaries: ["forge"]
+      versionArgs: ["forge", "--version"]
+      install: "https://book.getfoundry.sh/getting-started/installation"
+    commands:
+      build:
+        argv: ["forge", "build"]
+      run:
+        argv: ["forge", "test", "-vv"]
+      lint:
+        argv: ["forge", "fmt", "--check"]
+      test:
+        argv: ["forge", "test", "-vv"]
+    optional: [lint]
+    docker:
+      image: "ghcr.io/foundry-rs/foundry:stable"
+      network: false
+      setup: []
+    fallback:
+      order: [local, docker]
+      notes: "A contract has no standalone process; run means forge test against the contract harness."
+    docs:
+      - "https://docs.soliditylang.org/en/latest/using-the-compiler.html"
+      - "https://book.getfoundry.sh/reference/forge/forge-build"
+    limits:
+      - "Deployment to a live chain is out of scope; only compile and local EVM tests run."
+      - "forge-std is not downloaded automatically; tests must use only local Solidity or provide dependencies."
+
+  - id: bash
+    name: "Bash / Shell"
+    family: interpreted
+    status: stable
+    extensions: [".sh", ".bash"]
+    shebangs: ["bash", "sh", "dash"]
+    markers: ["set -euo pipefail", "#!/usr/bin/env bash", "#!/bin/bash"]
+    entrypoint: "main.sh"
+    toolchain:
+      binaries: ["bash"]
+      versionArgs: ["bash", "--version"]
+      install: "https://www.gnu.org/software/bash/"
+    commands:
+      syntax:
+        argv: ["bash", "-n", "{file}"]
+      run:
+        argv: ["bash", "{file}"]
+      lint:
+        argv: ["shellcheck", "{file}"]
+      test:
+        argv: ["bash", "{file}"]
+    optional: [lint]
+    docker:
+      image: "bash:5.2"
+      network: false
+      setup: []
+    fallback:
+      order: [local, docker]
+      notes: "Generated scripts start with set -euo pipefail unless the source already sets it."
+    docs:
+      - "https://www.gnu.org/software/bash/manual/bash.html"
+      - "https://github.com/koalaman/shellcheck"
+    limits:
+      - "ShellCheck is optional; bash -n is the mandatory syntax gate."
+      - "Scripts that need host devices, sudo or network access are rejected by the sandbox policy."
+
+  - id: r
+    name: "R"
+    family: interpreted
+    status: stable
+    extensions: [".R", ".r"]
+    shebangs: ["Rscript"]
+    markers: ["<-", "library(", "require("]
+    entrypoint: "main.R"
+    toolchain:
+      binaries: ["Rscript"]
+      versionArgs: ["Rscript", "--version"]
+      install: "https://cran.r-project.org/"
+    commands:
+      syntax:
+        argv: ["Rscript", "-e", "parse(file='{file}')"]
+      run:
+        argv: ["Rscript", "{file}"]
+      lint:
+        argv: ["Rscript", "-e", "lintr::lint('{file}')"]
+      test:
+        argv: ["Rscript", "{file}"]
+    optional: [lint]
+    docker:
+      image: "r-base:4.4.2"
+      network: false
+      setup: []
+    fallback:
+      order: [local, docker]
+      notes: "Base R only; packages such as lintr/testthat are optional and never assumed."
+    docs:
+      - "https://stat.ethz.ch/R-manual/R-devel/library/base/html/parse.html"
+      - "https://cran.r-project.org/manuals.html"
+    limits:
+      - "Extension matching is case-sensitive for .R to avoid stealing .r files from other tools."
+      - "CRAN packages are not installed automatically."
+
+  - id: julia
+    name: "Julia"
+    family: interpreted
+    status: stable
+    extensions: [".jl"]
+    shebangs: ["julia"]
+    markers: ["using ", "function ", "end"]
+    entrypoint: "main.jl"
+    toolchain:
+      binaries: ["julia"]
+      versionArgs: ["julia", "--version"]
+      install: "https://julialang.org/downloads/"
+    commands:
+      prepare:
+        - argv: ["julia", "--project=.", "-e", "using Pkg; Pkg.instantiate()"]
+      syntax:
+        argv: ["julia", "--project=.", "-e", "Meta.parseall(read(\"{file}\", String))"]
+      run:
+        argv: ["julia", "--project=.", "{file}"]
+      lint:
+        argv: ["julia", "--project=.", "-e", "using JuliaFormatter; format(\".\"; overwrite=false)"]
+      test:
+        argv: ["julia", "--project=.", "-e", "using Pkg; Pkg.test()"]
+    optional: [lint, test]
+    docker:
+      image: "julia:1.11"
+      network: false
+      setup: []
+    fallback:
+      order: [local, docker]
+      notes: "A minimal Project.toml is generated when the workdir has none."
+    docs:
+      - "https://docs.julialang.org/en/v1/manual/getting-started/"
+      - "https://pkgdocs.julialang.org/v1/"
+    limits:
+      - "Pkg.test requires a test/runtests.jl suite; without one the stage is skipped, not faked."
+
+  - id: objective-c
+    name: "Objective-C"
+    family: compiled
+    status: stable
+    extensions: [".m", ".mm"]
+    shebangs: []
+    markers: ["#import <Foundation/Foundation.h>", "@interface ", "@implementation ", "@autoreleasepool"]
+    entrypoint: "main.m"
+    toolchain:
+      binaries: ["clang"]
+      versionArgs: ["clang", "--version"]
+      install: "https://clang.llvm.org/get_started.html"
+    commands:
+      build:
+        argv: ["clang", "-fobjc-arc", "-fblocks", "{file}", "-o", "{out}"]
+      run:
+        argv: ["{out}"]
+      test:
+        argv: ["{out}"]
+    optional: [test]
+    docker:
+      image: "ubuntu:24.04"
+      network: true
+      setup:
+        - ["apt-get", "update"]
+        - ["apt-get", "install", "-y", "--no-install-recommends", "clang", "gnustep-devel", "make"]
+    fallback:
+      order: [local, docker]
+      notes: "Local Linux builds need GNUstep; macOS uses the Foundation framework from the SDK."
+    docs:
+      - "https://clang.llvm.org/docs/ObjectiveCLiterals.html"
+      - "https://www.gnustep.org/resources/documentation/Developer/Base/ProgrammingManual/manual_toc.html"
+    limits:
+      - "ARC is mandatory, so manual retain/release code is rejected by the validator."
+      - "Apple-only frameworks (UIKit, AppKit, SwiftUI) are not available in the Linux Docker image."
+      - "The Linux build uses GNUstep; macOS uses -framework Foundation."
+
+  - id: lua
+    name: "Lua"
+    family: interpreted
+    status: stable
+    extensions: [".lua"]
+    shebangs: ["lua"]
+    markers: ["local function", "coroutine.", "require("]
+    entrypoint: "main.lua"
+    toolchain:
+      binaries: ["lua", "luac"]
+      versionArgs: ["lua", "-v"]
+      install: "https://www.lua.org/download.html"
+    commands:
+      syntax:
+        argv: ["luac", "-p", "{file}"]
+      run:
+        argv: ["lua", "{file}"]
+      lint:
+        argv: ["luacheck", "{file}"]
+      test:
+        argv: ["lua", "{file}"]
+    optional: [lint]
+    docker:
+      image: "lua:5.4"
+      network: false
+      setup: []
+    fallback:
+      order: [local, docker]
+      notes: "Coroutines are part of the language runtime and need no extra package."
+    docs:
+      - "https://www.lua.org/manual/5.4/"
+      - "https://www.lua.org/manual/5.4/manual.html#6.2"
+    limits:
+      - "Lua 5.4 is the reference version; LuaJIT-only syntax is not accepted."
+
+  - id: synoema
+    name: "Synoema"
+    family: ai-native
+    status: experimental
+    extensions: [".sno", ".snm", ".snp"]
+    shebangs: []
+    markers: ["main =", "-- "]
+    entrypoint: "main.sno"
+    toolchain:
+      binaries: ["synoema"]
+      versionArgs: ["synoema", "--version"]
+      install: "https://github.com/Delimitter/synoema"
+    commands:
+      run:
+        argv: ["synoema", "run", "{file}"]
+      lint:
+        argv: ["synoema", "typecheck", "{file}"]
+      test:
+        argv: ["synoema", "test", "{file}"]
+    optional: [test]
+    docker:
+      image: "rust:1.85-bookworm"
+      network: true
+      setup:
+        - ["bash", "-lc", "git clone --depth 1 https://github.com/Delimitter/synoema /opt/synoema && cargo install --path /opt/synoema/lang/crates/synoema-repl --locked"]
+    fallback:
+      order: [local, docker]
+      notes: "Synoema is a research prototype. `synoema typecheck` and `synoema test` are documented CLI commands; the adapter never invents flags."
+    validation:
+      entrypointPattern: "^main\\s*="
+      bannedKeywords: ["def ", "return ", "class ", "fn ", "if ", "else "]
+      requireConsistentIndent: true
+      # Tokens per non-comment source line (approx.); warns when a generated
+      # program is unusually chatty for a BPE-optimised language.
+      tokenBudgetRatio: 12
+    docs:
+      - "https://lib.rs/crates/synoema-repl"
+      - "https://libraries.io/npm/synoema-mcp"
+    limits:
+      - "Upstream is a research prototype; syntax and CLI flags may change. Pin a commit in production."
+      - "The JIT backend is reported only when the installed binary supports it."
+      - "Token efficiency is measured with a local approximate tokenizer, not tiktoken."
+      - "There is no official Docker image; the fallback builds the REPL from source in a Rust image."
+
+  - id: turn
+    name: "Turn"
+    family: ai-native
+    status: experimental
+    extensions: [".tn"]
+    shebangs: []
+    markers: ["turn {", "spawn_link", "spawn_each", "infer ", "confidence "]
+    entrypoint: "main.tn"
+    toolchain:
+      binaries: ["turn"]
+      versionArgs: ["turn", "doctor"]
+      install: "cargo install --git https://github.com/ekizito96/Turn turn"
+    commands:
+      run:
+        argv: ["turn", "run", "{file}", "--sandbox"]
+      test:
+        argv: ["turn", "run", "{file}", "--sandbox"]
+    optional: [test]
+    docker:
+      image: "rust:1.85-bookworm"
+      network: true
+      setup:
+        - ["cargo", "install", "--git", "https://github.com/ekizito96/Turn", "turn", "--locked"]
+    fallback:
+      order: [local, docker]
+      notes: "Run uses --sandbox by default because generated agent code must not touch host I/O or identity grants."
+    validation:
+      requireEntrypoint: "turn"
+      forbiddenCredentialPatterns: ["sk-", "sk-ant-", "AIza", "Bearer ", "xoxb-", "ghp_"]
+      requireCapabilityForSecrets: true
+      requireMailboxReceiveForSpawn: true
+    docs:
+      - "https://github.com/ekizito96/Turn"
+      - "https://www.turn-lang.dev/docs"
+    limits:
+      - "Live inference needs provider credentials in the host environment; the adapter never reads or stores them."
+      - "The TypeScript actor simulator is a validation model, not the official Turn VM."
+      - "macOS/Linux binaries are built with cargo; Windows support follows upstream."
+
+  - id: quasar
+    name: "Quasar"
+    family: ai-native
+    status: experimental
+    extensions: [".qs", ".quasar"]
+    shebangs: []
+    markers: ["# quasar:", "#quasar", "approve:"]
+    entrypoint: "main.qs"
+    toolchain:
+      binaries: ["python3"]
+      versionArgs: ["python3", "--version"]
+      install: "https://www.python.org/downloads/"
+    commands:
+      run:
+        argv: ["python3", "{transpiled}"]
+      test:
+        argv: ["python3", "{transpiled}"]
+    optional: [test]
+    docker:
+      image: "python:3.12-slim"
+      network: false
+      setup: []
+    fallback:
+      order: [transpile, local, docker]
+      transpileTo: python
+      notes: "Python subset -> Quasar analysis -> guarded Python. The transpiler is local and deterministic."
+    validation:
+      requireToolRegistry: true
+      irreversiblePatterns: ["send_email", "send_message", "delete_", "drop_", "transfer_", "deploy_", "publish_", "post_"]
+      requireApprovalForIrreversible: true
+      autoparallelizePureCalls: true
+    docs:
+      - "https://arxiv.org/abs/2506.12202"
+      - "https://mell.ac/projects/quasar"
+    limits:
+      - "Raw Quasar is lambda-calculus based; the adapter accepts the documented Python subset and transpiles it."
+      - "External tools are stubbed in the local sandbox; real effects require an approval broker and are not executed."
+      - "Conformal prediction needs calibrated per-tool thresholds and is not enabled by default."
+
+  - id: lume
+    name: "LUME"
+    family: ai-native
+    status: experimental
+    extensions: [".lume"]
+    shebangs: []
+    markers: ["mode: english", "show ", "let ", "to "]
+    entrypoint: "main.lume"
+    toolchain:
+      binaries: ["lume"]
+      versionArgs: ["lume", "--version"]
+      install: "npm install -g lume-lang"
+    commands:
+      build:
+        argv: ["lume", "build", "{file}"]
+      run:
+        argv: ["lume", "run", "{file}"]
+      lint:
+        argv: ["lume", "lint", "{file}"]
+      test:
+        argv: ["lume", "test", "{file}"]
+    optional: [lint, test]
+    docker:
+      image: "node:22-bookworm"
+      network: true
+      setup:
+        - ["npm", "install", "-g", "lume-lang@1.2.0"]
+    fallback:
+      order: [local, docker]
+      notes: "English input is resolved to a deterministic intent first; the generated .lume file is then compiled by the official CLI."
+    validation:
+      ambiguousConfidenceThreshold: 0.7
+      allowedIntents: ["show", "assign", "add", "if", "repeat", "function"]
+    docs:
+      - "https://lume-lang.com"
+      - "https://www.npmjs.com/package/lume-lang"
+    limits:
+      - "The local intent resolver covers the documented English patterns in this adapter; unknown patterns are rejected instead of guessed."
+      - "LUME v1.2.0 is the pinned reference; other versions may change CLI flags."
+      - "The Docker image installs the npm package at runtime, which needs network access."
+
+  - id: linguine
+    name: "Linguine"
+    family: ai-native
+    status: experimental
+    extensions: [".lg", ".linguine"]
+    shebangs: []
+    markers: ["# linguine", "Let ", "Print ", "Set "]
+    entrypoint: "main.lg"
+    toolchain:
+      binaries: ["python3"]
+      versionArgs: ["python3", "--version"]
+      install: "https://www.python.org/downloads/"
+    commands:
+      run:
+        argv: ["python3", "{transpiled}"]
+      test:
+        argv: ["python3", "{transpiled}"]
+    optional: [test]
+    docker:
+      image: "python:3.12-slim"
+      network: false
+      setup: []
+    fallback:
+      order: [transpile, local, docker]
+      transpileTo: python
+      notes: "Controlled English -> typed intermediate representation -> Python."
+    validation:
+      requirePronounResolution: true
+      allowedStatements: ["Let", "Set", "Print", "Add", "Subtract", "If", "Repeat"]
+      rejectUnknownIdentifiers: true
+    docs:
+      - "https://arxiv.org/abs/2506.08396"
+    limits:
+      - "Only the controlled English subset described in the adapter is compiled."
+      - "Pronouns resolve to the most recent compatible binding; ambiguous pronouns are a compile error."
+      - "The Python backend is intentionally small and side-effect free."
+
+  # ---------------------------------------------------------------------------
+  # Second batch (13 languages requested after the initial registry).
+  # Languages without a public packaged CLI are validator-only: they keep an
+  # empty Docker image and fallback.order [local], so the pipeline reports
+  # toolchain_unavailable instead of inventing a command.
+  # ---------------------------------------------------------------------------
+
+  - id: gleam
+    name: "Gleam"
+    family: compiled
+    status: stable
+    extensions: [".gleam"]
+    shebangs: []
+    markers: ["import gleam/", "pub fn main", "pub fn ", "case "]
+    entrypoint: "src/main.gleam"
+    toolchain:
+      binaries: ["gleam"]
+      versionArgs: ["gleam", "--version"]
+      install: "https://gleam.run/install"
+    commands:
+      build:
+        argv: ["gleam", "build"]
+      run:
+        argv: ["gleam", "run"]
+      lint:
+        argv: ["gleam", "format", "--check"]
+      test:
+        argv: ["gleam", "test"]
+    optional: [lint, test]
+    docker:
+      image: "gleamlang/gleam:latest"
+      network: true
+      setup: []
+    fallback:
+      order: [local, docker]
+      notes: "The official image contains Erlang/OTP, rebar3 and the Gleam compiler; Hex dependencies such as gleam_stdlib need network access."
+    docs:
+      - "https://gleam.run/documentation/"
+      - "https://hexdocs.pm/gleam_stdlib/"
+    limits:
+      - "A generated project uses a minimal gleam.toml and src/main.gleam; existing projects keep their own layout."
+      - "Erlang or JavaScript targets are chosen by the project's gleam.toml, never guessed by the adapter."
+
+  - id: moonbit
+    name: "MoonBit"
+    family: compiled
+    status: experimental
+    extensions: [".mbt"]
+    shebangs: []
+    markers: ["fn main {", "pub fn ", "moon.pkg", "test \""]
+    entrypoint: "cmd/main/main.mbt"
+    toolchain:
+      binaries: ["moon"]
+      versionArgs: ["moon", "version"]
+      install: "https://www.moonbitlang.com/download/"
+    commands:
+      syntax:
+        argv: ["moon", "check"]
+      build:
+        argv: ["moon", "build"]
+      run:
+        argv: ["moon", "run", "cmd/main"]
+      test:
+        argv: ["moon", "test"]
+    optional: [test]
+    docker:
+      image: "debian:bookworm"
+      network: true
+      setup:
+        - ["bash", "-lc", "apt-get update && apt-get install -y curl git ca-certificates && curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash && cp -r \"$HOME/.moon/bin/.\" /usr/local/bin/"]
+    fallback:
+      order: [local, docker]
+      notes: "There is no official MoonBit image; the fallback installs the official CLI with the documented Unix installer."
+    docs:
+      - "https://docs.moonbitlang.com/"
+      - "https://docs.moonbitlang.com/en/latest/toolchain/moon/tutorial.html"
+    limits:
+      - "The generated module uses the documented cmd/main executable layout; moon.mod and cmd/main/moon.pkg are minimal."
+      - "The installer needs network access and writes the toolchain into the container image layer."
+
+  - id: sleight
+    name: "Sleight"
+    family: compiled
+    status: experimental
+    extensions: [".sl"]
+    shebangs: []
+    markers: ["(def-fns", "(def-adts", "(many ", "(subterm "]
+    entrypoint: "main.sl"
+    toolchain:
+      binaries: ["sleight"]
+      versionArgs: ["sleight", "--version"]
+      install: "https://github.com/emmarion/sleight"
+    commands:
+      syntax:
+        argv: ["sleight", "{file}"]
+      run:
+        argv: ["sleight", "{file}"]
+    optional: []
+    docker:
+      image: "debian:bookworm"
+      network: true
+      setup:
+        - ["bash", "-lc", "apt-get update && apt-get install -y ocaml ocaml-dune ocaml-findlib libzarith-ocaml-dev python3 time git && git clone --depth 1 https://github.com/emmarion/sleight /opt/sleight && cd /opt/sleight && dune build && printf '#!/bin/sh\\nexec /opt/sleight/_build/default/bin/main.exe \"$@\"\\n' > /usr/local/bin/sleight && chmod +x /usr/local/bin/sleight"]
+    fallback:
+      order: [local, docker]
+      notes: "Sleight has no packaged CLI; the fallback builds the reference compiler and installs a small `sleight` wrapper."
+    docs:
+      - "https://github.com/emmarion/sleight"
+      - "https://github.com/emmarion/sleight/blob/main/TUTORIAL.md"
+    limits:
+      - "Every binder must state a multiplicity (erased, many or unique); the validator rejects omitted multiplicities in definitions."
+      - "The compiler is research software and the CLI wrapper is adapter-provided, not upstream."
+
+  - id: glp
+    name: "GLP (Grassroots Logic Programs)"
+    family: interpreted
+    status: prototype
+    extensions: [".glp"]
+    shebangs: []
+    markers: [":-", "?-", "send_friend(", "new_channel("]
+    entrypoint: "main.glp"
+    toolchain:
+      binaries: ["glp"]
+      versionArgs: ["glp", "--version"]
+      install: "https://arxiv.org/abs/2506.08396"
+    commands: {}
+    optional: []
+    docker:
+      image: ""
+      network: false
+      setup: []
+    fallback:
+      order: [local]
+      notes: "GLP is a research formalism; there is no packaged CLI. The adapter provides syntax and protocol validation only."
+    docs:
+      - "https://info.lse.ac.uk/staff/divisions/research-and-innovation/assets/Documents/PDF/IGLP-2026.pdf"
+    limits:
+      - "Validator-only: no official build or run command exists to call."
+      - "The checker enforces clause termination, writer/reader (?), single-occurrence and channel protocol shape heuristically."
+
+  - id: qasida
+    name: "Qasida"
+    family: compiled
+    status: experimental
+    extensions: [".fg"]
+    shebangs: []
+    markers: ["fn main()", "let mut ", "println(", "import \""]
+    entrypoint: "main.fg"
+    toolchain:
+      binaries: ["qasida"]
+      versionArgs: ["qasida", "--version"]
+      install: "pip install qasida"
+    commands:
+      prepare:
+        - argv: ["qasida", "--version"]
+      build:
+        argv: ["qasida", "build", "{file}", "-o", "{out}"]
+      run:
+        argv: ["qasida", "run", "{file}"]
+      lint:
+        argv: ["qasida", "fmt", "{file}", "--check"]
+    optional: [lint]
+    docker:
+      image: "python:3.12-slim"
+      network: true
+      setup:
+        - ["apt-get", "update"]
+        - ["apt-get", "install", "-y", "--no-install-recommends", "gcc", "libc6-dev"]
+        - ["pip", "install", "--no-cache-dir", "qasida==2.4.0"]
+    fallback:
+      order: [local, docker]
+      notes: "Qasida is distributed on PyPI and compiles through the system C compiler."
+    docs:
+      - "https://github.com/themythofsisyphusjayant/RED-MOON-"
+      - "https://pypi.org/project/qasida/"
+    limits:
+      - "The pinned reference is Qasida 2.4.0; newer releases may add CLI flags."
+      - "The compiler needs a C compiler; the Docker fallback installs gcc explicitly."
+
+  - id: ion
+    name: "Ion (Bitwise)"
+    family: compiled
+    status: prototype
+    extensions: [".ion"]
+    shebangs: []
+    markers: ["main() {", "func ", "typedef ", ":= "]
+    entrypoint: "main.ion"
+    toolchain:
+      binaries: ["ion"]
+      versionArgs: ["ion", "--version"]
+      install: "https://github.com/pervognsen/bitwise/tree/master/ion"
+    commands: {}
+    optional: []
+    docker:
+      image: ""
+      network: false
+      setup: []
+    fallback:
+      order: [local]
+      notes: "The public Ion compiler is a build target inside the Bitwise tree; no packaged CLI is published, so validation is local-only."
+    docs:
+      - "https://github.com/pervognsen/bitwise/blob/master/notes/ion_motivation.md"
+      - "https://github.com/pervognsen/bitwise/tree/master/ion"
+    limits:
+      - "The documented Ion is the C-like Bitwise systems language; no public actor-based Ion implementation was found."
+      - "Validator-only: build the `ion` target from the Bitwise repository to execute code locally."
+
+  - id: pluto
+    name: "Pluto"
+    family: compiled
+    status: experimental
+    extensions: [".spt", ".pt"]
+    shebangs: []
+    markers: []
+    entrypoint: "main.spt"
+    toolchain:
+      binaries: ["pluto", "plt"]
+      versionArgs: ["pluto", "-version"]
+      install: "https://github.com/thiremani/pluto"
+    commands:
+      build:
+        argv: ["pluto", "{file}"]
+      run:
+        argv: ["{project}/main"]
+    optional: [test]
+    docker:
+      image: ""
+      network: false
+      setup: []
+    fallback:
+      order: [local]
+      notes: "Pluto builds against LLVM through CGO; no official image is published, so the adapter uses a locally built pluto/plt binary."
+    docs:
+      - "https://github.com/thiremani/pluto"
+      - "https://github.com/thiremani/pluto/blob/master/docs/Pluto%20Array%20Semantics.md"
+    limits:
+      - "Indentation is significant and must be four spaces; tabs are rejected."
+      - "The compiler emits a native executable next to each .spt file; the run stage expects <project>/main."
+      - "Templates live in .pt files and scripts in .spt files."
+
+  - id: vale
+    name: "Vale"
+    family: compiled
+    status: prototype
+    extensions: [".vale"]
+    shebangs: []
+    markers: ["exported func main", "import stdlib.*", "func ", "ret "]
+    entrypoint: "hello.vale"
+    toolchain:
+      binaries: ["valec"]
+      versionArgs: ["valec", "--version"]
+      install: "https://github.com/ValeLang/Vale/releases"
+    commands:
+      build:
+        argv: ["valec", "build", "mymod={file}", "--output_dir", "out"]
+      run:
+        argv: ["out/main"]
+    optional: []
+    docker:
+      image: ""
+      network: false
+      setup: []
+    fallback:
+      order: [local]
+      notes: "Vale is archived; use the last release binary locally. Valen is the successor and is not wire-compatible."
+    docs:
+      - "https://github.com/ValeLang/Vale"
+      - "https://vale.dev/"
+    limits:
+      - "Vale is archived; the adapter targets the last released valec."
+      - "No official Docker image exists and building the compiler from source is out of scope."
+      - "Valen (the successor) is tracked separately and is not accepted as Vale."
+
+  - id: hylo
+    name: "Hylo"
+    family: compiled
+    status: experimental
+    extensions: [".hylo"]
+    shebangs: []
+    markers: ["public fun main", "fun main(", "typealias ", "sink ", "inout "]
+    entrypoint: "main.hylo"
+    toolchain:
+      binaries: ["hc"]
+      versionArgs: ["hc", "--version"]
+      install: "https://hylo-lang.org/docs/contributing/building-the-compiler/"
+    commands:
+      build:
+        argv: ["hc", "{file}", "-o", "{out}"]
+      run:
+        argv: ["{out}"]
+    optional: []
+    docker:
+      image: ""
+      network: false
+      setup: []
+    fallback:
+      order: [local]
+      notes: "Hylo's compiler links a pinned LLVM build; no official runtime image is published, so execution is local-only."
+    docs:
+      - "https://hylo-lang.org/"
+      - "https://docs.hylo-lang.org/language-tour/hello-world"
+    limits:
+      - "hc requires Swift 6.3.2+ and the Hylo LLVM build; the adapter never substitutes a system LLVM."
+      - "The compiler is under active development and CLI flags may change."
+
+  - id: jai
+    name: "Jai"
+    family: compiled
+    status: prototype
+    extensions: [".jai"]
+    shebangs: []
+    markers: ["main :: ()", "#import \"Basic\"", ":: struct", ":: enum"]
+    entrypoint: "main.jai"
+    toolchain:
+      binaries: ["jai"]
+      versionArgs: ["jai", "--version"]
+      install: "https://github.com/BSVino/JaiPrimer"
+    commands: {}
+    optional: []
+    docker:
+      image: ""
+      network: false
+      setup: []
+    fallback:
+      order: [local]
+      notes: "Jai is closed source; only a validator is possible unless the user supplies the official compiler."
+    docs:
+      - "https://github.com/BSVino/JaiPrimer"
+      - "https://jai.community/"
+    limits:
+      - "Closed source: the compiler cannot be downloaded or installed automatically."
+      - "Validator-only by default; add a local jai binary and commands only if you have a license."
+      - "No official Docker image exists."
+
+  - id: hare
+    name: "Hare"
+    family: compiled
+    status: stable
+    extensions: [".ha"]
+    shebangs: []
+    markers: ["export fn main", "use fmt;", "fmt::println", "@test fn"]
+    entrypoint: "main.ha"
+    toolchain:
+      binaries: ["hare"]
+      versionArgs: ["hare", "version"]
+      install: "https://harelang.org/documentation/install/"
+    commands:
+      syntax:
+        argv: ["hare", "build", "-o", "{out}", "{file}"]
+      build:
+        argv: ["hare", "build", "-o", "{out}", "{file}"]
+      run:
+        argv: ["hare", "run", "{file}"]
+      test:
+        argv: ["hare", "test"]
+    optional: [test]
+    docker:
+      image: "alpine:edge"
+      network: true
+      setup:
+        - ["apk", "add", "--no-cache", "hare"]
+    fallback:
+      order: [local, docker]
+      notes: "Hare is packaged by several distributions; the fallback uses Alpine edge."
+    docs:
+      - "https://harelang.org/documentation/"
+      - "https://harelang.org/tutorials/introduction/"
+    limits:
+      - "Hare uses 8-column tabs in its style guide; the formatter is not bundled with the compiler."
+      - "The syntax gate compiles the file, because hare has no parse-only flag."
+
+  - id: zen-c
+    name: "Zen C"
+    family: compiled
+    status: experimental
+    extensions: [".zc"]
+    shebangs: []
+    markers: ["import \"std/", "fn main()", "println(", "let "]
+    entrypoint: "main.zc"
+    toolchain:
+      binaries: ["zc"]
+      versionArgs: ["zc", "--version"]
+      install: "https://github.com/zenc-lang-ce/zenc"
+    commands:
+      build:
+        argv: ["zc", "build", "{file}", "-o", "{out}"]
+      run:
+        argv: ["zc", "run", "{file}"]
+      test:
+        argv: ["zc", "run", "{file}"]
+    optional: [test]
+    docker:
+      image: "ubuntu:24.04"
+      network: true
+      setup:
+        - ["apt-get", "update"]
+        - ["apt-get", "install", "-y", "--no-install-recommends", "build-essential", "git", "ca-certificates"]
+        - ["bash", "-lc", "git clone --depth 1 https://github.com/zenc-lang-ce/zenc /opt/zenc && cd /opt/zenc && make && make install"]
+    fallback:
+      order: [local, docker]
+      notes: "Zen C compiles to C11; the fallback builds the compiler from source, then uses the system C compiler."
+    docs:
+      - "https://github.com/zenc-lang-ce/zenc"
+      - "https://zenc-lang-ce.github.io/docs/tour/"
+    limits:
+      - "The compiler is under active development; pin a commit for reproducible builds."
+      - "The Docker fallback compiles the compiler from source and therefore needs network access."
+
+  - id: hoon
+    name: "Hoon"
+    family: interpreted
+    status: prototype
+    extensions: [".hoon"]
+    shebangs: []
+    markers: ["~&", "|=", "=/", "^-", "$%"]
+    entrypoint: "main.hoon"
+    toolchain:
+      binaries: ["urbit"]
+      versionArgs: ["urbit", "--version"]
+      install: "https://docs.urbit.org/manuals/getting-started/install"
+    commands: {}
+    optional: []
+    docker:
+      image: ""
+      network: false
+      setup: []
+    fallback:
+      order: [local]
+      notes: "Hoon is evaluated inside an Urbit ship; running arbitrary .hoon files needs a configured pier, so the adapter validates runes and delimiters only."
+    docs:
+      - "https://docs.urbit.org/language/hoon/overview"
+      - "https://developers.urbit.org/reference/hoon"
+    limits:
+      - "No keyword syntax: validation is rune-based and structural."
+      - "Execution requires an Urbit pier and is intentionally not automated; the Docker image is listed only for users who already have a pier."
+      - "Hoon is not a general-purpose CLI language and has no standalone build command."
