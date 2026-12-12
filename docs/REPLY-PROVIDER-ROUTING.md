@@ -38,6 +38,21 @@ provider-specific, so mixing Groq/Gemini into that flow would change tool-callin
 behaviour. Those modes still require `OPENROUTER_API_KEY` and return
 `503 AI_NOT_CONFIGURED` when it is absent.
 
+## Developer Agent analysis (`Badboy Native`)
+
+`POST /api/developer/analyze` keeps the Native controller on the Worker and
+tries provider adapters in this order:
+
+| Order | Provider | Notes |
+| --- | --- | --- |
+| 1 | Gemini | Preferred adapter when `GEMINI_API_KEY` exists. |
+| 2 | Groq | Native fallback when Gemini is missing, rate-limited, or unreachable. Default model `qwen/qwen3.8-27b`, overridable with `GROQ_MODEL`. |
+| 3 | OpenRouter | Final free-model fallback when `OPENROUTER_API_KEY` exists. |
+
+A retryable status or network failure moves to the next configured adapter.
+Non-retryable provider errors are returned without switching. The chosen
+provider is reported in `X-Badboy-Provider` (`gemini`, `groq`, or `openrouter`).
+
 ## Legacy `/api/assistant/chat`
 
 The single-pass route used for the personality suggestion keeps its own chain

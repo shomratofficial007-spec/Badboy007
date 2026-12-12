@@ -263,7 +263,7 @@ export async function fetchChatWithProviderFallbacks(
   throw lastError instanceof Error ? lastError : new Error("All configured chat AI providers are unavailable.");
 }
 
-type DeveloperProvider = "gemini" | "openrouter";
+type DeveloperProvider = "gemini" | "groq" | "openrouter";
 
 async function fetchDeveloperAnalysisWithProviders(
   env: Env,
@@ -271,10 +271,12 @@ async function fetchDeveloperAnalysisWithProviders(
   signal?: AbortSignal,
 ): Promise<{ response: Response; provider: DeveloperProvider; model: string }> {
   const geminiApiKey = env.GEMINI_API_KEY?.trim() || "";
+  const groqApiKey = env.GROQ_API_KEY?.trim() || "";
   const openrouterApiKey = env.OPENROUTER_API_KEY?.trim() || "";
+  const hasGroqFallback = Boolean(groqApiKey);
 
   // Native remains the controller. Gemini is the preferred optional adapter;
-  // OpenRouter is used only when Gemini is unavailable/rate-limited and configured.
+  // Groq is the first fallback, and OpenRouter is the final free-model fallback.
   if (geminiApiKey) {
     const model = getGeminiModel(env.GEMINI_MODEL);
     logModelDiagnostic("attempt", model);
@@ -285,8 +287,28 @@ async function fetchDeveloperAnalysisWithProviders(
         return { response, provider: "gemini", model };
       }
       logModelDiagnostic("unavailable", model, response.status);
-      if (!RETRYABLE_UPSTREAM_STATUSES.has(response.status) || !openrouterApiKey) {
+      if (!RETRYABLE_UPSTREAM_STATUSES.has(response.status) || (!groqApiKey && !openrouterApiKey)) {
         return { response, provider: "gemini", model };
+      }
+      await response.body?.cancel().catch(() => undefined);
+    } catch (error) {
+      logModelDiagnostic("network_error", model);
+      if (!hasGroqFallback && !openrouterApiKey) throw error;
+    }
+  }
+
+  if (groqApiKey) {
+    const model = getGroqChatModel(env.GROQ_MODEL);
+    logModelDiagnostic("attempt", model);
+    try {
+      const response = await fetchGroqChat(groqApiKey, messages, model, signal);
+      if (response.ok && response.body) {
+        logModelDiagnostic("selected", model, response.status);
+        return { response, provider: "groq", model };
+      }
+      logModelDiagnostic("unavailable", model, response.status);
+      if (!RETRYABLE_UPSTREAM_STATUSES.has(response.status) || !openrouterApiKey) {
+        return { response, provider: "groq", model };
       }
       await response.body?.cancel().catch(() => undefined);
     } catch (error) {
@@ -970,12 +992,13 @@ async function handleDeveloperAnalysisRequest(request: Request, env: Env, ownerI
   }
 
   const hasGeminiProvider = Boolean(env.GEMINI_API_KEY?.trim());
+  const hasGroqProvider = Boolean(env.GROQ_API_KEY?.trim());
   const hasOpenRouterProvider = Boolean(env.OPENROUTER_API_KEY?.trim());
-  if (!hasGeminiProvider && !hasOpenRouterProvider) {
+  if (!hasGeminiProvider && !hasGroqProvider && !hasOpenRouterProvider) {
     return jsonResponse(
       {
         code: "AI_NOT_CONFIGURED",
-        error: "Configure GEMINI_API_KEY or OPENROUTER_API_KEY in the server environment.",
+        error: "Configure GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY in the server environment.",
       },
       503,
     );
@@ -1079,7 +1102,11 @@ async function handleDeveloperAnalysisRequest(request: Request, env: Env, ownerI
     return jsonResponse(
       {
         code: upstream.status === 429
-          ? (selectedProvider === "gemini" ? "GEMINI_RATE_LIMIT" : "OPENROUTER_RATE_LIMIT")
+          ? selectedProvider === "gemini"
+            ? "GEMINI_RATE_LIMIT"
+            : selectedProvider === "groq"
+              ? "GROQ_RATE_LIMIT"
+              : "OPENROUTER_RATE_LIMIT"
           : "DEVELOPER_AGENT_UPSTREAM_FAILED",
         error: upstream.status === 429
           ? "AI provider rate limit reached. Please try again shortly."
