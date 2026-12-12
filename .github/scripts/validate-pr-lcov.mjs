@@ -7,6 +7,14 @@ const SOURCE_FILE = /^(?:functions|lib|artifacts\/mobile)\/.*\.(?:ts|tsx)$/;
 const TEST_FILE = /\.(?:test|spec)\.(?:ts|tsx)$/;
 const TEST_INFRASTRUCTURE = /^(?:artifacts\/mobile\/__tests__\/|artifacts\/mobile\/jest\.(?:config|setup)\.(?:js|ts)$|artifacts\/mobile\/scripts\/)/;
 const ROUTER_SCREEN = /^artifacts\/mobile\/app\//;
+// RN components that only the RNTL/jest lane executes (mobile-checks
+// test:ui:coverage enforces per-component line floors via
+// check-ui-coverage.js). The c8/Sonar LCOV lane runs node tests only and
+// can never execute them, so — like router screens above — they are
+// exempt here and covered by the jest lane's own required gate instead.
+const JEST_LANE_COVERED = new Set([
+  "artifacts/mobile/components/chat/ChatHeader.tsx",
+]);
 
 export function isCoverageSource(file) {
   return file.status !== "removed"
@@ -15,6 +23,7 @@ export function isCoverageSource(file) {
     && !TEST_FILE.test(file.filename)
     && !TEST_INFRASTRUCTURE.test(file.filename)
     && !file.filename.endsWith(".d.ts")
+    && !JEST_LANE_COVERED.has(file.filename ?? "")
     && !ROUTER_SCREEN.test(file.filename);
 }
 

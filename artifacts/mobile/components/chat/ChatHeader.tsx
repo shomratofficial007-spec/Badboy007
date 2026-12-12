@@ -85,14 +85,14 @@ export function ChatHeader({
           <Animated.View style={[{ transform: [{ scale: pulse }] }]}>
             <BadboyLogo size={38} />
           </Animated.View>
-          <View>
+          <View style={{ flexShrink: 1, minWidth: 0 }}>
             <View style={styles.titleRow}>
-              <Text style={[styles.brandTitle, { color: colors.foreground }]}>Badboy AI</Text>
+              <Text numberOfLines={1} style={[styles.brandTitle, { color: colors.foreground }]}>Badboy AI</Text>
               <View style={[styles.statusBadge, { backgroundColor: statusColor }]}>
                 <Text numberOfLines={1} style={styles.statusBadgeText}>{statusText}</Text>
               </View>
             </View>
-            <Text style={[styles.brandSub, { color: colors.mutedForeground }]}>
+            <Text numberOfLines={1} style={[styles.brandSub, { color: colors.mutedForeground }]}>
               {developerMode ? 'Developer Mode · Auto Skills Active' : onlineAI ? 'তোমার AI সহকারী' : 'অফলাইন মোড'}
             </Text>
           </View>

@@ -196,3 +196,86 @@ test('Voice Mode starting mid-retry cancels the retry and releases the microphon
   assert.equal(startCalls, 1);
   assert.equal(stopCalls, 1);
 });
+
+test('a warming listener is not stopped between attempts and can still reach listening', async () => {
+  let startCalls = 0;
+  let stopCalls = 0;
+  let statusCalls = 0;
+
+  const outcome = await runWakeWordRetry({
+    start: async () => {
+      startCalls += 1;
+      return starting;
+    },
+    stop: async () => {
+      stopCalls += 1;
+    },
+    getStatus: async () => {
+      statusCalls += 1;
+      // Attempt 1 polls twice while warming up; attempt 2 is ready at once.
+      return statusCalls >= 3 ? listening : starting;
+    },
+    sleep: async () => {},
+    isCurrent: () => true,
+    isAllowed: () => true,
+    isVoiceSessionActive: () => false,
+  }, { attempts: 3, statusChecks: 2, statusIntervalMs: 1, retryDelayMs: 1 });
+
+  assert.deepEqual(outcome, { status: 'listening' });
+  assert.equal(startCalls, 2);
+  // Stopping a 'starting' listener between attempts killed device resumes
+  // just before the combined service finished loading its model.
+  assert.equal(stopCalls, 0);
+});
+
+test('a listener timing out in a non-starting state is stopped before reporting failed', async () => {
+  let startCalls = 0;
+  let stopCalls = 0;
+
+  const outcome = await runWakeWordRetry({
+    start: async () => {
+      startCalls += 1;
+      return starting;
+    },
+    stop: async () => {
+      stopCalls += 1;
+    },
+    // The listener settles into a stopped/idle-like state instead of warming
+    // up: only a 'starting' timeout may leave it running between attempts.
+    getStatus: async () => ({ state: 'stopped' }),
+    sleep: async () => {},
+    isCurrent: () => true,
+    isAllowed: () => true,
+    isVoiceSessionActive: () => false,
+  }, { attempts: 2, statusChecks: 1, statusIntervalMs: 1, retryDelayMs: 1 });
+
+  assert.equal(outcome.status, 'failed');
+  assert.equal(startCalls, 2);
+  // One stop per attempt: the non-starting timeout releases the listener
+  // before the retry (and after the final attempt) instead of leaving it.
+  assert.equal(stopCalls, 2);
+});
+
+test('all attempts timing out in starting reports failed without stopping the warming listener', async () => {
+  let startCalls = 0;
+  let stopCalls = 0;
+
+  const outcome = await runWakeWordRetry({
+    start: async () => {
+      startCalls += 1;
+      return starting;
+    },
+    stop: async () => {
+      stopCalls += 1;
+    },
+    getStatus: async () => starting,
+    sleep: async () => {},
+    isCurrent: () => true,
+    isAllowed: () => true,
+    isVoiceSessionActive: () => false,
+  }, { attempts: 2, statusChecks: 1, statusIntervalMs: 1, retryDelayMs: 1 });
+
+  assert.equal(outcome.status, 'failed');
+  assert.equal(startCalls, 2);
+  assert.equal(stopCalls, 0);
+});

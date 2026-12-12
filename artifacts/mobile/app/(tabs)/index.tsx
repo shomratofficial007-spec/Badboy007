@@ -280,8 +280,18 @@ export default function ChatScreen() {
     ]).start();
   }, [listening, audioRecorderState.metering, barAnim1, barAnim2, barAnim3, barAnim4, corePulse]);
 
-  const speakVoiceReply = useCallback(async (text: string) => {
-    if (!shouldSpeakAssistantReply(voiceSessionActiveRef.current, settings.voiceOutputEnabled) || !text.trim()) return;
+  const speakVoiceReply = useCallback(async (text: string, voiceSessionAtEntry = false) => {
+    // A voice turn can lose its active flag while the reply streams (user
+    // stop / session-end cleanup sets it false). The entry capture keeps
+    // that turn's spoken answer alive; an explicit stop during streaming
+    // clears the capture at the call site via suppressAutoSpeak.
+    if (!shouldSpeakAssistantReply(voiceSessionAtEntry || voiceSessionActiveRef.current, settings.voiceOutputEnabled) || !text.trim()) return;
+    // Never speak over an active recognizer/recorder: release the mic and
+    // switch the audio session to playback first (TTS stays silent while
+    // the session is in recording mode — verified on device).
+    stopDictationRef.current?.();
+    stopDictationRef.current = null;
+    await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
     await new Promise<void>((resolve) => {
       const started = speak(text, selectedLang, {
         onDone: () => resolve(),
@@ -377,10 +387,16 @@ export default function ChatScreen() {
         return;
       }
 
-      // permission-denied and failed both leave wake-word standby unavailable
-      // until the user fixes permission/settings or a new effect starts.
+      // Permission-denied must block standby until the user fixes the
+      // permission (wakeWordAllowedRef=false). A generic 'failed' outcome
+      // (e.g. the listener was still warming up when retries ran out) must
+      // NOT block: the service may still reach 'listening' and flip
+      // wakeWordReady via the status subscription, and the next
+      // session-end/AppState resume has to be allowed to try again within
+      // this same foreground session (device-verified: relaunch was the
+      // only thing that restarted wake after a failed resume).
       voiceSessionActiveRef.current = false;
-      wakeWordAllowedRef.current = false;
+      if (outcome.status === 'permission-denied') wakeWordAllowedRef.current = false;
       setWakeWordReady(false);
       // Below-API-26 unsupported platform is expected, not a chat error.
       if (!outcome.message.includes('Android 8 (API 26) or newer')) {
@@ -577,6 +593,16 @@ export default function ChatScreen() {
               return;
             }
             setError(getVoiceErrorMessage(errorType));
+            // Some recognizers fire onError without a following onDone.
+            // End the session here too so wake-word standby resumes instead
+            // of staying stuck in this mode until the next relaunch. A
+            // following onDone dedupes through resumeWakeWord's in-flight
+            // promise, so this cannot double-start the listener.
+            if (voiceSessionModeRef.current) setVoiceSession(null);
+            voiceSessionActiveRef.current = true;
+            void resumeWakeWord().catch((cause) => {
+              setError(cause instanceof Error ? cause.message : 'Hey Badboy পুনরায় চালু করা যায়নি।');
+            });
           },
           onDone: () => {
             setListening(false);
@@ -717,6 +743,11 @@ export default function ChatScreen() {
       setError('অফলাইন মোড চালু আছে। বার্তা AI-তে পাঠানো হচ্ছে না।');
       return false;
     }
+    // Capture voice-session ownership now: session-end paths (Stop button,
+    // dictation onDone) clear voiceSessionActiveRef while this reply is
+    // still streaming, and the finally block must still speak the answer
+    // aloud for a voice-originated turn.
+    const voiceSessionAtEntry = voiceSessionActiveRef.current;
     Keyboard.dismiss();
     setDraft('');
     setError(null);
@@ -866,8 +897,10 @@ export default function ChatScreen() {
     } finally {
       setBusy(false);
       setChainProviderLabel(null);
-      if (voiceSessionActiveRef.current) {
-        await speakVoiceReply(answer.content);
+      if (voiceSessionActiveRef.current || voiceSessionAtEntry) {
+        const speakForced = voiceSessionAtEntry && !suppressAutoSpeakForNextReplyRef.current;
+        suppressAutoSpeakForNextReplyRef.current = false;
+        await speakVoiceReply(answer.content, speakForced);
         const activeMode = voiceSessionModeRef.current;
         if (activeMode && !voiceTurnFinalizingRef.current && shouldContinueVoiceSession(activeMode, settings.autoSubmitVoice)) await startVoiceCapture(activeMode);
       } else {
