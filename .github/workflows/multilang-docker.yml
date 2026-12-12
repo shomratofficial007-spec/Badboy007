@@ -19,6 +19,8 @@ on:
           - fast
           - all
   schedule:
+    # Weekly full Docker suite (Mondays 06:17 UTC); active once this workflow
+    # reaches the default branch. Manual runs: Actions tab -> Multilang Docker.
     - cron: "17 6 * * 1"
   pull_request:
     types: [opened, synchronize, reopened]
