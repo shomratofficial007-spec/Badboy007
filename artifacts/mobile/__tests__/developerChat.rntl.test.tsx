@@ -24,9 +24,10 @@ const mockCreateThread = jest.fn(async () => ({
   updatedAt: '2026-01-02T00:00:00.000Z',
   messages: [],
 }));
-const mockDeleteThread = jest.fn(async () => undefined);
+const mockDeleteThread = jest.fn(async (_id: string) => undefined);
 const mockSaveThread = jest.fn(async (thread: unknown) => thread);
-const mockStreamAgenticReply = jest.fn(async (_text: string, _settings: unknown, _history: unknown, onChunk: (chunk: string) => void) => {
+const mockStreamAgenticReply = jest.fn(async (...args: unknown[]) => {
+  const onChunk = args[3] as (chunk: string) => void;
   onChunk('ডেভেলপার উত্তর');
 });
 
@@ -53,7 +54,7 @@ jest.mock('@/hooks/useColors', () => ({
   }),
 }));
 jest.mock('@/lib/assistant/api', () => ({
-  streamAgenticReply: (...args: unknown[]) => mockStreamAgenticReply(...(args as never[])),
+  streamAgenticReply: (...args: unknown[]) => mockStreamAgenticReply(...args),
   searchAgentMemory: jest.fn(async () => []),
 }));
 jest.mock('@/lib/assistant/developerData', () => ({
