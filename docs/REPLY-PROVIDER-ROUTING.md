@@ -40,18 +40,21 @@ behaviour. Those modes still require `OPENROUTER_API_KEY` and return
 
 ## Developer Agent analysis (`Badboy Native`)
 
-`POST /api/developer/analyze` keeps the Native controller on the Worker and
-tries provider adapters in this order:
+`POST /api/developer/analyze` always enters through the Badboy Native Engine
+(the Worker controller). The personal owner token (`BADBOY_OWNER_TOKEN`) is
+verified before any provider is contacted. A dedicated Badboy-native provider
+key can later be tried inside the Native Engine first without changing this
+boundary; until then, Badboy's own configured keys are tried in this order:
 
 | Order | Provider | Notes |
 | --- | --- | --- |
-| 1 | Gemini | Preferred adapter when `GEMINI_API_KEY` exists. |
-| 2 | Groq | Native fallback when Gemini is missing, rate-limited, or unreachable. Default model `qwen/qwen3.8-27b`, overridable with `GROQ_MODEL`. |
+| 1 | Groq | First fallback when `GROQ_API_KEY` exists. Default model `qwen/qwen3.8-27b`, overridable with `GROQ_MODEL`. |
+| 2 | Gemini | Used when Groq is missing, rate-limited, or unreachable. Only when `GEMINI_API_KEY` exists. |
 | 3 | OpenRouter | Final free-model fallback when `OPENROUTER_API_KEY` exists. |
 
 A retryable status or network failure moves to the next configured adapter.
 Non-retryable provider errors are returned without switching. The chosen
-provider is reported in `X-Badboy-Provider` (`gemini`, `groq`, or `openrouter`).
+provider is reported in `X-Badboy-Provider` (`groq`, `gemini`, or `openrouter`).
 
 ## Legacy `/api/assistant/chat`
 

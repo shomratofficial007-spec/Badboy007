@@ -8,7 +8,7 @@ This phase moves the existing read-only Analysis Copilot request behind a dedica
 
 Returns availability for the Developer Agent engines and capabilities.
 
-- Badboy Native is available when `OPENROUTER_API_KEY` is configured.
+- Badboy Native is available when `GROQ_API_KEY`, `GEMINI_API_KEY`, or `OPENROUTER_API_KEY` is configured. The owner token is verified first, then providers are tried in Groq → Gemini → OpenRouter order.
 - GitHub Copilot SDK remains unavailable until its isolated CLI runtime and authentication are validated.
 - Auto currently selects Badboy Native when the Native provider is configured.
 - Repository read/write and workflow dispatch are explicitly reported as unavailable.

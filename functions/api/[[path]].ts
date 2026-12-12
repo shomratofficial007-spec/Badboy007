@@ -263,39 +263,26 @@ export async function fetchChatWithProviderFallbacks(
   throw lastError instanceof Error ? lastError : new Error("All configured chat AI providers are unavailable.");
 }
 
-type DeveloperProvider = "gemini" | "groq" | "openrouter";
+type DeveloperProvider = "groq" | "gemini" | "openrouter";
 
+/**
+ * Badboy Native Engine is the controller for Developer Agent analysis. The
+ * personal owner token is verified in handleApiRequest before this runs; a
+ * dedicated Badboy-native provider key can later be tried here first without
+ * changing that boundary. Until then, Badboy's own configured keys are tried
+ * in fallback order: Groq, then Gemini, then OpenRouter. A retryable status
+ * or network failure moves to the next configured provider; a successful
+ * provider is never switched away from after its stream reaches the client.
+ */
 async function fetchDeveloperAnalysisWithProviders(
   env: Env,
   messages: Array<{ role: "system" | "user"; content: string }>,
   signal?: AbortSignal,
 ): Promise<{ response: Response; provider: DeveloperProvider; model: string }> {
-  const geminiApiKey = env.GEMINI_API_KEY?.trim() || "";
   const groqApiKey = env.GROQ_API_KEY?.trim() || "";
+  const geminiApiKey = env.GEMINI_API_KEY?.trim() || "";
   const openrouterApiKey = env.OPENROUTER_API_KEY?.trim() || "";
-  const hasGroqFallback = Boolean(groqApiKey);
-
-  // Native remains the controller. Gemini is the preferred optional adapter;
-  // Groq is the first fallback, and OpenRouter is the final free-model fallback.
-  if (geminiApiKey) {
-    const model = getGeminiModel(env.GEMINI_MODEL);
-    logModelDiagnostic("attempt", model);
-    try {
-      const response = await fetchGeminiChat(geminiApiKey, messages, model, fetch, signal);
-      if (response.ok && response.body) {
-        logModelDiagnostic("selected", model, response.status);
-        return { response, provider: "gemini", model };
-      }
-      logModelDiagnostic("unavailable", model, response.status);
-      if (!RETRYABLE_UPSTREAM_STATUSES.has(response.status) || (!groqApiKey && !openrouterApiKey)) {
-        return { response, provider: "gemini", model };
-      }
-      await response.body?.cancel().catch(() => undefined);
-    } catch (error) {
-      logModelDiagnostic("network_error", model);
-      if (!hasGroqFallback && !openrouterApiKey) throw error;
-    }
-  }
+  const hasFallbackAfterGemini = Boolean(openrouterApiKey);
 
   if (groqApiKey) {
     const model = getGroqChatModel(env.GROQ_MODEL);
@@ -307,13 +294,33 @@ async function fetchDeveloperAnalysisWithProviders(
         return { response, provider: "groq", model };
       }
       logModelDiagnostic("unavailable", model, response.status);
-      if (!RETRYABLE_UPSTREAM_STATUSES.has(response.status) || !openrouterApiKey) {
+      if (!RETRYABLE_UPSTREAM_STATUSES.has(response.status) || (!geminiApiKey && !openrouterApiKey)) {
         return { response, provider: "groq", model };
       }
       await response.body?.cancel().catch(() => undefined);
     } catch (error) {
       logModelDiagnostic("network_error", model);
-      if (!openrouterApiKey) throw error;
+      if (!geminiApiKey && !openrouterApiKey) throw error;
+    }
+  }
+
+  if (geminiApiKey) {
+    const model = getGeminiModel(env.GEMINI_MODEL);
+    logModelDiagnostic("attempt", model);
+    try {
+      const response = await fetchGeminiChat(geminiApiKey, messages, model, fetch, signal);
+      if (response.ok && response.body) {
+        logModelDiagnostic("selected", model, response.status);
+        return { response, provider: "gemini", model };
+      }
+      logModelDiagnostic("unavailable", model, response.status);
+      if (!RETRYABLE_UPSTREAM_STATUSES.has(response.status) || !hasFallbackAfterGemini) {
+        return { response, provider: "gemini", model };
+      }
+      await response.body?.cancel().catch(() => undefined);
+    } catch (error) {
+      logModelDiagnostic("network_error", model);
+      if (!hasFallbackAfterGemini) throw error;
     }
   }
 
@@ -1047,7 +1054,7 @@ async function handleDeveloperAnalysisRequest(request: Request, env: Env, ownerI
 
   const upstreamAbort = createUpstreamAbortSignal(request, 90_000);
   let upstream: Response;
-  let selectedProvider: DeveloperProvider = "openrouter";
+  let selectedProvider: DeveloperProvider = "groq";
   let selectedModel = OPENROUTER_MODEL_ID;
   try {
     const routed = await fetchDeveloperAnalysisWithProviders(
@@ -1351,9 +1358,10 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
 
   if (request.method === "GET") {
     if (pathname === "/api/developer/health") {
+      const groqAvailable = Boolean(env.GROQ_API_KEY?.trim());
       const geminiAvailable = Boolean(env.GEMINI_API_KEY?.trim());
       const openrouterAvailable = Boolean(env.OPENROUTER_API_KEY?.trim());
-      const nativeAvailable = geminiAvailable || openrouterAvailable;
+      const nativeAvailable = groqAvailable || geminiAvailable || openrouterAvailable;
       let taskPersistenceAvailable = false;
       if (env.AGENT_DB) {
         try {
@@ -1371,6 +1379,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
         engines: {
           native: { available: nativeAvailable },
           providers: {
+            groq: { available: groqAvailable, model: getGroqChatModel(env.GROQ_MODEL) },
             gemini: { available: geminiAvailable, model: getGeminiModel(env.GEMINI_MODEL) },
             openrouter: { available: openrouterAvailable },
           },

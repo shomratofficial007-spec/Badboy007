@@ -1167,6 +1167,19 @@ test("developer health reports Native capability and unavailable Copilot runtime
   assert.strictEqual(json.capabilities.repositoryWrite, false);
 });
 
+test("developer health reports Native capability from Groq alone", async () => {
+  const response = await onRequestGet({
+    request: new Request("https://example.com/api/developer/health"),
+    env: { GROQ_API_KEY: "test-groq-key", AGENT_DB: testAgentDb() },
+  } as any);
+  assert.strictEqual(response.status, 200);
+  const json = (await response.json()) as any;
+  assert.strictEqual(json.engines.native.available, true);
+  assert.strictEqual(json.engines.providers.groq.available, true);
+  assert.strictEqual(json.engines.providers.gemini.available, false);
+  assert.strictEqual(json.engines.providers.openrouter.available, false);
+});
+
 test("developer health does not claim analysis is ready before the D1 migration exists", async () => {
   const response = await onRequestGet({
     request: new Request("https://example.com/api/developer/health"),
@@ -1276,21 +1289,18 @@ test("developer analysis streams Native output with task metadata and safe conte
 });
 
 
-test("developer analysis falls back from Gemini to Groq when the preferred adapter is rate limited", async () => {
+test("developer analysis tries Groq first for Badboy Native when it is configured", async () => {
   const originalFetch = globalThis.fetch;
   const hosts: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const host = new URL(String(input)).hostname;
     hosts.push(host);
-    if (host === "generativelanguage.googleapis.com") {
-      return new Response(JSON.stringify({ error: { message: "rate limited" } }), { status: 429 });
-    }
     if (host === "api.groq.com") {
       const body = JSON.parse(String(init?.body || "{}"));
       assert.equal(body.stream, true);
       assert.ok(Array.isArray(body.messages) && body.messages.length > 0);
       return new Response(
-        'data: {"choices":[{"delta":{"content":"Groq fallback report"}}]}\n\n' +
+        'data: {"choices":[{"delta":{"content":"Groq primary report"}}]}\n\n' +
         "data: [DONE]\n\n",
         { status: 200, headers: { "Content-Type": "text/event-stream" } },
       );
@@ -1310,17 +1320,65 @@ test("developer analysis falls back from Gemini to Groq when the preferred adapt
         }),
       }),
       env: {
-        GEMINI_API_KEY: "test-gemini-key",
         GROQ_API_KEY: "test-groq-key",
+        GEMINI_API_KEY: "test-gemini-key",
+        OPENROUTER_API_KEY: "test-openrouter-key",
         AGENT_DB: testAgentDb(),
       },
     } as any;
     const response = await onRequestPost(context);
     assert.strictEqual(response.status, 200);
+    assert.strictEqual(response.headers.get("X-Badboy-Engine"), "native");
     assert.strictEqual(response.headers.get("X-Badboy-Provider"), "groq");
     const stream = await response.text();
-    assert.match(stream, /"content":"Groq fallback report"/);
-    assert.deepEqual(hosts, ["generativelanguage.googleapis.com", "api.groq.com"]);
+    assert.match(stream, /"content":"Groq primary report"/);
+    assert.deepEqual(hosts, ["api.groq.com"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("developer analysis falls back from Groq to Gemini when Groq is rate limited", async () => {
+  const originalFetch = globalThis.fetch;
+  const hosts: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const host = new URL(String(input)).hostname;
+    hosts.push(host);
+    if (host === "api.groq.com") {
+      return new Response(JSON.stringify({ error: { message: "rate limited" } }), { status: 429 });
+    }
+    if (host === "generativelanguage.googleapis.com") {
+      return new Response(
+        'data: {"candidates":[{"content":{"parts":[{"text":"Gemini fallback report"}]}}]}\n\n',
+        { status: 200, headers: { "Content-Type": "text/event-stream" } },
+      );
+    }
+    throw new Error("Unexpected provider host: " + host);
+  }) as typeof globalThis.fetch;
+
+  try {
+    const context = {
+      request: new Request("https://example.com/api/developer/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: "Review the native fallback chain",
+          projectContext: "Expo + Cloudflare",
+          requestedEngine: "native",
+        }),
+      }),
+      env: {
+        GROQ_API_KEY: "test-groq-key",
+        GEMINI_API_KEY: "test-gemini-key",
+        AGENT_DB: testAgentDb(),
+      },
+    } as any;
+    const response = await onRequestPost(context);
+    assert.strictEqual(response.status, 200);
+    assert.strictEqual(response.headers.get("X-Badboy-Provider"), "gemini");
+    const stream = await response.text();
+    assert.match(stream, /"content":"Gemini fallback report"/);
+    assert.deepEqual(hosts, ["api.groq.com", "generativelanguage.googleapis.com"]);
   } finally {
     globalThis.fetch = originalFetch;
   }
