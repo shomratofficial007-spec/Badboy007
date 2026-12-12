@@ -1,6 +1,6 @@
 import { access, constants, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 
 import type {
   AdapterContext,
@@ -88,7 +88,7 @@ export async function runPipeline(
     };
   }
 
-  const requested = normalizeStages(input.stages);
+  const requested = normalizeStages(input.stages, language);
   if (options.mode === 'plan') {
     return {
       ok: true,
@@ -116,8 +116,21 @@ export async function runPipeline(
       executor,
     });
     for (const [relative, contents] of Object.entries(await adapter.projectFiles?.(context) ?? {})) {
-      const target = join(workdir, relative);
-      await mkdir(resolve(target, '..'), { recursive: true });
+      // Adapter project files are trusted code, but a relative path must
+      // never escape the job workdir (e.g. via `../`).
+      const root = resolve(workdir);
+      const target = resolve(join(root, relative));
+      if (target !== root && !target.startsWith(root + sep)) {
+        diagnostics.push(
+          makeDiagnostic(
+            'warning',
+            'PROJECT_FILE_OUTSIDE_WORKDIR',
+            `Skipped project file "${relative}" because it resolves outside the job workdir`,
+          ),
+        );
+        continue;
+      }
+      await mkdir(dirname(target), { recursive: true });
       await writeFile(target, contents, 'utf8');
     }
 
@@ -317,7 +330,51 @@ async function runStage(stage: ConfigStage, runtime: StageRuntime): Promise<Stag
     const prepared: string[][] = [];
     let missing: string | undefined;
 
-    for (const spec of specs) {
+    // An adapter may override the registry command for this stage (for
+    // example Objective-C platform flags) or veto it entirely (for example
+    // Solidity `run` without a test function must be unsupported, never a
+    // vacuous `forge test` pass). `null` means "no command on this target";
+    // the next executor kind still gets its own chance to resolve one.
+    let effectiveSpecs = specs;
+    let resolved: CommandSpec | null | undefined;
+    if (
+      runtime.adapter.resolveCommand &&
+      (stage === 'build' || stage === 'run' || stage === 'test')
+    ) {
+      resolved = await runtime.adapter.resolveCommand(stage, {
+        ...runtime.context,
+        executionTarget: kind,
+      });
+      if (resolved === null) {
+        if (kind !== executors[executors.length - 1]) continue;
+        return {
+          stage,
+          status: 'unsupported',
+          executor: 'none',
+          durationMs: Date.now() - started,
+          diagnostics: [
+            ...transpileDiagnostics,
+            makeDiagnostic(
+              'info',
+              'NO_COMMAND',
+              `The ${runtime.language.name} adapter provides no ${stage} command for this target`,
+              { hint: 'This is reported as unsupported instead of running a substitute command.' },
+            ),
+          ],
+          note: `No ${stage} command exists for this program on this target`,
+        };
+      }
+      if (resolved) effectiveSpecs = [resolved];
+    }
+
+    // Ruby: prefer `bundle exec` when the workdir has a Gemfile and the
+    // bundler binary is available (registry `runWithBundler`).
+    if (stage === 'run' && !resolved) {
+      const bundlerSpec = await bundlerRunSpec(runtime, kind);
+      if (bundlerSpec) effectiveSpecs = [bundlerSpec];
+    }
+
+    for (const spec of effectiveSpecs) {
       const expanded = await expandArgv(spec.argv, {
         workdir: runtime.workdir,
         filename: runtime.filename,
@@ -354,7 +411,7 @@ async function runStage(stage: ConfigStage, runtime: StageRuntime): Promise<Stag
             argv,
           })
         : argv;
-      const spec = specs[index];
+      const spec = effectiveSpecs[index];
       lastCommand = command;
       lastResult = await runtime.executor.run(command, {
         cwd: runtime.workdir,
@@ -572,14 +629,45 @@ function transpiledName(language: LanguageConfig): string {
   return language.fallback.transpileTo === 'python' ? 'main.py' : 'main.transpiled';
 }
 
-function normalizeStages(stages: PipelineInput['stages']): ConfigStage[] {
-  if (!stages || stages.length === 0) return [...DEFAULT_STAGES];
+/**
+ * Registry `runWithBundler`: use the bundler argv only when every required
+ * project file exists in the workdir and (for local runs) every required
+ * binary is on PATH. Inside Docker the image provides the binary, so only
+ * the project files are checked.
+ */
+async function bundlerRunSpec(runtime: StageRuntime, kind: ExecutorKind): Promise<CommandSpec | null> {
+  const bundler = runtime.language.runWithBundler;
+  if (!bundler || bundler.argv.length === 0) return null;
+  for (const entry of bundler.requires) {
+    if (await runtime.context.fileExists(entry)) continue;
+    // `Gemfile` has no dot or slash, so classify by shape: capitalised or
+    // path-like entries are project files, the rest are binary names.
+    const looksLikeFile = entry.includes('/') || entry.includes('.') || /^[A-Z]/.test(entry);
+    if (looksLikeFile) return null;
+    if (kind === 'local' && !(await runtime.executor.which(entry))) return null;
+    // Inside Docker the image is trusted to provide the binary.
+  }
+  if (kind === 'local' && !(await runtime.executor.which(bundler.argv[0]))) return null;
+  return { argv: bundler.argv };
+}
+
+function normalizeStages(stages: PipelineInput['stages'], language: LanguageConfig): ConfigStage[] {
   const result: ConfigStage[] = [];
-  for (const stage of stages) {
+  for (const stage of stages ?? []) {
     if (stage === 'generate') continue;
     if (!result.includes(stage as ConfigStage)) result.push(stage as ConfigStage);
   }
-  return result.length > 0 ? result : [...DEFAULT_STAGES];
+  const effective = result.length > 0 ? result : [...DEFAULT_STAGES];
+  // A registry `prepare` command (Pkg.instantiate, dependency setup) must run
+  // before the stage that depends on it; it is never silently skipped.
+  if (
+    !effective.includes('prepare') &&
+    effective.some((stage) => stage === 'syntax' || stage === 'build' || stage === 'run' || stage === 'test') &&
+    commandSpecs(language, 'prepare').length > 0
+  ) {
+    effective.unshift('prepare');
+  }
+  return effective;
 }
 
 function isOptional(stage: ConfigStage, language: LanguageConfig): boolean {

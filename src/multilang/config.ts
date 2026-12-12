@@ -154,8 +154,21 @@ export function validateLanguagesConfig(raw: unknown): LanguagesConfig {
     }
     ids.add(language.id);
 
+    const seenExact = new Set<string>();
     for (const extension of language.extensions) {
-      const previous = extensions.get(extension);
+      if (seenExact.has(extension)) {
+        diagnostics.push({
+          severity: 'error',
+          code: 'DUPLICATE_EXTENSION',
+          message: `extension ${extension} is listed twice for ${language.id}`,
+        });
+      }
+      seenExact.add(extension);
+      // The router matches extensions case-insensitively, so `.R` of one
+      // language and `.r` of another would silently collide there. Case
+      // variants owned by the same language (R's `.R`/`.r`) stay legal.
+      const key = extension.toLowerCase();
+      const previous = extensions.get(key);
       if (previous && previous !== language.id) {
         diagnostics.push({
           severity: 'error',
@@ -163,7 +176,7 @@ export function validateLanguagesConfig(raw: unknown): LanguagesConfig {
           message: `extension ${extension} is claimed by both ${previous} and ${language.id}`,
         });
       }
-      extensions.set(extension, language.id);
+      extensions.set(key, language.id);
     }
 
     languages.push(language);
@@ -262,6 +275,15 @@ function parseLanguage(row: unknown, index: number, diagnostics: Diagnostic[]): 
       code: 'MISSING_BINARIES',
       message: `${where}.toolchain.binaries is empty`,
     });
+  }
+  for (const [binaryIndex, binary] of toolchain.binaries.entries()) {
+    if (!binary.trim()) {
+      diagnostics.push({
+        severity: 'error',
+        code: 'MISSING_BINARIES',
+        message: `${where}.toolchain.binaries[${binaryIndex}] must be a non-empty string`,
+      });
+    }
   }
 
   const commands = parseCommands(record.commands, `${where}.commands`, diagnostics);

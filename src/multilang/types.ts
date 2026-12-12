@@ -170,6 +170,8 @@ export interface AdapterContext {
   config: LanguageConfig;
   source: string;
   filename: string;
+  /** Which executor is about to run the command; lets adapters pick platform-correct flags for containers. */
+  executionTarget?: ExecutorKind;
   probeToolchain: () => Promise<Map<string, ToolchainProbe>>;
   fileExists: (relativePath: string) => Promise<boolean>;
 }
@@ -208,7 +210,7 @@ export interface PipelineInput {
   language?: string;
   filename?: string;
   source?: string;
-  stages?: Array<StageName | 'lint' | 'syntax'>;
+  stages?: Array<StageName | 'lint' | 'syntax' | 'prepare'>;
 }
 
 export interface PipelineOptions {

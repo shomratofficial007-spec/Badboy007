@@ -100,7 +100,7 @@ language-specific rules. Examples:
 - Hare: `export fn main` returning `void`, `use fmt;`, `!` error assertions.
 - Zen C: `fn main`, `std/io.zc` import for `println`, no C++ namespaces.
 - Hoon: rune-based; keyword-looking statements are rejected.
-- GLP/Ion/Pluto/Hoon and other validator-only languages never claim to compile.
+- GLP, Ion, Jai and Hoon are validator-only in this registry; they never claim to compile.
 
 The validators are intentionally conservative: a passing check means "no known
 structural problem", not "the official compiler accepts this file".
@@ -118,7 +118,13 @@ const report = await runPipeline(
 
 Stages run in the requested order; the default is `build`, `run`. Supported
 stages are `prepare`, `syntax`, `build`, `run`, `lint`, `test`. `validate`
-always runs first and stops the pipeline on an error.
+always runs first and stops the pipeline on an error. A registry `prepare`
+command (e.g. Julia `Pkg.instantiate`) runs automatically before the first
+requested stage that depends on it. Adapter `resolveCommand` overrides are
+honoured per execution target (e.g. Objective-C GNUstep flags on Linux/Docker
+vs `-framework Foundation` on macOS, and Solidity `run` without a test
+function reported as `unsupported`). Ruby uses `bundle exec` when the workdir
+has a `Gemfile` and Bundler is available.
 
 Placeholders expanded inside the job workdir:
 
@@ -168,10 +174,16 @@ Behaviour:
   is documented from the existing registry and adapter only.
 - Dockerd is usually unavailable in this environment; Docker tests cover argv
   construction and gating, not a real container run.
+- Source-only detection is heuristic: a bare `println("Hello")` with no
+  filename, shebang or distinctive markers is genuinely ambiguous between
+  several languages, so pass `--lang` or a filename for those.
 
 ## Security
 
 - Commands are argv arrays executed with `shell: false`.
+- Local subprocesses do not inherit host credential environment variables
+  (keys matching API key/token/secret/password patterns are stripped), and a
+  timeout kills the whole process group, not just the direct child.
 - Docker runs mount the job workdir at `/work`; network is denied unless both
   the registry and the caller allow it.
 - The config loader rejects shell syntax in executables and scans the registry

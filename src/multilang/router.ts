@@ -67,6 +67,9 @@ const STRONG_MARKERS: Record<string, string[]> = {
   synoema: ['main ='],
   turn: ['turn {', 'spawn_link ', 'spawn_each('],
   quasar: ['tool ', 'approve '],
+  ruby: ['puts '],
+  lua: ['local function', 'coroutine.'],
+  r: ['<-'],
   lume: ['mode: english', 'show '],
   linguine: ['call it ', 'let ', 'print '],
   gleam: ['import gleam/', 'pub fn main'],
@@ -177,15 +180,19 @@ export class LanguageRouter {
       }
     };
 
+    let filenameLanguage: LanguageConfig | null = null;
     if (input.filename) {
-      const language = this.findByExtension(input.filename);
-      if (language) {
-        add(language, 0.95, `file extension ${extname(input.filename)}`);
+      filenameLanguage = this.findByExtension(input.filename);
+      if (filenameLanguage) {
+        add(filenameLanguage, 0.95, `file extension ${extname(input.filename)}`);
       }
     }
 
     const source = input.source ?? '';
-    if (source && !input.filename) {
+    // Content detection runs whenever the filename did not resolve to a
+    // language (no filename, or an unknown extension such as `script`), so a
+    // shebang or distinctive markers still identify the program.
+    if (source && !filenameLanguage) {
       // The first line is the only place a shebang is meaningful.
       const firstLine = source.split(/\r?\n/, 1)[0] ?? '';
       if (firstLine.startsWith('#!')) {
@@ -222,12 +229,23 @@ export class LanguageRouter {
             Math.min(0.8, 0.55 + 0.05 * markers.length),
             `markers: ${markers.slice(0, 3).join(', ')}`,
           );
+        } else if (markers.length === 1) {
+          // A single marker counts only when it is distinctive: long enough
+          // to not be a generic word (`end`, `let`) and owned by exactly one
+          // language in the registry.
+          const marker = markers[0];
+          const owners = this.config.languages.filter((entry) =>
+            entry.markers.some((candidate) => candidate.toLowerCase() === marker.toLowerCase()),
+          );
+          if (owners.length === 1 && marker.trim().length >= 4) {
+            add(language, 0.72, `marker: ${marker}`);
+          }
         }
       }
 
       // Content heuristics for constructs that have no unique filename.
-      if (/^\s*(?:let\s+\w+\s*=\s*)?turn\s*\{/m.test(source)) {
-        add(this.get('turn'), 0.92, 'Turn actor block');
+      if (/^\s*(?:let\s+\w+\s*=\s*)?turn\s*(?:\([^)]*\))?\s*\{/m.test(source)) {
+        add(this.get('turn'), 0.94, 'Turn actor block');
       }
       if (/^\s*main\s*=/m.test(source)) {
         add(this.get('synoema'), 0.9, 'Synoema main binding');
@@ -276,6 +294,9 @@ export class LanguageRouter {
       }
       if (/^\s*~&/m.test(source) || /^\s*\|=/m.test(source)) {
         add(this.get('hoon'), 0.86, 'Hoon rune');
+      }
+      if (/^\s*[A-Za-z_]\w*\s*=\s*[A-Z]\w*\s*\(/m.test(source)) {
+        add(this.get('pluto'), 0.8, 'Pluto template call');
       }
     }
 

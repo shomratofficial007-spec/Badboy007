@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import type { CommandResult, Executor, RunOptions, SampleKind } from '../types.ts';
-import { loadLanguagesConfig, parseLanguagesConfig, LanguageConfigError } from '../config.ts';
+import { loadLanguagesConfig, parseLanguagesConfig, validateLanguagesConfig, LanguageConfigError } from '../config.ts';
 import { LanguageRouter } from '../router.ts';
 import { runPipeline } from '../pipeline.ts';
+import { LocalExecutor } from '../executor.ts';
 import { dockerRunArgv, shellQuote } from '../docker.ts';
 
 const config = await loadLanguagesConfig();
@@ -153,6 +154,23 @@ describe('samples', () => {
   }
 });
 
+describe('source-only detection', () => {
+  for (const id of ['ruby', 'lua', 'r', 'turn', 'pluto']) {
+    it(`detects ${id} from its function sample without a filename`, () => {
+      const sample = router.adapter(id).sample('function');
+      expect(router.detect({ source: sample }).language).toBe(id);
+    });
+  }
+
+  it('uses a shebang when the filename has an unknown extension', () => {
+    const detection = router.detect({
+      filename: 'script',
+      source: '#!/usr/bin/env ruby\nputs "hi"\n',
+    });
+    expect(detection.language).toBe('ruby');
+  });
+});
+
 describe('routing aliases', () => {
   const aliases: Array<[string, string]> = [
     ['c#', 'csharp'],
@@ -178,6 +196,12 @@ describe('routing aliases', () => {
 });
 
 describe('targeted validators', () => {
+  it('Quasar rejects a top-level irreversible call without approval', () => {
+    const result = router.adapter('quasar').validate('tool send_email: irreversible\nsend_email("hi")\n');
+    expect(result.ok).toBe(false);
+    expect(result.diagnostics.map((item) => item.code)).toContain('QUASAR_IRREVERSIBLE_WITHOUT_APPROVAL');
+  });
+
   it('Gleam rejects io.println without its import', () => {
     const result = router.adapter('gleam').validate('pub fn main() {\n  io.println("hi")\n}\n');
     expect(result.ok).toBe(false);
@@ -301,6 +325,22 @@ languages:
   it('rejects a docker fallback without an image', () => {
     const invalid = base.replace('order: [local]', 'order: [local, docker]');
     expect(() => parseLanguagesConfig(invalid)).toThrow(LanguageConfigError);
+  });
+
+  it('rejects the same extension listed twice for one language', () => {
+    const invalid = base.replace('extensions: [".sample"]', 'extensions: [".sample", ".sample"]');
+    expect(() => parseLanguagesConfig(invalid)).toThrow(LanguageConfigError);
+  });
+
+  it('rejects a case-insensitive extension collision between languages', () => {
+    const parsed = parseLanguagesConfig(base);
+    const cloned = JSON.parse(JSON.stringify(parsed)) as typeof parsed;
+    cloned.languages.push({ ...cloned.languages[0], id: 'other', extensions: ['.SAMPLE'] });
+    expect(() => validateLanguagesConfig(cloned)).toThrow(LanguageConfigError);
+  });
+
+  it('allows case-variant extensions owned by the same language (R .R/.r)', () => {
+    expect(() => parseLanguagesConfig(base.replace('extensions: [".sample"]', 'extensions: [".Sample", ".sample"]'))).not.toThrow();
   });
 });
 
@@ -448,5 +488,167 @@ describe('pipeline', () => {
     expect(executor.calls).toEqual([]);
     expect(report.stages).toHaveLength(1);
     expect(report.stages[0].stage).toBe('validate');
+  });
+
+  it('plans the prepare stage before dependent stages', async () => {
+    const report = await runPipeline(
+      { language: 'julia', stages: ['build', 'run'] },
+      { config, mode: 'plan' },
+    );
+    expect(report.stages.map((stage) => stage.stage)).toEqual(['validate', 'prepare', 'build', 'run']);
+    const prepare = report.stages.find((stage) => stage.stage === 'prepare');
+    expect(prepare?.argv?.join(' ')).toContain('Pkg.instantiate');
+  });
+
+  it('reports Solidity run as unsupported when the program has no test function', async () => {
+    const { dir, bins } = await fakeBins(['forge']);
+    try {
+      const executor = new RecordingExecutor(bins);
+      const report = await runPipeline(
+        { language: 'solidity', stages: ['build', 'run'] },
+        { config, mode: 'local', executor },
+      );
+      expect(report.stages.find((stage) => stage.stage === 'build')?.status).toBe('passed');
+      const run = report.stages.find((stage) => stage.stage === 'run');
+      expect(run?.status).toBe('unsupported');
+      // Only `forge build` ran; a vacuous `forge test` must never pass for run.
+      expect(executor.calls.map((call) => call.slice(1).join(' '))).toEqual(['build']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('runs Solidity when a test function exists', async () => {
+    const { dir, bins } = await fakeBins(['forge']);
+    try {
+      const executor = new RecordingExecutor(bins);
+      const source = [
+        '// SPDX-License-Identifier: MIT',
+        'pragma solidity ^0.8.24;',
+        'contract Hello {',
+        '    function testGreet() public pure {',
+        '    }',
+        '}',
+        '',
+      ].join('\n');
+      const report = await runPipeline(
+        { language: 'solidity', source, stages: ['run'] },
+        { config, mode: 'local', executor },
+      );
+      expect(report.stages.find((stage) => stage.stage === 'run')?.status).toBe('passed');
+      expect(executor.calls.map((call) => call.slice(1).join(' '))).toEqual(['test -vv']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves Objective-C build flags per platform and target', async () => {
+    const adapter = router.adapter('objective-c');
+    const contextFor = (platform: string, executionTarget?: 'local' | 'docker') => ({
+      cwd: '/tmp',
+      platform,
+      ...(executionTarget ? { executionTarget } : {}),
+      config: config.languages.find((language) => language.id === 'objective-c')!,
+      source: '',
+      filename: 'main.m',
+      probeToolchain: async () => new Map(),
+      fileExists: async () => false,
+    });
+    const linux = await adapter.resolveCommand!('build', contextFor('linux'));
+    expect(linux?.argv).toContain('-I/usr/include/GNUstep');
+    expect(linux?.argv).toContain('-lgnustep-base');
+    const darwin = await adapter.resolveCommand!('build', contextFor('darwin'));
+    expect(darwin?.argv).toContain('Foundation');
+    const dockerOnDarwin = await adapter.resolveCommand!('build', contextFor('darwin', 'docker'));
+    expect(dockerOnDarwin?.argv).toContain('-I/usr/include/GNUstep');
+    const unsupported = await adapter.resolveCommand!('build', contextFor('win32'));
+    expect(unsupported).toBeNull();
+  });
+
+  it('uses bundle exec for Ruby when the workdir has a Gemfile', async () => {
+    const { dir, bins } = await fakeBins(['ruby', 'bundle']);
+    const workdir = await mkdtemp(join(tmpdir(), 'badboy-ruby-'));
+    try {
+      await writeFile(join(workdir, 'Gemfile'), 'source "https://rubygems.org"\n', 'utf8');
+      const executor = new RecordingExecutor(bins);
+      const report = await runPipeline(
+        { language: 'ruby', stages: ['run'] },
+        { config, mode: 'local', executor, workdir },
+      );
+      expect(report.stages.find((stage) => stage.stage === 'run')?.status).toBe('passed');
+      expect(executor.calls[0][0]).toBe(bins.bundle);
+      expect(executor.calls[0][1]).toBe('exec');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+      await rm(workdir, { recursive: true, force: true });
+    }
+  });
+
+  it('transpiles Quasar to valid Python booleans and compile-time approval gates', () => {
+    const adapter = router.adapter('quasar');
+    const hello = adapter.transpile!(adapter.sample('hello'));
+    expect(hello.ok).toBe(true);
+    expect(hello.code).toContain('"irreversible": True');
+    expect(hello.code).not.toContain(': true');
+    const fn = adapter.transpile!(adapter.sample('function'));
+    expect(fn.ok).toBe(true);
+    expect(fn.code).toContain('pass  # Quasar approval gate for send_email');
+  });
+
+  it('executes transpiled Quasar samples with the real python3 when available', async () => {
+    const executor = new LocalExecutor();
+    if (!(await executor.which('python3'))) return;
+    const adapter = router.adapter('quasar');
+    for (const kind of ['hello', 'function'] as SampleKind[]) {
+      const report = await runPipeline(
+        { language: 'quasar', source: adapter.sample(kind), stages: ['run'] },
+        { config, mode: 'local', executor },
+      );
+      expect(report.ok).toBe(true);
+      const run = report.stages.find((stage) => stage.stage === 'run');
+      expect(run?.status).toBe('passed');
+      expect(run?.stdout).toMatch(/Hello,/);
+    }
+  });
+});
+
+describe('local executor hardening', () => {
+  it('does not pass secret environment variables to subprocesses', async () => {
+    if (process.platform === 'win32') return;
+    const executor = new LocalExecutor({ ...process.env, MULTILANG_SECRET_TOKEN: 's3cr3t', PLAIN_MARKER: 'visible' });
+    const result = await executor.run(
+      ['bash', '-c', 'printf %s "$MULTILANG_SECRET_TOKEN|$PLAIN_MARKER"'],
+      { cwd: process.cwd(), timeoutMs: 5_000, maxOutputBytes: 1024 },
+    );
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toBe('|visible');
+  });
+
+  it('survives a broken pipe when stdin is large and the child exits early', async () => {
+    if (process.platform === 'win32') return;
+    const executor = new LocalExecutor();
+    const result = await executor.run(
+      ['bash', '-c', 'exit 0'],
+      { cwd: process.cwd(), timeoutMs: 5_000, maxOutputBytes: 1024, stdin: 'x'.repeat(1_000_000) },
+    );
+    expect(result.exitCode).toBe(0);
+  });
+
+  it('kills grandchildren when a command times out', async () => {
+    if (process.platform === 'win32') return;
+    const dir = await mkdtemp(join(tmpdir(), 'badboy-exec-'));
+    const marker = join(dir, 'grandchild-ran');
+    try {
+      const executor = new LocalExecutor();
+      const result = await executor.run(
+        ['bash', '-c', '(sleep 0.4; touch "$1") & sleep 10', 'bash', marker],
+        { cwd: dir, timeoutMs: 100, maxOutputBytes: 1024 },
+      );
+      expect(result.timedOut).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      await expect(readFile(marker, 'utf8')).rejects.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

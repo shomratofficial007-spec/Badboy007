@@ -6,6 +6,18 @@ import type { CommandResult, Executor, RunOptions } from './types.ts';
 
 const TRUNCATION_MARKER = '\n...[output truncated]';
 
+/** Env keys that must never reach generated code running as a subprocess. */
+const SECRET_ENV_PATTERN = /(API[_-]?KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE[_-]?KEY|ACCESS[_-]?KEY)/i;
+
+function sanitizedEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined || SECRET_ENV_PATTERN.test(key)) continue;
+    clean[key] = value;
+  }
+  return clean;
+}
+
 function appendCapped(current: string, chunk: Buffer, limit: number): string {
   if (current.length >= limit) return current;
   const room = limit - current.length;
@@ -61,10 +73,15 @@ export class LocalExecutor implements Executor {
 
       const child = spawn(argv[0], argv.slice(1), {
         cwd: options.cwd,
-        env: this.env,
+        // Generated code never inherits host credentials (API keys, tokens,
+        // secrets); PATH/HOME and similar runtime variables are preserved.
+        env: sanitizedEnv(this.env),
         stdio: ['pipe', 'pipe', 'pipe'],
         shell: false,
         windowsHide: true,
+        // Own process group on POSIX so a timeout can kill grandchildren
+        // (e.g. `sleep` spawned by a shell script) instead of orphaning them.
+        detached: process.platform !== 'win32',
       });
 
       const finish = (exitCode: number | null, signal: NodeJS.Signals | null): void => {
@@ -81,9 +98,21 @@ export class LocalExecutor implements Executor {
         });
       };
 
+      const killTree = (): void => {
+        if (process.platform !== 'win32' && child.pid) {
+          try {
+            process.kill(-child.pid, 'SIGKILL');
+            return;
+          } catch {
+            // Process group already gone; fall through to a direct kill.
+          }
+        }
+        child.kill('SIGKILL');
+      };
+
       const timer = setTimeout(() => {
         timedOut = true;
-        child.kill('SIGKILL');
+        killTree();
       }, Math.max(1, options.timeoutMs));
 
       child.stdout?.on('data', (chunk: Buffer) => {
@@ -98,6 +127,7 @@ export class LocalExecutor implements Executor {
       });
       child.on('close', (code, signal) => finish(code, signal));
 
+      child.stdin?.on('error', () => undefined);
       if (options.stdin !== undefined && options.stdin !== null) {
         child.stdin?.end(options.stdin);
       } else {

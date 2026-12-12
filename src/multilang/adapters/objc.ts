@@ -82,12 +82,9 @@ export class ObjectiveCAdapter extends ConfigAdapter {
     context: AdapterContext,
   ): Promise<CommandSpec | null | undefined> {
     if (stage !== 'build') return undefined;
-    if (context.platform === 'darwin') {
-      return {
-        argv: ['clang', '-fobjc-arc', '-fblocks', '{file}', '-framework', 'Foundation', '-o', '{out}'],
-      };
-    }
-    if (context.platform === 'linux') {
+    // Inside the Linux Docker fallback the GNUstep flags are always correct,
+    // even when the host itself is macOS.
+    if (context.executionTarget === 'docker' || context.platform === 'linux') {
       // GNUstep on Debian/Ubuntu keeps its headers under /usr/include/GNUstep.
       return {
         argv: [
@@ -103,6 +100,11 @@ export class ObjectiveCAdapter extends ConfigAdapter {
           '-o',
           '{out}',
         ],
+      };
+    }
+    if (context.platform === 'darwin') {
+      return {
+        argv: ['clang', '-fobjc-arc', '-fblocks', '{file}', '-framework', 'Foundation', '-o', '{out}'],
       };
     }
     return null;

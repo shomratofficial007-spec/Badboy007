@@ -217,14 +217,14 @@ function required(args: ParsedArgs, name: string): string {
   return value;
 }
 
-function parseStages(value: string | undefined): Array<'build' | 'run' | 'test' | 'lint' | 'syntax'> | undefined {
+function parseStages(value: string | undefined): Array<'prepare' | 'build' | 'run' | 'test' | 'lint' | 'syntax'> | undefined {
   if (!value) return undefined;
-  const allowed = new Set(['build', 'run', 'test', 'lint', 'syntax']);
+  const allowed = new Set(['prepare', 'build', 'run', 'test', 'lint', 'syntax']);
   const stages = value.split(',').map((item) => item.trim()).filter(Boolean);
   for (const stage of stages) {
     if (!allowed.has(stage)) throw new UsageError(`Unknown stage "${stage}"`);
   }
-  return stages as Array<'build' | 'run' | 'test' | 'lint' | 'syntax'>;
+  return stages as Array<'prepare' | 'build' | 'run' | 'test' | 'lint' | 'syntax'>;
 }
 
 function parseArgs(argv: string[]): ParsedArgs {
