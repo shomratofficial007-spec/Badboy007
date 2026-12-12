@@ -1,8 +1,8 @@
 const DEFAULT_GROQ_WHISPER_MODEL = "whisper-large-v3";
 const DEFAULT_GROQ_CHAT_MODEL = "qwen/qwen3.8-27b";
-const GROQ_TRANSCRIBE_URL = "https://api.groq.com/groq/v1/audio/transcriptions";
-/** Groq-compatible Groq chat completions endpoint; the streaming shape matches OpenRouter's. */
-export const GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/groq/v1/chat/completions";
+const GROQ_TRANSCRIBE_URL = "https://api.groq.com/openai/v1/audio/transcriptions";
+/** Groq chat completions endpoint (OpenAI-compatible SSE format; matches OpenRouter's). */
+export const GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions";
 
 /**
  * Resolve the configured Groq chat model. Kept in one place so the ordinary
