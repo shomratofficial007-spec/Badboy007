@@ -1,0 +1,25 @@
+# Badboy AI — gitleaks configuration for the `Secret Scan` CI check.
+# Extends the default rule set; the two allowlist entries below are narrow,
+# documented false positives verified by a full working-tree scan on 2026-12-13
+# (see docs/CI-CHECK-PLAN.md). Everything else still fails the check.
+
+title = "Badboy AI secret scan"
+
+[extend]
+useDefault = true
+
+# 1. Intentionally fake credential strings inside a redaction test fixture.
+#    screenContextCore.test.ts feeds fake secrets into the redactor and asserts
+#    they are stripped; the values are test data, not keys.
+[[allowlists]]
+description = "Fake credential strings in the screen-context redaction test fixture"
+paths = ['''artifacts/mobile/lib/assistant/screenContextCore.test\.ts''']
+
+# 2. Microsoft Edge-TTS TrustedClientToken is a public client identifier shipped
+#    by every open-source Edge-TTS client; it is not a credential and grants no
+#    account access. Allowlisted by the exact assignment line only, so any
+#    other secret added to that file still fails the scan.
+[[allowlists]]
+description = "Public Microsoft Edge-TTS TrustedClientToken identifier (not a secret)"
+regexes = ['''const trustedToken = "6A5A[A-F0-9]{28}"''']
+regexTarget = "line"
