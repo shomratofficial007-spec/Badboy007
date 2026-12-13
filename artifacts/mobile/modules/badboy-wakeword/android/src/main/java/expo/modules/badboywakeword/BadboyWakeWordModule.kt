@@ -17,10 +17,6 @@ internal const val PREFS_NAME = "badboy_wakeword"
 internal const val PREF_ENABLED = "enabled"
 internal const val PREF_THRESHOLD = "threshold"
 
-internal const val PREFS_NAME = "badboy_wakeword"
-internal const val PREF_ENABLED = "enabled"
-internal const val PREF_THRESHOLD = "threshold"
-
 class BadboyWakeWordModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("BadboyWakeWord")
