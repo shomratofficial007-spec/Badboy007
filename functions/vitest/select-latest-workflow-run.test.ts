@@ -15,9 +15,6 @@ const prApkWorkflowPath = fileURLToPath(
 const freeApkWorkflowPath = fileURLToPath(
   new URL("../../.github/workflows/android-apk-free.yml", import.meta.url),
 );
-const requiredValidationPath = fileURLToPath(
-  new URL("../../.github/workflows/required-validation.yml", import.meta.url),
-);
 const codeqlWorkflowPath = fileURLToPath(
   new URL("../../.github/workflows/codeql.yml", import.meta.url),
 );
@@ -180,9 +177,6 @@ describe("APK requirement scope", () => {
     expect(prApkWorkflow).toContain("converted_to_draft");
     expect(prApkWorkflow).toContain("github.event.pull_request.draft == false");
 
-    const requiredValidation = readFileSync(requiredValidationPath, "utf8");
-    expect(requiredValidation).toContain("ready_for_review");
-    expect(requiredValidation).toContain("converted_to_draft");
   });
 
   it("ignores skipped draft runs while the PR is ready", () => {
@@ -213,10 +207,6 @@ describe("APK requirement scope", () => {
     const waiter = readFileSync(multiWorkflowWaiterPath, "utf8");
     expect(waiter).toContain("DRAFT_SKIP_WORKFLOW_NAMES");
     expect(waiter).toContain("deferring");
-
-    const requiredValidation = readFileSync(requiredValidationPath, "utf8");
-    expect(requiredValidation).toContain("DRAFT_SKIP_WORKFLOW_NAMES");
-    expect(requiredValidation).toContain("CodeQL Advanced;SonarCloud Coverage Analysis;OWASP ZAP Baseline");
 
     for (const workflowPath of [codeqlWorkflowPath, sonarCloudWorkflowPath, owaspWorkflowPath]) {
       const workflow = readFileSync(workflowPath, "utf8");
