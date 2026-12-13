@@ -17,6 +17,10 @@ internal const val PREFS_NAME = "badboy_wakeword"
 internal const val PREF_ENABLED = "enabled"
 internal const val PREF_THRESHOLD = "threshold"
 
+internal const val PREFS_NAME = "badboy_wakeword"
+internal const val PREF_ENABLED = "enabled"
+internal const val PREF_THRESHOLD = "threshold"
+
 class BadboyWakeWordModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("BadboyWakeWord")
@@ -141,30 +145,11 @@ class BadboyWakeWordModule : Module() {
     }
     AsyncFunction("stop") {
       val context = appContext.reactContext
-      // Wake is being turned off either way: clear the boot-restore pref so
-      // WakeWordBootReceiver does not resurrect it after reboot.
+      context?.stopService(Intent(context, BadboyWakeWordService::class.java))
       context?.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)?.edit()
         ?.putBoolean(PREF_ENABLED, false)
         ?.apply()
-      if (context != null) {
-        val saved = CombinedServiceState.load(context)
-        if (saved.terminalRunning) {
-          CombinedServiceState.save(context, saved.copy(wakeWordRunning = false))
-          BadboyWakeWordBridge.terminalUpdated(saved.copy(wakeWordRunning = false))
-          val intent = Intent(context, BadboyWakeWordService::class.java)
-            .setAction(BadboyWakeWordService.ACTION_STOP_WAKE)
-          try {
-            context.startForegroundService(intent)
-          } catch (_: Exception) {
-            try { context.startService(intent) } catch (_: Exception) { }
-          }
-        } else {
-          context.stopService(Intent(context, BadboyWakeWordService::class.java))
-          BadboyWakeWordBridge.stopped()
-        }
-      } else {
-        BadboyWakeWordBridge.stopped()
-      }
+      BadboyWakeWordBridge.stopped()
       BadboyWakeWordBridge.status()
     }
   }
