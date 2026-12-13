@@ -1340,9 +1340,12 @@ export default function ChatScreen() {
       wakeHandoffRef.current = true;
       setVoiceSession('wake');
       setWakeDetected(true);
-      if (settings.floatingAssistantEnabled) {
-        void showFloatingAssistant().catch(() => undefined);
-      }
+      // Gemini-style: a wake detection always tries to restore the floating
+      // bubble so the user can see and talk to Badboy without opening the
+      // app first. showFloatingAssistant fails closed (and is caught here)
+      // when the Display-over-other-apps permission was never granted, in
+      // which case the voice turn simply continues without the bubble.
+      void showFloatingAssistant().catch(() => undefined);
       void wakeWordLifecycle.enqueueStop()
         .then(() => active ? toggleVoiceRef.current() : undefined)
         .catch((cause) => {
