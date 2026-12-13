@@ -1641,9 +1641,14 @@ export default function ChatScreen() {
             : 'Badboy প্রস্তুত';
 
   useEffect(() => {
-    if (Platform.OS !== 'android' || !settings.floatingAssistantEnabled) return;
+    // Not gated on floatingAssistantEnabled: a wake detection restores the
+    // bubble even when the always-on floating service is off, and its status
+    // text (শুনছি…/ভাবছি…/বলছি…) must still update live on the bubble.
+    // setFloatingAssistantStatus fails closed without overlay permission and
+    // the catch keeps the chat/voice turn unaffected either way.
+    if (Platform.OS !== 'android') return;
     void setFloatingAssistantStatus(floatingVoiceStatus).catch(() => undefined);
-  }, [floatingVoiceStatus, settings.floatingAssistantEnabled]);
+  }, [floatingVoiceStatus]);
 
   // Clear a stale offline-mode banner when the app comes back online:
   // sendMessage sets it while Online AI is off, and nothing cleared it on
