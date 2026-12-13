@@ -8,6 +8,20 @@ internal object VoiceWidgetLayoutPolicy {
     return (62 * safeScale).toInt().coerceAtLeast(62)
   }
 
+  fun stopButtonWidthDp(widgetWidthDp: Int): Int = if (widgetWidthDp >= 240) 36 else 30
+
+  fun closeButtonWidthDp(widgetWidthDp: Int): Int = if (widgetWidthDp >= 240) 36 else 32
+
+  fun isActiveVoiceStatus(status: String): Boolean {
+    if (status.contains("Offline", ignoreCase = true)) return false
+    return status.contains("শুনছি") ||
+      status.contains("বলছি") ||
+      status.contains("বলছে") ||
+      status.contains("ভাবছে") ||
+      status.contains("কথা লেখা হচ্ছে") ||
+      status.contains("লাইভ")
+  }
+
   fun maxOffset(screenSizePx: Int, widgetSizePx: Int, trailingInsetPx: Int = 0): Int =
     (screenSizePx - widgetSizePx - trailingInsetPx).coerceAtLeast(0)
 }
