@@ -2,7 +2,7 @@
 
 ## Active: tar 6.2.1 — 25 GitHub advisories (see workflow allowlist for exact IDs)
 
-- Status: **active exception, documented 2026-12-11; Dependency Review allowlists only the exact advisory IDs listed in `.github/workflows/required-validation.yml` for this package.**
+- Status: **active exception, documented 2026-12-11. Enforcement gap as of 2026-12-13: the allowlist lived in `.github/workflows/required-validation.yml`, which was deleted in PR #205, and no workflow currently runs Dependency Review. Until it is restored (step 2 of `docs/CI-CHECK-PLAN.md`), this exception is documented but unenforced — do not treat it as an active gate.**
 - Dependency path: `nodejs-mobile-react-native → nodejs-mobile-gyp@0.4.0 → make-fetch-happen@13.0.1 → cacache@18.0.4 → tar@6.2.1` (see `pnpm-lock.yaml`). This is **build-time tooling only**: it fetches/extracts Node-gyp resources on developer/CI machines during the native build. It is not shipped in the APK — the APK carries `libnode.so` plus the app JS bundle, and `badboy-terminal.js` uses Node builtins only.
 - Severity: critical/high/moderate advisories with vulnerable ranges up to `<8.0.2`. A fix requires a `cacache`/`nodejs-mobile-gyp` release that consumes `tar >= 8.0.2` (or a `nodejs-mobile-react-native` upgrade carrying one); forcing `tar` 8.x under `cacache` 18.x without upstream compatibility proof risks breaking native builds.
 - Review conclusion: keep the locked version until upstream ships the compatible upgrade; re-check on every dependency update. Any other advisory — including future `tar` advisories beyond the allowlisted IDs — still fails Dependency Review.
@@ -10,7 +10,7 @@
 
 ## Active: css-what 6.2.2 — GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff
 
-- Status: **active exception, documented 2026-12-10; Dependency Review allowlists only these three advisories for this package.**
+- Status: **active exception, documented 2026-12-10. Enforcement gap as of 2026-12-13: no workflow currently runs Dependency Review, so these three advisories are documented but unenforced — see `docs/CI-CHECK-PLAN.md` §3.1.**
 - Dependency path: `react-native-svg → css-select@5.2.2 → css-what@6.2.2` (see `pnpm-lock.yaml`). `css-what` parses CSS selectors internally; the app does not feed remote or user-supplied selector strings to it.
 - Severity: moderate, vulnerable ranges `<8.1.0`. A fix requires an upstream `css-select` release that consumes `css-what >= 8.1.0` (or a `react-native-svg` upgrade carrying one); forcing `css-what` 8.x under `css-select` 5.x without upstream compatibility proof risks runtime breakage.
 - Review conclusion: keep the locked versions until upstream ships the compatible upgrade; re-check on every dependency update. Any other advisory — including future `css-what` advisories beyond the three IDs above — still fails Dependency Review.
@@ -21,5 +21,5 @@
 - Status: **withdrawn; allowlist removed from Dependency Review**
 - Dependency path: Expo configuration tooling (expo → @expo/config → deepmerge); build-time tooling, not shipped as a Badboy runtime dependency.
 - The GitHub Advisory Database withdrew this advisory on 2026-11-16: https://github.com/advisories/GHSA-gcqx-w48m-w2h4
-- `pnpm audit` now reports zero advisories, so the narrow deepmerge allowlist was removed from `.github/workflows/required-validation.yml`.
+- `pnpm audit` now reports zero advisories, so the narrow deepmerge allowlist was removed from `.github/workflows/required-validation.yml` (that file has since been deleted in PR #205).
 - Any future advisory, including a re-listed deepmerge advisory, must fail Dependency Review until it is reviewed and documented here.
