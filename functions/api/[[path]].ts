@@ -5,7 +5,7 @@ import { authenticatePersonalOwner } from "./personalAuth.ts";
 import { handleDeveloperDataRequest } from "./developerData.ts";
 import { createAgentStorage, type D1Database } from "./agentStorage.ts";
 import { attemptGeminiChatFallback, getGeminiModel, transcribeAudioWithGemini } from "./geminiProvider.ts";
-import { getGroqChatModel, transcribeAudioWithGroq } from "./groqProvider.ts";
+import { getGroqChatModel, hasGroqApiKey, rotatedGroqApiKeys, transcribeAudioWithGroq } from "./groqProvider.ts";
 import {
   detectSelectedLanguage,
   handleAgenticAssistantRequest,
@@ -41,6 +41,8 @@ interface Env {
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
   GROQ_API_KEY?: string;
+  GROQ_API_KEY_2?: string;
+  GROQ_API_KEY_3?: string;
   GROQ_MODEL?: string;
   AI?: WorkersAiBinding;
   BADBOY_NATIVE_MODEL?: string;
@@ -195,8 +197,9 @@ export async function fetchChatWithProviderFallbacks(
 ): Promise<{ response: Response; provider: ChatProvider; model: string }> {
   const openrouterApiKey = env.OPENROUTER_API_KEY?.trim() || "";
   const geminiApiKey = env.GEMINI_API_KEY?.trim() || "";
-  const groqApiKey = env.GROQ_API_KEY?.trim() || "";
-  if (!openrouterApiKey && !geminiApiKey && !groqApiKey) {
+  // Up to three server Groq keys, rotated per request (see groqProvider.ts).
+  const groqKeys = rotatedGroqApiKeys(env);
+  if (!openrouterApiKey && !geminiApiKey && !groqKeys.length) {
     throw new Error("No chat AI provider is configured.");
   }
 
@@ -255,20 +258,26 @@ export async function fetchChatWithProviderFallbacks(
     logModelDiagnostic("provider_network_error", "gemini");
   }
 
-  if (groqApiKey && !signal?.aborted) {
+  if (groqKeys.length && !signal?.aborted) {
     const model = getGroqChatModel(env.GROQ_MODEL);
-    try {
-      const response = await fetchGroqChat(groqApiKey, messages, model, signal);
-      if (response.ok && response.body) {
-        logModelDiagnostic("selected", model, response.status);
-        return { response, provider: "groq", model };
+    // Try each configured Groq key in turn: a key that is rate-limited or
+    // exhausted must not block the independent keys behind it.
+    for (const groqApiKey of groqKeys) {
+      if (signal?.aborted) break;
+      try {
+        const response = await fetchGroqChat(groqApiKey, messages, model, signal);
+        if (response.ok && response.body) {
+          logModelDiagnostic("selected", model, response.status);
+          return { response, provider: "groq", model };
+        }
+        lastResponse = { response, provider: "groq", model };
+        logModelDiagnostic("provider_fallback", "groq", response.status);
+        await response.body?.cancel().catch(() => undefined);
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        lastError = error;
+        logModelDiagnostic("provider_network_error", "groq");
       }
-      lastResponse = { response, provider: "groq", model };
-      await response.body?.cancel().catch(() => undefined);
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      lastError = error;
-      logModelDiagnostic("provider_network_error", "groq");
     }
   }
 
@@ -529,10 +538,11 @@ async function tryGeminiTranscription(options: {
 }
 
 async function handleTranscriptionRequest(request: Request, env: Env): Promise<Response> {
-  const groqApiKey = env.GROQ_API_KEY?.trim() || "";
+  // Up to three server Groq keys, rotated per request (see groqProvider.ts).
+  const groqKeys = rotatedGroqApiKeys(env);
   const geminiApiKey = env.GEMINI_API_KEY?.trim() || "";
 
-  if (!groqApiKey && !geminiApiKey) {
+  if (!groqKeys.length && !geminiApiKey) {
     return jsonResponse({
       code: "AI_NOT_CONFIGURED",
       error: "Speech transcription service is not configured on the server.",
@@ -592,15 +602,20 @@ async function handleTranscriptionRequest(request: Request, env: Env): Promise<R
     if (geminiResult) return jsonResponse(geminiResult);
   }
 
-  const groqResult = await tryGroqTranscription({
-    groqApiKey,
-    audioBase64,
-    format,
-    lang,
-    transcriptionPrompt,
-    request,
-  });
-  if (groqResult) return jsonResponse(groqResult);
+  // Try each configured Groq key in turn (rotated start per request), so one
+  // rate-limited Whisper key falls through to the next independent key.
+  for (const groqApiKey of groqKeys) {
+    const groqResult = await tryGroqTranscription({
+      groqApiKey,
+      audioBase64,
+      format,
+      lang,
+      transcriptionPrompt,
+      request,
+    });
+    if (groqResult) return jsonResponse(groqResult);
+    if (request.signal.aborted) break;
+  }
 
   if (!preferGeminiFirst && geminiApiKey) {
     const geminiResult = await tryGeminiTranscription({
@@ -1312,7 +1327,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
     if (pathname === "/api/healthz" || pathname === "/api/health") {
       const openrouterConfigured = Boolean(env.OPENROUTER_API_KEY?.trim());
       const geminiConfigured = Boolean(env.GEMINI_API_KEY?.trim());
-      const groqConfigured = Boolean(env.GROQ_API_KEY?.trim());
+      const groqConfigured = hasGroqApiKey(env);
       const chatConfigured = openrouterConfigured || geminiConfigured || groqConfigured;
       const transcriptionConfigured = Boolean(groqConfigured || geminiConfigured || openrouterConfigured);
       const anyCapabilityConfigured = chatConfigured || transcriptionConfigured;
@@ -1416,7 +1431,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
   }
 
   const hasChatProvider = Boolean(
-    env.OPENROUTER_API_KEY?.trim() || env.GEMINI_API_KEY?.trim() || env.GROQ_API_KEY?.trim(),
+    env.OPENROUTER_API_KEY?.trim() || env.GEMINI_API_KEY?.trim() || hasGroqApiKey(env),
   );
   if (!hasChatProvider) {
     console.error("[CF Function Error] No chat AI provider is configured.");

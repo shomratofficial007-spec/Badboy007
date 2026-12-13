@@ -4,7 +4,7 @@ import type { D1Database } from "./agentStorage.ts";
 import { OPENROUTER_FREE_MODELS, OPENROUTER_FREE_ROUTER } from "./openrouterModels.ts";
 import { buildTemporalContext, formatTemporalContextForPrompt } from "./temporalContext.ts";
 import { fetchGeminiChat, getGeminiModel } from "./geminiProvider.ts";
-import { GROQ_CHAT_COMPLETIONS_URL, getGroqChatModel } from "./groqProvider.ts";
+import { GROQ_CHAT_COMPLETIONS_URL, getGroqChatModel, nextGroqApiKey } from "./groqProvider.ts";
 import {
   BADBOY_NATIVE_PROVIDER_ID,
   getBadboyNativeHardRulesPrompt,
@@ -1839,6 +1839,8 @@ export interface AgenticAssistantEnv extends IntegrationEnv, GithubOAuthEnv {
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
   GROQ_API_KEY?: string;
+  GROQ_API_KEY_2?: string;
+  GROQ_API_KEY_3?: string;
   GROQ_MODEL?: string;
   AGENT_DB?: D1Database;
 }
@@ -1861,7 +1863,9 @@ export async function handleAgenticAssistantRequest(request: Request, env: Agent
     return jsonResponse({ code: "PROVIDER_KEY_REQUIRED", error: "The selected provider API key is missing or invalid." }, 401);
   }
   const openRouterKey = env.OPENROUTER_API_KEY?.trim() ?? "";
-  const groqKey = env.GROQ_API_KEY?.trim() ?? "";
+  // Round-robin across the configured Groq keys (see groqProvider.ts) so
+  // consecutive turns spread across the independent rate-limit buckets.
+  const groqKey = nextGroqApiKey(env);
   const geminiKey = env.GEMINI_API_KEY?.trim() ?? "";
   const apiKey = provider ? suppliedProviderKey : openRouterKey;
   if (!useNative && !apiKey && !groqKey && !geminiKey) {

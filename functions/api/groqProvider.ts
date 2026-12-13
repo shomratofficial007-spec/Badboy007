@@ -8,6 +8,53 @@ export const GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/co
  * Resolve the configured Groq chat model. Kept in one place so the ordinary
  * chat route and the agentic route can never disagree about the model.
  */
+/**
+ * Server-side Groq key pool. The deployment may configure up to three Groq
+ * keys (GROQ_API_KEY, GROQ_API_KEY_2, GROQ_API_KEY_3 in Cloudflare Worker
+ * variables) so chat and voice transcription spread across independent
+ * rate-limit buckets instead of exhausting one key.
+ */
+export interface GroqApiKeyEnv {
+  GROQ_API_KEY?: string;
+  GROQ_API_KEY_2?: string;
+  GROQ_API_KEY_3?: string;
+}
+
+/** All configured Groq keys in declaration order, trimmed and de-duplicated. */
+export function groqApiKeys(env: GroqApiKeyEnv): string[] {
+  const keys: string[] = [];
+  for (const candidate of [env.GROQ_API_KEY, env.GROQ_API_KEY_2, env.GROQ_API_KEY_3]) {
+    const key = candidate?.trim() ?? "";
+    if (key && !keys.includes(key)) keys.push(key);
+  }
+  return keys;
+}
+
+export function hasGroqApiKey(env: GroqApiKeyEnv): boolean {
+  return groqApiKeys(env).length > 0;
+}
+
+let groqKeyCursor = 0;
+
+/**
+ * Configured Groq keys rotated by one position per call, so consecutive
+ * requests (including the mobile chat chain's staggered attempts, which are
+ * separate Worker requests) start from different keys. Callers that retry
+ * walk the returned list, so a rate-limited key never blocks the others.
+ */
+export function rotatedGroqApiKeys(env: GroqApiKeyEnv): string[] {
+  const keys = groqApiKeys(env);
+  if (!keys.length) return keys;
+  const start = groqKeyCursor % keys.length;
+  groqKeyCursor += 1;
+  return [...keys.slice(start), ...keys.slice(0, start)];
+}
+
+/** Single round-robin Groq key for call sites that pick exactly one key. */
+export function nextGroqApiKey(env: GroqApiKeyEnv): string {
+  return rotatedGroqApiKeys(env)[0] ?? "";
+}
+
 export function getGroqChatModel(configuredModel?: string): string {
   const candidate = configuredModel?.trim() || DEFAULT_GROQ_CHAT_MODEL;
   // GPT-named models are retired from every server default/env override:
