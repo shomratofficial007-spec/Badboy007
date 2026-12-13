@@ -887,13 +887,27 @@ export default function ChatScreen() {
       latencyTracker.markComplete();
     } catch (cause) {
       if (attachmentsToSend.length) setPendingAttachments((current) => [...attachmentsToSend, ...(current ?? [])].slice(0, 4));
-      working = working.filter((message) => message.id !== answer.id);
-      setMessages(working);
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : 'AI সংযোগে সমস্যা হয়েছে। কিছুক্ষণ পর চেষ্টা করুন।',
-      );
+      const failureText = cause instanceof Error
+        ? cause.message
+        : 'AI সংযোগে সমস্যা হয়েছে। কিছুক্ষণ পর চেষ্টা করুন।';
+      if (answer.content.trim()) {
+        // A partial answer already streamed: keep the previous behaviour —
+        // drop the bubble and surface the failure as a banner instead.
+        working = working.filter((message) => message.id !== answer.id);
+        setMessages(working);
+        setError(failureText);
+      } else {
+        // Nothing streamed yet (e.g. every chain stop failed): keep a visible
+        // assistant bubble carrying the friendly retry text ("Badboy ব্যর্থ
+        // হয়েছে। আবার চেষ্টা করুন।") instead of only a transient banner. The
+        // finally block below still clears busy state, speaks this text on
+        // voice turns, and restarts voice capture — so the next user message
+        // or voice turn starts fresh and the conversation never gets stuck.
+        answer = { ...answer, content: failureText };
+        working = working.map((message) => (message.id === answer.id ? answer : message));
+        setMessages(working);
+        setError(null);
+      }
     } finally {
       setBusy(false);
       setChainProviderLabel(null);

@@ -376,7 +376,7 @@ test('chat chain reports every route failed without leaking the provider list', 
   };
   await assert.rejects(
     streamReply('hello', { personality: 'helpful', voiceLanguage: 'en-US', developerMode: false } as any, () => undefined),
-    /সব AI provider ব্যর্থ হয়েছে/,
+    /Badboy ব্যর্থ হয়েছে। আবার চেষ্টা করুন।/,
   );
   assert.deepEqual(providers, ['groq', 'groq', 'groq', 'gemini', 'groq']);
 });
@@ -609,7 +609,7 @@ test('agentic chat chain times out a stop whose first token takes over its deadl
   };
   await assert.rejects(
     streamAgenticReply('hello', { personality: 'helpful', voiceLanguage: 'en-US', developerMode: false } as any, [], () => undefined),
-    /সব AI provider ব্যর্থ হয়েছে/,
+    /Badboy ব্যর্থ হয়েছে। আবার চেষ্টা করুন।/,
   );
   assert.deepEqual(providers, ['groq', 'groq', 'groq', 'gemini', 'groq']);
 });

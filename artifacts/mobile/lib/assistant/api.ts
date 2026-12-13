@@ -567,8 +567,9 @@ async function streamChainProvidersRace(
         totalMs: 120_000,
       });
     },
-    // PRIORITY 8: never leak the chain names to the end user.
-    onAllFailed: (lastError) => new Error('সব AI provider ব্যর্থ হয়েছে। ' + (lastError?.message ?? 'নেটওয়ার্ক সমস্যা।')),
+    // PRIORITY 8: never leak the chain names (or upstream error text) to the
+    // end user — one friendly retry message for every all-stops-failed turn.
+    onAllFailed: () => new Error('Badboy ব্যর্থ হয়েছে। আবার চেষ্টা করুন।'),
   });
 }
 
@@ -901,7 +902,7 @@ async function streamAgenticChainRace(
       );
     },
     // PRIORITY 8: single meaningful failure message, no chain dump.
-    onAllFailed: (lastError) => new Error('সব AI provider ব্যর্থ হয়েছে। ' + (lastError?.message ?? 'নেটওয়ার্ক সমস্যা।')),
+    onAllFailed: () => new Error('Badboy ব্যর্থ হয়েছে। আবার চেষ্টা করুন।'),
   });
 }
 
