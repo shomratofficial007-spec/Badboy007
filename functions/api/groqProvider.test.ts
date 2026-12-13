@@ -1,0 +1,121 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { fetchChatWithProviderFallbacks, handleApiRequest } from "./[[path]].ts";
+import {
+  groqApiKeys,
+  hasGroqApiKey,
+  nextGroqApiKey,
+  rotatedGroqApiKeys,
+} from "./groqProvider.ts";
+
+const OWNER_TOKEN = "a".repeat(43);
+
+const THREE_KEYS = {
+  GROQ_API_KEY: "groq-key-1",
+  GROQ_API_KEY_2: "groq-key-2",
+  GROQ_API_KEY_3: "groq-key-3",
+};
+
+describe("Groq server key pool", () => {
+  it("collects trimmed keys in declaration order and de-duplicates repeats", () => {
+    assert.deepEqual(groqApiKeys(THREE_KEYS), ["groq-key-1", "groq-key-2", "groq-key-3"]);
+    assert.deepEqual(
+      groqApiKeys({ GROQ_API_KEY: " same ", GROQ_API_KEY_2: "same", GROQ_API_KEY_3: " other " }),
+      ["same", "other"],
+    );
+    assert.deepEqual(groqApiKeys({ GROQ_API_KEY_2: "only-second" }), ["only-second"]);
+    assert.deepEqual(groqApiKeys({}), []);
+    assert.equal(hasGroqApiKey(THREE_KEYS), true);
+    assert.equal(hasGroqApiKey({ GROQ_API_KEY_3: "third-only" }), true);
+    assert.equal(hasGroqApiKey({}), false);
+  });
+
+  it("rotates the starting key on every call so consecutive requests spread", () => {
+    const starts = [
+      rotatedGroqApiKeys(THREE_KEYS)[0],
+      rotatedGroqApiKeys(THREE_KEYS)[0],
+      rotatedGroqApiKeys(THREE_KEYS)[0],
+    ];
+    assert.deepEqual(new Set(starts), new Set(["groq-key-1", "groq-key-2", "groq-key-3"]));
+    assert.equal(rotatedGroqApiKeys(THREE_KEYS)[0], starts[0], "rotation cycles after three calls");
+    assert.ok(["groq-key-1", "groq-key-2", "groq-key-3"].includes(nextGroqApiKey(THREE_KEYS)));
+    assert.equal(nextGroqApiKey({}), "");
+  });
+
+  it("chat fallback tries the next Groq key when the first is rate limited", async () => {
+    const originalFetch = globalThis.fetch;
+    const attemptedKeys: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.hostname === "api.groq.com") {
+        const authorization = new Headers(init?.headers).get("Authorization") ?? "";
+        attemptedKeys.push(authorization.replace(/^Bearer /, ""));
+        if (attemptedKeys.length === 1) {
+          return new Response(JSON.stringify({ error: { message: "rate limited" } }), { status: 429 });
+        }
+        return new Response(
+          'data: {"choices":[{"delta":{"content":"second key answer"}}]}\n\ndata: [DONE]\n\n',
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+      throw new Error("Unexpected provider host: " + url.hostname);
+    }) as typeof fetch;
+    try {
+      const routed = await fetchChatWithProviderFallbacks({ ...THREE_KEYS } as never, [
+        { role: "system", content: "Be concise." },
+        { role: "user", content: "Hello." },
+      ]);
+      assert.equal(routed.provider, "groq");
+      assert.match(await routed.response.text(), /second key answer/);
+      assert.equal(attemptedKeys.length, 2, "exactly one retry on the next key");
+      assert.notEqual(attemptedKeys[0], attemptedKeys[1], "retry uses a different key");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("voice transcription tries the next Groq key when the first Whisper key fails", async () => {
+    const originalFetch = globalThis.fetch;
+    const attemptedKeys: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.hostname === "api.groq.com") {
+        const authorization = new Headers(init?.headers).get("Authorization") ?? "";
+        attemptedKeys.push(authorization.replace(/^Bearer /, ""));
+        if (attemptedKeys.length === 1) {
+          return new Response(JSON.stringify({ error: { message: "rate limited" } }), { status: 429 });
+        }
+        return new Response(JSON.stringify({ text: "voice via second key" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      throw new Error("Unexpected provider host: " + url.hostname);
+    }) as typeof fetch;
+    try {
+      const response = await handleApiRequest(
+        new Request("https://badboy.test/api/assistant/transcribe", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${OWNER_TOKEN}`,
+          },
+          body: JSON.stringify({
+            audioBase64: Buffer.from("test-audio-content").toString("base64"),
+            format: "mp3",
+            language: "en",
+          }),
+        }),
+        { ...THREE_KEYS, BADBOY_OWNER_TOKEN: OWNER_TOKEN } as never,
+      );
+      assert.equal(response.status, 200);
+      const json = (await response.json()) as { text?: string; provider?: string };
+      assert.equal(json.text, "voice via second key");
+      assert.equal(json.provider, "groq");
+      assert.equal(attemptedKeys.length, 2, "exactly one retry on the next key");
+      assert.notEqual(attemptedKeys[0], attemptedKeys[1], "retry uses a different key");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
