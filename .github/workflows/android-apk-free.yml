@@ -151,19 +151,35 @@ jobs:
             exit 1
           fi
           # React Native's included Gradle build requests the Kotlin JVM plugin marker.
-          # Resolve that plugin directly from Maven Central to avoid marker lookup failures
-          # on runners where the Gradle Plugin Portal marker endpoint is unavailable.
-          if ! grep -q 'org.jetbrains.kotlin:kotlin-gradle-plugin' "$SETTINGS_FILE"; then
-            python3 - "$SETTINGS_FILE" <<'PY'
+          # The Gradle Plugin Portal marker endpoint and Maven Central are both
+          # intermittently unavailable on GitHub runners, which surfaces as
+          # "Plugin [id: 'org.jetbrains.kotlin.jvm', version: ...] was not found".
+          # Resolve the plugin by module coordinates and add a Maven Central mirror
+          # so one flaky repository cannot fail the build.
+          python3 - "$SETTINGS_FILE" <<'PY'
           import pathlib
           import sys
 
           path = pathlib.Path(sys.argv[1])
           text = path.read_text()
+
+          anchor = "  repositories {\n    mavenCentral()"
+          if "maven-central.storage-download.googleapis.com" not in text:
+              if anchor not in text:
+                  raise SystemExit("Could not locate pluginManagement repositories in React Native Gradle settings.")
+              fallback = (
+                  "  repositories {\n"
+                  '    maven("https://maven-central.storage-download.googleapis.com/maven2/")\n'
+                  '    maven("https://repo1.maven.org/maven2")\n'
+                  "    mavenCentral()"
+              )
+              text = text.replace(anchor, fallback, 1)
+
           marker = "pluginManagement {"
           if marker not in text:
               raise SystemExit("Could not locate pluginManagement block in React Native Gradle settings.")
-          strategy = '''
+          if "org.jetbrains.kotlin:kotlin-gradle-plugin" not in text:
+              strategy = '''
               resolutionStrategy {
                   eachPlugin {
                       if (requested.id.id == "org.jetbrains.kotlin.jvm") {
@@ -172,12 +188,13 @@ jobs:
                   }
               }
           '''
-          text = text.replace(marker, marker + strategy, 1)
+              text = text.replace(marker, marker + strategy, 1)
+
           path.write_text(text)
           PY
-          fi
+          grep -q 'maven-central.storage-download.googleapis.com' "$SETTINGS_FILE"
           grep -q 'org.jetbrains.kotlin:kotlin-gradle-plugin' "$SETTINGS_FILE"
-          echo "Using the preinstalled JDK and direct Maven Central Kotlin plugin resolution."
+          echo "Using the preinstalled JDK; Kotlin plugin resolves from Maven Central via a mirror."
 
       - name: Build installable release APK with embedded JavaScript bundle
         working-directory: artifacts/mobile/android
@@ -188,12 +205,20 @@ jobs:
           # Increase HTTP timeouts and retry transient dependency-download failures.
           for attempt in 1 2 3; do
             echo "Gradle release build attempt $attempt of 3"
+            # Gradle caches failed lookups in its metadata cache, so a plain retry
+            # otherwise fails again within seconds. Drop the negative entries for
+            # the Kotlin plugin and refresh dependencies on later attempts.
+            RETRY_FLAGS=""
+            if [ "$attempt" -gt 1 ]; then
+              rm -rf "$HOME"/.gradle/caches/modules-2/metadata-*/descriptors/org.jetbrains.kotlin* || true
+              RETRY_FLAGS="--refresh-dependencies"
+            fi
             # nodejs-mobile-react-native ships libnode.so for arm64-v8a,
             # armeabi-v7a and x86_64 only. The default RN architecture list
             # includes 32-bit x86, whose CMake build then fails on the missing
             # libnode.so, so restrict the release build to the shipped ABIs
             # (the library inherits the app abiFilters).
-            if ./gradlew --no-daemon -PreactNativeArchitectures=arm64-v8a,armeabi-v7a,x86_64 -Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.repository.max.retries=5 -Dorg.gradle.internal.repository.initial.backoff=1000 assembleRelease; then
+            if ./gradlew --no-daemon $RETRY_FLAGS -PreactNativeArchitectures=arm64-v8a,armeabi-v7a,x86_64 -Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.repository.max.retries=5 -Dorg.gradle.internal.repository.initial.backoff=1000 assembleRelease; then
               exit 0
             fi
             if [ "$attempt" -lt 3 ]; then
