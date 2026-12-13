@@ -887,13 +887,27 @@ export default function ChatScreen() {
       latencyTracker.markComplete();
     } catch (cause) {
       if (attachmentsToSend.length) setPendingAttachments((current) => [...attachmentsToSend, ...(current ?? [])].slice(0, 4));
-      working = working.filter((message) => message.id !== answer.id);
-      setMessages(working);
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : 'AI সংযোগে সমস্যা হয়েছে। কিছুক্ষণ পর চেষ্টা করুন।',
-      );
+      const failureText = cause instanceof Error
+        ? cause.message
+        : 'AI সংযোগে সমস্যা হয়েছে। কিছুক্ষণ পর চেষ্টা করুন।';
+      if (answer.content.trim()) {
+        // A partial answer already streamed: keep the previous behaviour —
+        // drop the bubble and surface the failure as a banner instead.
+        working = working.filter((message) => message.id !== answer.id);
+        setMessages(working);
+        setError(failureText);
+      } else {
+        // Nothing streamed yet (e.g. every chain stop failed): keep a visible
+        // assistant bubble carrying the friendly retry text ("Badboy ব্যর্থ
+        // হয়েছে। আবার চেষ্টা করুন।") instead of only a transient banner. The
+        // finally block below still clears busy state, speaks this text on
+        // voice turns, and restarts voice capture — so the next user message
+        // or voice turn starts fresh and the conversation never gets stuck.
+        answer = { ...answer, content: failureText };
+        working = working.map((message) => (message.id === answer.id ? answer : message));
+        setMessages(working);
+        setError(null);
+      }
     } finally {
       setBusy(false);
       setChainProviderLabel(null);
@@ -1326,9 +1340,12 @@ export default function ChatScreen() {
       wakeHandoffRef.current = true;
       setVoiceSession('wake');
       setWakeDetected(true);
-      if (settings.floatingAssistantEnabled) {
-        void showFloatingAssistant().catch(() => undefined);
-      }
+      // Gemini-style: a wake detection always tries to restore the floating
+      // bubble so the user can see and talk to Badboy without opening the
+      // app first. showFloatingAssistant fails closed (and is caught here)
+      // when the Display-over-other-apps permission was never granted, in
+      // which case the voice turn simply continues without the bubble.
+      void showFloatingAssistant().catch(() => undefined);
       void wakeWordLifecycle.enqueueStop()
         .then(() => active ? toggleVoiceRef.current() : undefined)
         .catch((cause) => {
@@ -1624,9 +1641,14 @@ export default function ChatScreen() {
             : 'Badboy প্রস্তুত';
 
   useEffect(() => {
-    if (Platform.OS !== 'android' || !settings.floatingAssistantEnabled) return;
+    // Not gated on floatingAssistantEnabled: a wake detection restores the
+    // bubble even when the always-on floating service is off, and its status
+    // text (শুনছি…/ভাবছি…/বলছি…) must still update live on the bubble.
+    // setFloatingAssistantStatus fails closed without overlay permission and
+    // the catch keeps the chat/voice turn unaffected either way.
+    if (Platform.OS !== 'android') return;
     void setFloatingAssistantStatus(floatingVoiceStatus).catch(() => undefined);
-  }, [floatingVoiceStatus, settings.floatingAssistantEnabled]);
+  }, [floatingVoiceStatus]);
 
   // Clear a stale offline-mode banner when the app comes back online:
   // sendMessage sets it while Online AI is off, and nothing cleared it on

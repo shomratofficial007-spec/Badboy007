@@ -355,8 +355,10 @@ export async function streamGroqCompatibleResponse(
 }
 /**
  * Ordered chat fallback chain with a first-response (first token) deadline
- * per stop: Groq (12s), Gemini (11s), OpenRouter (20s).
- * Aligned with Worker's buildFinalAnswerCandidates (Groq → Gemini → OpenRouter).
+ * per stop: every stop shares one 5s first-token deadline.
+ * Owner decision (2026-12-13): Groq qwen is attempted at 0s, 1s and 2s,
+ * Gemini joins at 3s, and one final Groq retry joins at 5s. OpenRouter was
+ * removed from the chain because the Owner has no OpenRouter key.
  * The deadline only applies until the first chunk is emitted;
  * once a provider starts answering, the stream runs to completion however
  * long it takes and no fallback happens. Providers without a saved key are
@@ -372,14 +374,16 @@ interface ChatChainStop {
   firstTokenTimeoutMs: number;
 }
 
-// Owner decision: Groq primary (qwen/qwen3.8-27b, two staggered attempts),
-// then Gemini and OpenRouter free as non-GPT fallbacks. No GPT-named model
-// and no retired-provider stop anywhere in the chain.
-const CHAT_PROVIDER_CHAIN: readonly ChatChainStop[] = [
-  { id: 'groq', model: 'qwen/qwen3.8-27b', staggerMs: 0, firstTokenTimeoutMs: 12_000 },
-  { id: 'groq', model: 'qwen/qwen3.8-27b', staggerMs: 2_000, firstTokenTimeoutMs: 12_000 },
-  { id: 'gemini', model: 'gemini-2.5-flash', staggerMs: 3_000, firstTokenTimeoutMs: 11_000 },
-  { id: 'openrouter', model: 'openrouter/free', staggerMs: 5_000, firstTokenTimeoutMs: 20_000 },
+// Owner decision (2026-12-13): Groq primary (qwen/qwen3.8-27b) joined at 0s,
+// 1s and 2s, Gemini a single non-GPT fallback at 3s, then one final Groq retry
+// at 5s until the first token arrives. OpenRouter is not a stop (no Owner key).
+// No GPT-named model and no retired-provider stop anywhere in the chain.
+export const CHAT_PROVIDER_CHAIN: readonly ChatChainStop[] = [
+  { id: 'groq', model: 'qwen/qwen3.8-27b', staggerMs: 0, firstTokenTimeoutMs: 5_000 },
+  { id: 'groq', model: 'qwen/qwen3.8-27b', staggerMs: 1_000, firstTokenTimeoutMs: 5_000 },
+  { id: 'groq', model: 'qwen/qwen3.8-27b', staggerMs: 2_000, firstTokenTimeoutMs: 5_000 },
+  { id: 'gemini', model: 'gemini-2.5-flash', staggerMs: 3_000, firstTokenTimeoutMs: 5_000 },
+  { id: 'groq', model: 'qwen/qwen3.8-27b', staggerMs: 5_000, firstTokenTimeoutMs: 5_000 },
 ];
 type AvailableChatChainStop = ChatChainStop & { preset: AIProviderPreset };
 // A user-selected chain-family provider still routes through the automatic
@@ -515,7 +519,7 @@ async function raceStaggeredProviders<Stop extends { staggerMs: number }>({
   if (!winnerEmitted) throw onAllFailed(lastError as Error | null);
 }
 
-/** Staggered parallel race for the chat chain (Groq → Gemini → OpenRouter). */
+/** Staggered parallel race for the chat chain (Groq 0/1/2s → Gemini 3s → Groq retry 5s). */
 async function streamChainProvidersRace(
   message: string,
   settings: AssistantSettings,
@@ -563,8 +567,9 @@ async function streamChainProvidersRace(
         totalMs: 120_000,
       });
     },
-    // PRIORITY 8: never leak the chain names to the end user.
-    onAllFailed: (lastError) => new Error('সব AI provider ব্যর্থ হয়েছে। ' + (lastError?.message ?? 'নেটওয়ার্ক সমস্যা।')),
+    // PRIORITY 8: never leak the chain names (or upstream error text) to the
+    // end user — one friendly retry message for every all-stops-failed turn.
+    onAllFailed: () => new Error('Badboy ব্যর্থ হয়েছে। আবার চেষ্টা করুন।'),
   });
 }
 
@@ -608,7 +613,7 @@ async function streamConfiguredProviderReply(message: string, settings: Assistan
   };
   if (useChain) {
     // Chain mode ignores user-selected provider/model/baseUrl — uses hardcoded
-    // CHAT_PROVIDER_CHAIN (Groq → Gemini → OpenRouter). This is "Auto Chain Mode".
+    // CHAT_PROVIDER_CHAIN (Groq 0/1/2s → Gemini 3s → Groq retry 5s). This is "Auto Chain Mode".
     // UI should surface this so users know their selection is bypassed.
     await streamChainProvidersRace(message, settings, onChunk, history, memoryContext, skillContext, onProgress);
     return;
@@ -848,7 +853,7 @@ export async function uploadAgentAttachment(
   return { id: body.id, name: body.name, mimeType: body.mimeType, size: body.size };
 }
 
-/** Staggered parallel race for the agentic chain (Groq → Gemini → OpenRouter). */
+/** Staggered parallel race for the agentic chain (Groq 0/1/2s → Gemini 3s → Groq retry 5s). */
 async function streamAgenticChainRace(
   message: string,
   settings: AssistantSettings,
@@ -897,7 +902,7 @@ async function streamAgenticChainRace(
       );
     },
     // PRIORITY 8: single meaningful failure message, no chain dump.
-    onAllFailed: (lastError) => new Error('সব AI provider ব্যর্থ হয়েছে। ' + (lastError?.message ?? 'নেটওয়ার্ক সমস্যা।')),
+    onAllFailed: () => new Error('Badboy ব্যর্থ হয়েছে। আবার চেষ্টা করুন।'),
   });
 }
 
@@ -1149,7 +1154,7 @@ export async function streamAgenticReply(
   }
 
   if (useChatChain) {
-    // Staggered parallel race for agentic chain (Groq → Gemini → OpenRouter)
+    // Staggered parallel race for agentic chain (Groq 0/1/2s → Gemini 3s → Groq retry 5s)
     // Aligned with Worker's buildFinalAnswerCandidates and mobile streamChainProvidersRace
     await streamAgenticChainRace(message, settings, history, safeMemoryContext, safeSkillContext, enabledPluginIds, attachmentIds, workflowMode, onChunk, onRouteStatus, onAgentStage, sendAgenticRequest);
     return;
