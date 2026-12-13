@@ -1,0 +1,316 @@
+# Required Checks — recreated 2026-12-13 from the CI check plan
+# (docs/CI-CHECK-PLAN.md step 2), written against today's repository setup.
+#
+# These six checks used to live in required-validation.yml, which was deleted
+# in PR #205. They are real jobs here (not verifier aliases): each one runs
+# its own validation. Draft PRs run them for fast feedback.
+name: Required Checks
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review, converted_to_draft]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: required-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secret-scan:
+    name: Secret Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      # Pinned binary + checksum verification (no mutable action tags).
+      # Version/sha256: gitleaks v8.30.1 linux_x64, from the official
+      # gitleaks_8.30.1_checksums.txt release asset.
+      - name: Install pinned gitleaks
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+          GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+        run: |
+          set -euo pipefail
+          curl -sSL -o gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf gitleaks.tar.gz gitleaks
+          chmod +x gitleaks
+          ./gitleaks version
+
+      # Working-tree scan of the PR head. Repository-level GitHub push
+      # protection and secret scanning cover history/pushes; this job guards
+      # every pull request tree. False positives are narrowly allowlisted
+      # in .gitleaks.toml (see that file before widening them).
+      - name: Scan for exposed secrets
+        run: |
+          set -euo pipefail
+          ./gitleaks detect --no-git --source . --redact \
+            --config .gitleaks.toml --no-banner \
+            --report-format json --report-path gitleaks-report.json
+
+  dependency-review:
+    name: Dependency Review
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10.8.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Fails on any advisory that is NOT in the allowlist below.
+      # The allowlist must stay in sync with SECURITY-EXCEPTIONS.md:
+      # tar@6.2.1 (25 advisories) and css-what@6.2.2 (3 advisories) are the
+      # only documented exceptions. Update both files together, with the
+      # reason recorded in SECURITY-EXCEPTIONS.md.
+      - name: Audit all dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm audit --json > audit.json || true
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+
+          const report = JSON.parse(fs.readFileSync('audit.json', 'utf8'));
+          const advisories = report.advisories ?? {};
+          const entries = Object.entries(advisories);
+
+          const allowlist = new Map([
+            ['tar', new Set([
+              'GHSA-23hp-3jrh-7fpw', 'GHSA-343g-5v7x-x325', 'GHSA-34x7-hfp2-rc4v',
+              'GHSA-5qxq-cgm8-6j7r', 'GHSA-7c32-79xj-j3jp', 'GHSA-83g3-92jg-28cx',
+              'GHSA-8qq5-rm4j-mr97', 'GHSA-8x88-c5mf-7j5w', 'GHSA-9239-v992-p74f',
+              'GHSA-9hmx-4f52-v64x', 'GHSA-9ppj-qmqm-q256', 'GHSA-ffhw-4r4q-5cwv',
+              'GHSA-gvrf-jx37-rjv5', 'GHSA-gvwx-54wh-qm9j', 'GHSA-hqgx-p3r3-2cfg',
+              'GHSA-mhqm-9wj8-w7r4', 'GHSA-mpg7-vg3p-wc3m', 'GHSA-qffp-2rhf-9h96',
+              'GHSA-qv2w-fc3h-pm27', 'GHSA-r292-9mhp-454m', 'GHSA-r6q2-hw4h-h46w',
+              'GHSA-vmf3-w455-68vh', 'GHSA-w8wr-v893-vjvp', 'GHSA-wpwg-r92p-fjjh',
+              'GHSA-xm6h-2993-3ch9',
+            ])],
+            ['css-what', new Set([
+              'GHSA-4x64-245j-54h4', 'GHSA-2xp8-p559-r942', 'GHSA-9j36-46c5-8qff',
+            ])],
+          ]);
+
+          const blocking = [];
+          let allowlisted = 0;
+          for (const [key, advisory] of entries) {
+            const ghsa = (advisory.url ?? '').match(/GHSA-[A-Za-z0-9-]+/)?.[0] ?? key;
+            const allowed = allowlist.get(advisory.module_name);
+            if (allowed?.has(ghsa)) {
+              allowlisted += 1;
+              continue;
+            }
+            blocking.push({
+              module: advisory.module_name,
+              severity: advisory.severity,
+              id: ghsa,
+              range: advisory.vulnerable_versions ?? '',
+            });
+          }
+
+          console.log(`Dependency audit: ${entries.length} advisory(ies), ${allowlisted} allowlisted (see SECURITY-EXCEPTIONS.md), ${blocking.length} blocking.`);
+          for (const item of blocking) {
+            console.error(`BLOCKING: ${item.module} ${item.severity} ${item.id} vulnerable=${item.range}`);
+          }
+          if (!entries.length) {
+            console.log('No advisories reported.');
+          }
+          if (blocking.length) {
+            throw new Error(`Unreviewed dependency advisories: ${blocking.map((b) => b.id).join(', ')}. Review the dependency, or document an exception in SECURITY-EXCEPTIONS.md and this allowlist together.`);
+          }
+          console.log('Dependency Review passed: no unreviewed advisories.');
+          NODE
+
+  license-compliance:
+    name: License Compliance
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10.8.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Only packages actually installed on this platform are enforced.
+      # Platform-specific optional binaries declared in the lockfile for other
+      # OS/arch combos (e.g. lightningcss-android-arm64) are reported as
+      # skipped, not failed: their parent package carries the real license.
+      - name: Enforce approved production dependency licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm licenses list --recursive --json --prod > licenses.json
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+
+          const report = JSON.parse(fs.readFileSync('licenses.json', 'utf8'));
+          const allowed = new Set([
+            'MIT', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC',
+            '0BSD', 'CC0-1.0', 'Unlicense', 'MPL-2.0', 'Zlib',
+            'OFL-1.1', 'Python-2.0', 'BlueOak-1.0.0',
+            'Unicode-DFS-2016', 'CC-BY-4.0', 'PostgreSQL',
+          ]);
+
+          function isAllowed(expression) {
+            return expression
+              .replace(/[()]/g, '')
+              .split(/\s+OR\s+/i)
+              .some((alternative) =>
+                alternative
+                  .split(/\s+AND\s+/i)
+                  .map((id) => id.trim())
+                  .filter(Boolean)
+                  .every((id) => allowed.has(id)),
+              );
+          }
+
+          const rejected = [];
+          const skipped = [];
+          let inspected = 0;
+          let packages = 0;
+          for (const [license, entries] of Object.entries(report)) {
+            const list = Array.isArray(entries) ? entries : [];
+            inspected += 1;
+            packages += list.length;
+            if (isAllowed(license)) continue;
+            const installed = [];
+            const notInstalled = [];
+            for (const pkg of list) {
+              const paths = Array.isArray(pkg.paths) ? pkg.paths : [];
+              if (!paths.length || paths.some((p) => fs.existsSync(p))) {
+                installed.push(pkg);
+              } else {
+                notInstalled.push(pkg);
+              }
+            }
+            if (notInstalled.length) {
+              skipped.push({ license, names: notInstalled.map((p) => p.name ?? 'unknown package') });
+            }
+            if (installed.length) {
+              rejected.push({ license, names: installed.map((p) => `${p.name ?? 'unknown package'} ${(p.versions ?? []).join(', ')}`) });
+            }
+          }
+
+          if (!inspected) throw new Error('Production license inventory is empty.');
+          console.log(`Inspected ${inspected} production license expression(s) across ${packages} package(s).`);
+          for (const item of skipped) {
+            console.log(`SKIPPED (not installed on this platform): ${item.license} -> ${item.names.join(', ')}`);
+          }
+          for (const item of rejected) {
+            console.error(`REVIEW REQUIRED: ${item.license}`);
+            for (const name of item.names) console.error(`  - ${name}`);
+          }
+          if (rejected.length) {
+            throw new Error(`Unapproved or unknown production license(s): ${rejected.map((r) => r.license).join(', ')}`);
+          }
+          console.log('All installed production dependency licenses satisfy the approved policy.');
+          NODE
+
+  api-security-tests:
+    name: API Security Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10.8.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run Worker API route, authorization, owner isolation, and request validation tests
+        run: pnpm --filter @workspace/functions test
+
+  authentication-tests:
+    name: Authentication Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10.8.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Test Worker bearer-token and Access JWT authentication
+        run: pnpm --filter @workspace/functions exec node --experimental-strip-types --test accessAuth.test.ts personalAuth.test.ts
+      # Mobile owner-login/secure-storage tests already run in mobile-checks.yml.
+
+  d1-migration-validation:
+    name: D1 Migration Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10.8.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Local (ephemeral) D1 only. Never touches production: --local keeps
+      # state in the runner's .wrangler directory, discarded after the job.
+      - name: Apply all D1 migrations to an isolated local database
+        run: pnpm exec wrangler d1 migrations apply badboy-agent-db --local --config wrangler.json
