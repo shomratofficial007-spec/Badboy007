@@ -136,8 +136,57 @@ jobs:
         working-directory: artifacts/mobile
         run: pnpm exec expo prebuild --platform android --no-install --non-interactive
 
+      - name: Cache Gradle plugin and dependency downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+          key: ${{ runner.os }}-gradle-modules-${{ hashFiles('pnpm-lock.yaml', '.github/workflows/android-apk-free.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-modules-
+
+      # Permanent fix for the recurring "Plugin [id: 'org.jetbrains.kotlin.jvm',
+      # ...] was not found" failures: download the Kotlin Gradle plugin module
+      # (with retries, from any of three Maven Central mirrors) into a local
+      # file repository BEFORE Gradle runs, and resolve it from there first.
+      # A portal/mirror outage can then no longer fail the release build.
+      - name: Seed Kotlin Gradle plugin into a local Maven repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          SETTINGS_FILE="$(find node_modules/.pnpm -path '*/@react-native/gradle-plugin/settings.gradle.kts' -print -quit)"
+          test -n "$SETTINGS_FILE"
+          PLUGIN_DIR="$(dirname "$SETTINGS_FILE")"
+          KOTLIN_VERSION="$(grep -E '^kotlin[[:space:]]*=' "$PLUGIN_DIR/gradle/libs.versions.toml" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          test -n "$KOTLIN_VERSION"
+          REPO_DIR="$RUNNER_TEMP/badboy-plugin-repo/org/jetbrains/kotlin/kotlin-gradle-plugin/$KOTLIN_VERSION"
+          mkdir -p "$REPO_DIR"
+          BASE_PATH="org/jetbrains/kotlin/kotlin-gradle-plugin/$KOTLIN_VERSION/kotlin-gradle-plugin-$KOTLIN_VERSION"
+          for ext in pom module jar; do
+            downloaded=""
+            for mirror in "https://maven-central.storage-download.googleapis.com/maven2" "https://repo1.maven.org/maven2" "https://repo.maven.apache.org/maven2"; do
+              if curl --retry 5 --retry-delay 5 --retry-all-errors -fsSL -o "$REPO_DIR/kotlin-gradle-plugin-$KOTLIN_VERSION.$ext" "$mirror/$BASE_PATH.$ext" 2>/dev/null; then
+                downloaded="$mirror"
+                break
+              fi
+            done
+            if [ -z "$downloaded" ]; then
+              if [ "$ext" = "module" ]; then
+                echo "::warning::kotlin-gradle-plugin .module metadata unavailable from all mirrors; Gradle will fall back to the POM."
+                continue
+              fi
+              echo "::error::Could not download kotlin-gradle-plugin $KOTLIN_VERSION ($ext) from any Maven Central mirror."
+              exit 1
+            fi
+            echo "Seeded kotlin-gradle-plugin-$KOTLIN_VERSION.$ext from $downloaded"
+          done
+          ls -la "$REPO_DIR"
+
       - name: Use preinstalled Java instead of resolving an extra Foojay toolchain
         shell: bash
+        env:
+          LOCAL_PLUGIN_REPO: ${{ runner.temp }}/badboy-plugin-repo
         run: |
           set -euo pipefail
           SETTINGS_FILE="$(find node_modules/.pnpm -path '*/@react-native/gradle-plugin/settings.gradle.kts' -print -quit)"
@@ -154,14 +203,21 @@ jobs:
           # The Gradle Plugin Portal marker endpoint and Maven Central are both
           # intermittently unavailable on GitHub runners, which surfaces as
           # "Plugin [id: 'org.jetbrains.kotlin.jvm', version: ...] was not found".
-          # Resolve the plugin by module coordinates and add a Maven Central mirror
-          # so one flaky repository cannot fail the build.
+          # Resolve the plugin by module coordinates, prefer the locally seeded
+          # Maven repository (previous step), and keep the redundant Maven
+          # Central mirrors behind it — so no single flaky repository, nor a
+          # portal outage, can fail the build.
           python3 - "$SETTINGS_FILE" <<'PY'
+          import os
           import pathlib
           import sys
 
           path = pathlib.Path(sys.argv[1])
           text = path.read_text()
+
+          local_repo = os.environ.get("LOCAL_PLUGIN_REPO", "")
+          if not local_repo:
+              raise SystemExit("LOCAL_PLUGIN_REPO is not set; the Kotlin plugin seed step must run first.")
 
           anchor = "  repositories {\n    mavenCentral()"
           if "maven-central.storage-download.googleapis.com" not in text:
@@ -169,11 +225,22 @@ jobs:
                   raise SystemExit("Could not locate pluginManagement repositories in React Native Gradle settings.")
               fallback = (
                   "  repositories {\n"
+                  f'    maven {{ url = uri("{local_repo}") }}\n'
                   '    maven("https://maven-central.storage-download.googleapis.com/maven2/")\n'
                   '    maven("https://repo1.maven.org/maven2")\n'
                   "    mavenCentral()"
               )
               text = text.replace(anchor, fallback, 1)
+          elif "badboy-plugin-repo" not in text:
+              if anchor not in text:
+                  raise SystemExit("Could not locate pluginManagement repositories in React Native Gradle settings.")
+              text = text.replace(
+                  anchor,
+                  "  repositories {\n"
+                  f'    maven {{ url = uri("{local_repo}") }}\n'
+                  "    mavenCentral()",
+                  1,
+              )
 
           marker = "pluginManagement {"
           if marker not in text:
