@@ -140,48 +140,24 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/modules-2/files-2.1
             ~/.gradle/wrapper/dists
+          # NOTE: only the artifact files are cached, never the metadata
+          # descriptors — a cached "module not found" entry from one flaky
+          # run must not poison later runs (Gradle caches missing modules).
           key: ${{ runner.os }}-gradle-modules-${{ hashFiles('pnpm-lock.yaml', '.github/workflows/android-apk-free.yml') }}
           restore-keys: |
             ${{ runner.os }}-gradle-modules-
 
       # Permanent fix for the recurring "Plugin [id: 'org.jetbrains.kotlin.jvm',
-      # ...] was not found" failures: download the Kotlin Gradle plugin module
-      # (with retries, from any of three Maven Central mirrors) into a local
-      # file repository BEFORE Gradle runs, and resolve it from there first.
-      # A portal/mirror outage can then no longer fail the release build.
+      # ...] was not found" failures: seed the Kotlin Gradle plugin (every
+      # variant jar its module metadata lists) into a local file repository
+      # BEFORE Gradle runs, and resolve it from there first. Shared script,
+      # also used by codeql.yml. A portal/mirror outage can then no longer
+      # fail the release build.
       - name: Seed Kotlin Gradle plugin into a local Maven repository
         shell: bash
-        run: |
-          set -euo pipefail
-          SETTINGS_FILE="$(find node_modules/.pnpm -path '*/@react-native/gradle-plugin/settings.gradle.kts' -print -quit)"
-          test -n "$SETTINGS_FILE"
-          PLUGIN_DIR="$(dirname "$SETTINGS_FILE")"
-          KOTLIN_VERSION="$(grep -E '^kotlin[[:space:]]*=' "$PLUGIN_DIR/gradle/libs.versions.toml" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')"
-          test -n "$KOTLIN_VERSION"
-          REPO_DIR="$RUNNER_TEMP/badboy-plugin-repo/org/jetbrains/kotlin/kotlin-gradle-plugin/$KOTLIN_VERSION"
-          mkdir -p "$REPO_DIR"
-          BASE_PATH="org/jetbrains/kotlin/kotlin-gradle-plugin/$KOTLIN_VERSION/kotlin-gradle-plugin-$KOTLIN_VERSION"
-          for ext in pom module jar; do
-            downloaded=""
-            for mirror in "https://maven-central.storage-download.googleapis.com/maven2" "https://repo1.maven.org/maven2" "https://repo.maven.apache.org/maven2"; do
-              if curl --retry 5 --retry-delay 5 --retry-all-errors -fsSL -o "$REPO_DIR/kotlin-gradle-plugin-$KOTLIN_VERSION.$ext" "$mirror/$BASE_PATH.$ext" 2>/dev/null; then
-                downloaded="$mirror"
-                break
-              fi
-            done
-            if [ -z "$downloaded" ]; then
-              if [ "$ext" = "module" ]; then
-                echo "::warning::kotlin-gradle-plugin .module metadata unavailable from all mirrors; Gradle will fall back to the POM."
-                continue
-              fi
-              echo "::error::Could not download kotlin-gradle-plugin $KOTLIN_VERSION ($ext) from any Maven Central mirror."
-              exit 1
-            fi
-            echo "Seeded kotlin-gradle-plugin-$KOTLIN_VERSION.$ext from $downloaded"
-          done
-          ls -la "$REPO_DIR"
+        run: bash .github/scripts/seed-kotlin-plugin.sh
 
       - name: Use preinstalled Java instead of resolving an extra Foojay toolchain
         shell: bash
@@ -336,7 +312,7 @@ jobs:
             # the Kotlin plugin and refresh dependencies on later attempts.
             RETRY_FLAGS=""
             if [ "$attempt" -gt 1 ]; then
-              rm -rf "$HOME"/.gradle/caches/modules-2/metadata-*/descriptors/org.jetbrains.kotlin* || true
+              rm -rf "$HOME"/.gradle/caches/modules-2/metadata-*/descriptors || true
               RETRY_FLAGS="--refresh-dependencies"
             fi
             # nodejs-mobile-react-native ships libnode.so for arm64-v8a,
