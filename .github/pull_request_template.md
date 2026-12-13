@@ -67,7 +67,10 @@ Tested device/Android version:
 
 - [ ] No secret, token, personal data, or production credential is included.
 - [ ] No new dependency without review.
-- [ ] Dependency Review, License Compliance, and SBOM pass (if dependencies changed).
+- [ ] Mobile SBOM passes (if dependencies changed). Dependency Review and
+      License Compliance are **not running** as of 2026-12-13 —
+      `required-validation.yml` was deleted in PR #205. See
+      `docs/CI-CHECK-PLAN.md` §3.1 before treating a dependency change as reviewed.
 - [ ] No security control was weakened to make a test pass.
 
 ## Owner report

@@ -56,9 +56,9 @@ Strict Rules and the canonical rulebook in [`CONTRIBUTING.md`](../CONTRIBUTING.m
 | Mobile app overall | Typecheck, test typecheck, production build | `pnpm --filter @workspace/mobile run typecheck`, `typecheck:test`, `build` |
 | Chat / voice / device control | Existing chat and voice tests plus real-device QA | RNTL suites + Android APK + manual flow |
 | Worker / API | Endpoint tests including success, error, auth, validation, and timeout | `pnpm --filter @workspace/functions test` |
-| D1 schema or data | Sequential migration, local apply, data-preservation check | Local D1 apply + `D1 Migration Validation` CI |
+| D1 schema or data | Sequential migration, local apply, data-preservation check | Local D1 apply. The `D1 Migration Validation` CI check is **not running** as of 2026-12-13 — see `docs/CI-CHECK-PLAN.md` §2.1 |
 | Native / Android feature | Debug APK build, install, and real-device QA | Android APK CI + owner device check |
-| Dependency change | Lockfile update, advisory review, license and SBOM checks | `pnpm install --frozen-lockfile` + Dependency Review/License/SBOM CI |
+| Dependency change | Lockfile update, advisory review, license and SBOM checks | `pnpm install --frozen-lockfile` + Mobile SBOM CI. Dependency Review and License Compliance are **not running** as of 2026-12-13 — see `docs/CI-CHECK-PLAN.md` §2.1 |
 | Docs-only | Markdown links and affected command references | No code tests required, but CI must still pass |
 
 ### Test conventions
@@ -95,9 +95,14 @@ cancelled, or skipped checks are not passes.
 
 - Open the PR as **draft** while iterating. Draft PRs run only the fast checks so
   feedback arrives in roughly 5–8 minutes.
-- Draft PRs still run: Build and Test, Mobile checks, Semgrep, Detekt, Mobile SBOM,
-  AI SDK validation, Secret Scan, Dependency Review, License Compliance,
-  API Security Tests, D1 Migration Validation, and Authentication Tests.
+- Draft PRs run: Build and Test, Mobile checks, Semgrep, Detekt, Mobile SBOM,
+  and AI SDK validation.
+- Six checks this document previously listed as draft checks — **Secret Scan,
+  Dependency Review, License Compliance, API Security Tests, D1 Migration
+  Validation, and Authentication Tests** — stopped running when
+  `required-validation.yml` was deleted in PR #205 (2026-12-13). They are
+  **not** running today. Restoring them is step 2 of `docs/CI-CHECK-PLAN.md`;
+  until that lands, never claim any of them passed.
 - These are **deferred, not cancelled**, until the PR is marked
   **Ready for review**: CodeQL, SonarCloud coverage + Quality Gate, OWASP ZAP,
   Debug APK + native tests, and the Release APK (R8/ProGuard).
@@ -112,16 +117,20 @@ cancelled, or skipped checks are not passes.
 - Never mark a PR ready to "see if it merges". Ready means you are asking for the
   full gate, including the release build.
 
-- **Build and test:** Mobile checks, Build and Test, Coverage Validation,
-  SonarCloud Code Analysis, SonarCloud Coverage Analysis.
-- **Security:** Secret Scan, Semgrep Security Scan,
-  CodeQL (actions, JavaScript/TypeScript, Java/Kotlin), Dependency Review,
-  License Compliance, Mobile SBOM.
-- **Backend and data:** D1 Migration Validation, API Security Tests,
-  Authentication Tests.
+- **Build and test:** Mobile checks, Build and Test, SonarCloud Code Analysis,
+  SonarCloud Coverage Analysis.
+- **Security:** Semgrep Security Scan, CodeQL (actions, JavaScript/TypeScript,
+  Java/Kotlin), Mobile SBOM.
+- **Backend and data:** none currently running — see `docs/CI-CHECK-PLAN.md` §3.1.
 - **Android:** Validate and build Android debug APK, Prebuild Expo Android and
-  assemble release APK, Upstream Workflows.
+  assemble release APK.
 - **Other required checks:** Detekt Kotlin Analysis, OWASP ZAP Baseline, AI SDK validation.
+
+**Not running as of 2026-12-13:** Secret Scan, Dependency Review, License
+Compliance, API Security Tests, D1 Migration Validation, Authentication Tests,
+Coverage Validation, Upstream Workflows. All were lost with
+`required-validation.yml` in PR #205 or were superseded. Restoring them is step 2
+of `docs/CI-CHECK-PLAN.md`. Do not report any of them as passing.
 
 If a check is flaky, rerun it and report the real result. Never describe a
 pending or skipped check as passed.
