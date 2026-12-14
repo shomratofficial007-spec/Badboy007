@@ -264,3 +264,51 @@ test('duplicate start requests in one generation are coalesced', async () => {
   assert.deepEqual(await first, { status: 'started', value: listening });
   assert.deepEqual(calls, ['permission:begin', 'native:start']);
 });
+
+test('detach invalidates the generation without stopping the native service', async () => {
+  const { calls, lifecycle } = harness();
+  const gen = lifecycle.activate();
+
+  assert.deepEqual(await lifecycle.start(gen, async () => true), { status: 'started', value: listening });
+  lifecycle.detach(gen);
+  await flushMicrotasks();
+
+  assert.equal(lifecycle.isCurrent(gen), false);
+  assert.deepEqual(calls, ['native:start'], 'detach must not stop the wake service');
+});
+
+test('a start completing after detach does not stop the service as stale', async () => {
+  const calls: string[] = [];
+  const permission = deferred<boolean>();
+  const lifecycle = createWakeWordLifecycle({
+    start: async () => {
+      calls.push('native:start');
+      return listening;
+    },
+    stop: async () => {
+      calls.push('native:stop');
+      return stopped;
+    },
+    isVoiceSessionActive: () => false,
+  });
+  const gen = lifecycle.activate();
+  const pending = lifecycle.start(gen, async () => {
+    await permission.promise;
+    return true;
+  });
+  await flushMicrotasks();
+  lifecycle.detach(gen);
+  permission.resolve(true);
+
+  assert.deepEqual(await pending, { status: 'skipped', reason: 'stale' });
+  assert.deepEqual(calls, [], 'detached (unmounted) effect must leave the service running');
+});
+
+test('enqueueStop still stops the service after a detach', async () => {
+  const { calls, lifecycle } = harness();
+  const gen = lifecycle.activate();
+  assert.deepEqual(await lifecycle.start(gen, async () => true), { status: 'started', value: listening });
+  lifecycle.detach(gen);
+  await lifecycle.enqueueStop();
+  assert.deepEqual(calls, ['native:start', 'native:stop']);
+});

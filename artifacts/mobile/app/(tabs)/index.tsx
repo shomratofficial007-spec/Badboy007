@@ -158,6 +158,9 @@ export default function ChatScreen() {
     };
   }, []);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+  // Text currently being spoken in a voice turn, shown on the bubble so the
+  // user sees the reply being read aloud in background conversations.
+  const [speakingText, setSpeakingText] = useState('');
   const [wakeDetected, setWakeDetected] = useState(false);
   const [selectedLang, setSelectedLang] = useState<string>(settings.voiceLanguage);
   const [error, setError] = useState<string | null>(null);
@@ -346,35 +349,58 @@ export default function ChatScreen() {
     stopDictationRef.current?.();
     stopDictationRef.current = null;
     await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
+    // Mark the in-flight speech so the toggle equalizer keeps animating and
+    // the bubble shows "বলছি: <reply>" while the AI is actually speaking —
+    // previously voice-turn speech set no speaking state, so both froze.
+    setSpeakingMessageId('voice-reply');
+    setSpeakingText(text);
     await new Promise<void>((resolve) => {
+      let settled = false;
+      const settle = () => {
+        if (settled) return;
+        settled = true;
+        setSpeakingMessageId(null);
+        setSpeakingText('');
+        resolve();
+      };
+      // Voice turns run in the background bubble by design: allow playback
+      // to continue there instead of being stopped on AppState change.
       const started = speak(text, selectedLang, {
-        onDone: () => resolve(),
-        onError: () => resolve(),
-      }, settings.voiceIdentifier);
-      if (!started) resolve();
+        onDone: settle,
+        onError: settle,
+      }, settings.voiceIdentifier, { allowBackgroundPlayback: true });
+      if (!started) settle();
     });
   }, [selectedLang, settings.voiceIdentifier, settings.voiceOutputEnabled]);
 
   const speakReplyMessage = useCallback(async (messageId: string, text: string) => {
     if (!settings.voiceOutputEnabled || !text.trim()) return;
+    // Same audio-session handling as speakVoiceReply: after a manual voice
+    // turn the session is still in recording mode, where Android TTS stays
+    // silent (verified on device). Switch to playback BEFORE speaking, or
+    // the reply is generated but never heard — the exact bug reported
+    // 2026-12-14 ("voice dile ney, reply dei kintu pore sonay na").
+    await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
     await new Promise<void>((resolve) => {
+      let settled = false;
+      const settle = (failed: boolean) => {
+        if (settled) return;
+        settled = true;
+        setSpeakingMessageId(null);
+        if (failed) {
+          // Never fail silently: the user must know why nothing was heard.
+          setError('কণ্ঠে পড়া যায়নি। Settings → Voice থেকে অন্য voice সিলেক্ট করে আবার চেষ্টা করুন।');
+        }
+        resolve();
+      };
       setSpeakingMessageId(messageId);
       const started = speak(text, selectedLang, {
-        onDone: () => {
-          setSpeakingMessageId(null);
-          resolve();
-        },
-        onError: () => {
-          setSpeakingMessageId(null);
-          resolve();
-        },
+        onDone: () => settle(false),
+        onError: () => settle(true),
       }, settings.voiceIdentifier);
-      if (!started) {
-        setSpeakingMessageId(null);
-        resolve();
-      }
+      if (!started) settle(true);
     });
-  }, [selectedLang, settings.voiceIdentifier, settings.voiceOutputEnabled]);
+  }, [selectedLang, setError, settings.voiceIdentifier, settings.voiceOutputEnabled]);
 
   const resumeWakeWord = useCallback(async () => {
     if (!voiceSessionActiveRef.current || voiceSessionModeRef.current !== null) return;
@@ -558,6 +584,19 @@ export default function ChatScreen() {
     voiceCaptureStartingRef.current = true;
     clearWakeFollowupTimer();
     try {
+      // Permission and recorder preparation run BEFORE the wake listener
+      // releases the microphone — neither opens the mic. Previously both
+      // waited until after the stop, so capture only started seconds after
+      // the user began speaking and the first words were clipped
+      // (reported on device, 2026-12-14). Now recording can start the
+      // instant the wake AudioRecord releases.
+      const permissionGranted = await ensureVoiceMicrophonePermission();
+      if (!permissionGranted) throw new Error(getVoiceErrorMessage('permission_denied'));
+      const useNativeDictation = !forceRecorded && shouldUseNativeAndroidDictation(Platform.OS, selectedLang, isDictationAvailable());
+      if (!useNativeDictation) {
+        await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+        await audioRecorder.prepareToRecordAsync();
+      }
       if (mode !== 'wake' || forceRecorded) {
         // The offline wake listener owns an AudioRecord; stop it before the
         // conversation recorder opens so only one component owns the mic.
@@ -566,9 +605,7 @@ export default function ChatScreen() {
         // this stop because onDone may have re-armed the wake listener.
         await wakeWordLifecycle.enqueueStop().catch(() => undefined);
       }
-      const permissionGranted = await ensureVoiceMicrophonePermission();
-      if (!permissionGranted) throw new Error(getVoiceErrorMessage('permission_denied'));
-      if (!forceRecorded && shouldUseNativeAndroidDictation(Platform.OS, selectedLang, isDictationAvailable())) {
+      if (useNativeDictation) {
         // Android SpeechRecognizer is the single microphone owner in this path.
         // It supplies partial transcripts and its platform VAD; do not open Expo AudioRecorder too.
         voiceConfidenceRef.current = null;
@@ -672,8 +709,8 @@ export default function ChatScreen() {
         });
         return;
       }
-      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
-      await audioRecorder.prepareToRecordAsync();
+      // Audio session + recorder were already prepared above, before the
+      // wake listener released the microphone.
       transcriptionInFlightRef.current = false;
       speechDetectedRef.current = false;
       lastVoiceActivityAtRef.current = 0;
@@ -1193,8 +1230,15 @@ export default function ChatScreen() {
       stopDictationRef.current?.();
       stopDictationRef.current = null;
       stopSpeaking();
+      setSpeakingMessageId(null);
+      setSpeakingText('');
       setListening(false);
       await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
+      // Manual voice off must not leave wake-word standby dead: when the
+      // wake setting is on, re-arm Hey Badboy standby immediately so the
+      // next "Hey Badboy" works without reopening anything.
+      voiceSessionActiveRef.current = true;
+      void resumeWakeWord().catch(() => undefined);
       return;
     }
 
@@ -1500,9 +1544,13 @@ export default function ChatScreen() {
       appStateSubscription.remove();
       subscription.remove();
       statusSubscription.remove();
-      // The lifecycle queue places this stop after any in-flight start while a
-      // new effect's start is placed after the stop.
-      void wakeWordLifecycle.cleanup(generation);
+      // Detach only, never stop: the wake service lifetime follows the
+      // wakeWordEnabled setting (the disabled branch above still stops it),
+      // not this screen's mount state. Stopping on unmount killed
+      // background wake listening whenever the app was swiped away. The
+      // native service is START_STICKY and restarts itself from
+      // onTaskRemoved; a re-mounted effect re-activates and re-checks status.
+      wakeWordLifecycle.detach(generation);
     };
   }, [ensureVoiceMicrophonePermission, settings.floatingAssistantEnabled, settings.voiceProcessingConsent, settings.wakeWordEnabled, settings.voiceInputEnabled, setVoiceSession, wakeWordLifecycle]);
 
@@ -1722,7 +1770,7 @@ export default function ChatScreen() {
       : listening
         ? 'শুনছি…'
       : speakingMessageId
-        ? 'বলছি…'
+        ? (speakingText ? `বলছি: ${speakingText}` : 'বলছি…')
         : busy
           ? 'ভাবছি…'
           : voiceSessionMode === 'wake' || voiceSessionMode === 'live'

@@ -315,6 +315,28 @@ jobs:
       - name: Apply all D1 migrations to an isolated local database
         run: pnpm exec wrangler d1 migrations apply badboy-agent-db --local --config wrangler.json
 
+  feature-knowledge-sync:
+    name: Feature Knowledge Sync
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      # The Badboy model learns features from docs/AI-SUMMARY.md via the
+      # generated functions/api/featureKnowledge.generated.ts. Regenerating
+      # here and diffing guarantees the two never drift apart: edit the
+      # summary, re-run the script, commit both (Owner mandate 2026-12-14).
+      - name: Regenerate feature knowledge and fail on drift
+        run: |
+          node scripts/generate-feature-knowledge.mjs
+          git diff --exit-code -- functions/api/featureKnowledge.generated.ts
+
   identity-prompt-sync:
     name: Identity Prompt Sync
     runs-on: ubuntu-latest

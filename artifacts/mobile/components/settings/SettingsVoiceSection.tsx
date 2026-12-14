@@ -1,7 +1,8 @@
 import { Feather } from '@expo/vector-icons';
+import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { VOICE_LANGUAGES, rememberVoiceForLanguage, selectVoiceForLanguage, speak, stopSpeaking, type AvailableSpeechVoice } from '@/lib/assistant/voice';
+import { BADBOY_VOICE_CATALOG, VOICE_LANGUAGES, badboyVoicePresetsForLanguage, rememberVoiceForLanguage, selectVoiceForLanguage, speak, stopSpeaking, type BadboyVoicePreset } from '@/lib/assistant/voice';
 import type { AssistantSettings } from '@/lib/assistant/types';
 
 import type { SettingsAiColors } from './SettingsAiSection';
@@ -13,8 +14,6 @@ export type SettingsVoiceSectionProps = {
   colors: VoiceColors;
   settings: AssistantSettings;
   languageSearch: string;
-  availableVoices: AvailableSpeechVoice[];
-  voiceListLoading: boolean;
   reminderTitle: string;
   reminderBody: string;
   reminderAt: string;
@@ -29,17 +28,40 @@ export type SettingsVoiceSectionProps = {
   onScheduleReminder: () => void;
   onCalendarDraft: () => void;
   openAllowedApp: (id: 'youtube' | 'chrome' | 'gmail' | 'maps' | 'whatsapp' | 'telegram') => Promise<void>;
-  openDeviceSettings: (id: 'wifi' | 'bluetooth' | 'sound' | 'app') => Promise<void>;
+  openDeviceSettings: (id: 'wifi' | 'bluetooth' | 'sound' | 'app' | 'notifications' | 'battery') => Promise<void>;
 };
 
 export function SettingsVoiceSection({
-  colors, settings, languageSearch, availableVoices, voiceListLoading, reminderTitle, reminderBody, reminderAt,
+  colors, settings, languageSearch, reminderTitle, reminderBody, reminderAt,
   deviceActionBusy, deviceActionError, updateSettings, onChangeLanguageSearch, onChangeReminderTitle,
   onChangeReminderBody, onChangeReminderAt, onRunDeviceAction, onScheduleReminder, onCalendarDraft,
   openAllowedApp, openDeviceSettings,
 }: SettingsVoiceSectionProps) {
-  const filteredVoices = availableVoices.filter((voice) => voice.language.toLowerCase().split(/[-_]/)[0] === settings.voiceLanguage.toLowerCase().split(/[-_]/)[0]);
+  const [voiceSearch, setVoiceSearch] = useState('');
+  const languagePresets = badboyVoicePresetsForLanguage(settings.voiceLanguage);
+  const searchedVoices = BADBOY_VOICE_CATALOG.filter((preset) => {
+    const query = voiceSearch.trim().toLocaleLowerCase();
+    return !query || preset.label.toLocaleLowerCase().includes(query) || preset.edgeVoice.toLocaleLowerCase().includes(query) || preset.language.toLocaleLowerCase().includes(query);
+  });
   const reminderDisabled = !reminderTitle.trim() || !reminderAt.trim() || deviceActionBusy;
+
+  const selectPreset = (preset: BadboyVoicePreset, switchLanguage: boolean) => {
+    if (switchLanguage) {
+      updateSettings({
+        voiceLanguage: preset.language,
+        voiceIdentifier: preset.id,
+        voiceIdentifiersByLanguage: rememberVoiceForLanguage(settings.voiceIdentifiersByLanguage ?? {}, preset.language, preset.id),
+      });
+      return;
+    }
+    updateSettings({
+      voiceIdentifier: preset.id,
+      voiceIdentifiersByLanguage: rememberVoiceForLanguage(settings.voiceIdentifiersByLanguage ?? {}, settings.voiceLanguage, preset.id),
+    });
+  };
+  const previewPreset = (preset: BadboyVoicePreset) => {
+    speak(preset.language.startsWith('bn') ? 'হ্যালো, আমি ব্যাডবয়। তোমার কেমন লাগছে?' : 'Hello, I am Badboy. How do you like this voice?', preset.language, {}, preset.id);
+  };
 
   return (
     <>
@@ -62,19 +84,31 @@ export function SettingsVoiceSection({
           })}
         </ScrollView>
         <View style={[styles.rule, { backgroundColor: colors.border }]} />
-        <Text style={[styles.label, { color: colors.foreground, marginBottom: 4 }]}>পছন্দের কণ্ঠস্বর · Voice</Text>
-        <Text style={[styles.smallNote, { color: colors.mutedForeground, marginBottom: 8 }]}>ফোনে ইনস্টল করা TTS voice-গুলো এখানে দেখাবে। ভাষা অনুযায়ী উপলভ্য কণ্ঠস্বর আলাদা হতে পারে।</Text>
-        {voiceListLoading ? <ActivityIndicator size="small" color={colors.primary} /> : null}
+        <Text style={[styles.label, { color: colors.foreground, marginBottom: 4 }]}>পছন্দের কণ্ঠস্বর · Badboy Voice</Text>
+        <Text style={[styles.smallNote, { color: colors.mutedForeground, marginBottom: 8 }]}>Badboy-এর নিজস্ব standard cloud voice। প্রথমবার play করলে voice download হয়ে যাবে (ইন্টারনেট লাগবে)। ভাষা বদলালে সেই ভাষার voice-ই ব্যবহার হবে।</Text>
+        {([['মহিলা কণ্ঠ · Female', languagePresets.female], ['পুরুষ কণ্ঠ · Male', languagePresets.male]] as const).map(([groupLabel, presets]) => (
+          <View key={groupLabel}>
+            <Text style={{ color: colors.mutedForeground, fontSize: 11, fontWeight: '700', marginTop: 4, marginBottom: 4 }}>{groupLabel}</Text>
+            {presets.length === 0 ? <Text style={{ color: colors.mutedForeground, fontSize: 12, padding: 6 }}>এই ভাষার Badboy voice এখনো যোগ হয়নি। নিচে search করে অন্য voice নিতে পারো।</Text> : null}
+            {presets.map((preset) => {
+              const selected = settings.voiceIdentifier === preset.id;
+              return <View key={preset.id} style={[styles.voiceRow, { borderColor: selected ? colors.primary : colors.border, backgroundColor: selected ? colors.secondary : colors.background }]}><Pressable accessibilityRole="button" accessibilityState={{ selected }} onPress={() => selectPreset(preset, false)} style={{ flex: 1, justifyContent: 'center', minHeight: 42 }}><Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12, fontWeight: selected ? '800' : '500' }}>{preset.label}</Text><Text style={{ color: colors.mutedForeground, fontSize: 10 }}>{preset.edgeVoice}</Text></Pressable><Pressable accessibilityRole="button" accessibilityLabel={`নমুনা শুনুন: ${preset.label}`} onPress={() => previewPreset(preset)} style={styles.sampleButton}><Feather name="play" size={14} color={colors.primaryForeground} /></Pressable></View>;
+            })}
+          </View>
+        ))}
+        <Text style={{ color: colors.mutedForeground, fontSize: 11, fontWeight: '700', marginTop: 10, marginBottom: 4 }}>Voice Download · Search করুন</Text>
+        <TextInput value={voiceSearch} onChangeText={setVoiceSearch} placeholder="Voice খুঁজুন / Download করুন..." placeholderTextColor={colors.mutedForeground} style={[styles.input, { color: colors.foreground, borderColor: colors.input, marginBottom: 8 }]} accessibilityLabel="Badboy voice খুঁজুন" />
         <ScrollView nestedScrollEnabled style={[styles.voiceList, { borderColor: colors.border }]} contentContainerStyle={styles.listContent}>
-          <Pressable onPress={() => updateSettings({ voiceIdentifier: null, voiceIdentifiersByLanguage: rememberVoiceForLanguage(settings.voiceIdentifiersByLanguage ?? {}, settings.voiceLanguage, null) })} style={[styles.languageRow, { borderColor: settings.voiceIdentifier ? colors.border : colors.primary, backgroundColor: settings.voiceIdentifier ? colors.background : colors.secondary }]}><Text style={{ color: colors.foreground, fontSize: 13, fontWeight: settings.voiceIdentifier ? '500' : '800' }}>ডিফল্ট / Cloud voice</Text></Pressable>
-          {filteredVoices.map((voice) => {
-            const selected = settings.voiceIdentifier === voice.identifier;
-            return <View key={voice.identifier} style={[styles.voiceRow, { borderColor: selected ? colors.primary : colors.border, backgroundColor: selected ? colors.secondary : colors.background }]}><Pressable onPress={() => updateSettings({ voiceIdentifier: voice.identifier, voiceIdentifiersByLanguage: rememberVoiceForLanguage(settings.voiceIdentifiersByLanguage ?? {}, settings.voiceLanguage, voice.identifier) })} style={{ flex: 1, justifyContent: 'center', minHeight: 42 }}><Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12, fontWeight: selected ? '800' : '500' }}>{voice.name}</Text><Text style={{ color: colors.mutedForeground, fontSize: 10 }}>{voice.language}</Text></Pressable><Pressable accessibilityRole="button" accessibilityLabel={`নমুনা শুনুন: ${voice.name}`} onPress={() => { updateSettings({ voiceIdentifier: voice.identifier }); speak(settings.voiceLanguage.startsWith('bn') ? 'হ্যালো, আমি ব্যাডবয়। তোমার কেমন লাগছে?' : 'Hello, I am Badboy. How do you like this voice?', settings.voiceLanguage, {}, voice.identifier); }} style={styles.sampleButton}><Feather name="play" size={14} color={colors.primaryForeground} /></Pressable></View>;
+          {searchedVoices.map((preset) => {
+            const selected = settings.voiceIdentifier === preset.id;
+            return <View key={preset.id} style={[styles.voiceRow, { borderColor: selected ? colors.primary : colors.border, backgroundColor: selected ? colors.secondary : colors.background }]}><Pressable accessibilityRole="button" accessibilityState={{ selected }} onPress={() => selectPreset(preset, true)} style={{ flex: 1, justifyContent: 'center', minHeight: 42 }}><Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12, fontWeight: selected ? '800' : '500' }}>{preset.label}</Text><Text style={{ color: colors.mutedForeground, fontSize: 10 }}>{preset.edgeVoice} · download করে চালানো যাবে</Text></Pressable><Pressable accessibilityRole="button" accessibilityLabel={`নমুনা শুনুন: ${preset.label}`} onPress={() => previewPreset(preset)} style={styles.sampleButton}><Feather name="play" size={14} color={colors.primaryForeground} /></Pressable></View>;
           })}
-          {!voiceListLoading && filteredVoices.length === 0 ? <Text style={{ color: colors.mutedForeground, fontSize: 12, padding: 10 }}>এই ভাষার কোনো installed voice পাওয়া যায়নি। ডিফল্ট voice ব্যবহার হবে। Android-এর Text-to-Speech settings থেকে voice install করতে পারো।</Text> : null}
+          {searchedVoices.length === 0 ? <Text style={{ color: colors.mutedForeground, fontSize: 12, padding: 10 }}>কোনো voice পাওয়া যায়নি। অন্য নামে search করে দেখো।</Text> : null}
         </ScrollView>
         <Pressable onPress={() => stopSpeaking()} style={[styles.secondaryButton, { backgroundColor: colors.secondary }]}><Feather name="square" size={13} color={colors.secondaryForeground} /><Text style={{ color: colors.secondaryForeground, fontWeight: '700' }}>নমুনা বন্ধ করুন</Text></Pressable>
         <View style={[styles.wakeCard, { backgroundColor: colors.accent }]}><Feather name="shield" size={16} color={colors.accentForeground} /><Text style={[styles.wakeText, { color: colors.accentForeground }]}>Offline wake model বর্তমানে “Hey Badboy” phrase শনাক্ত করে; “Oi/ওহে” background wake phrase হিসেবে এখনো model-এ নেই। চালাতে Voice Consent, microphone permission এবং Android 8 (API 26)+ native build দরকার। Android battery policy বা process kill হলে listener থেমে যেতে পারে; বাস্তব ফোনে পরীক্ষা প্রয়োজন।</Text></View>
+        <Pressable accessibilityRole="button" accessibilityLabel="Battery Unrestricted করুন" onPress={() => onRunDeviceAction(() => openDeviceSettings('battery'), 'Battery settings খোলা হয়েছে। Badboy-এর জন্য Unrestricted সিলেক্ট করুন।')} style={[styles.secondaryButton, { backgroundColor: colors.secondary }]}><Feather name="battery" size={15} color={colors.secondaryForeground} /><Text style={{ color: colors.secondaryForeground, fontWeight: '700' }}>Battery Unrestricted করুন</Text></Pressable>
+        <Text style={[styles.smallNote, { color: colors.mutedForeground }]}>Wake word background-এ নির্ভরযোগ্যভাবে চলার জন্য phone battery settings-এ Badboy-কে Unrestricted রাখা সবচেয়ে কাজের সমাধান।</Text>
       </View>
 
       <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border }]}>

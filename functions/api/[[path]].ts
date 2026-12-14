@@ -4,8 +4,9 @@ import { buildDeveloperAnalysisMessages, resolveDeveloperAnalysisEngine, validat
 import { authenticatePersonalOwner } from "./personalAuth.ts";
 import { handleDeveloperDataRequest } from "./developerData.ts";
 import { createAgentStorage, type D1Database } from "./agentStorage.ts";
-import { attemptGeminiChatFallback, getGeminiModel, transcribeAudioWithGemini } from "./geminiProvider.ts";
+import { getGeminiModel, transcribeAudioWithGemini } from "./geminiProvider.ts";
 import { getGroqChatModel, hasGroqApiKey, rotatedGroqApiKeys, transcribeAudioWithGroq } from "./groqProvider.ts";
+import { FEATURE_KNOWLEDGE_SUMMARY } from "./featureKnowledge.generated.ts";
 import { BADBOY007_IDENTITY_PROMPT } from "./badboy007Identity.generated.ts";
 import {
   detectSelectedLanguage,
@@ -35,7 +36,6 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 const GROQ_BASE_URL = "https://api.groq.com/openai/v1";
 const OPENROUTER_MODEL_ID = OPENROUTER_FREE_ROUTER;
 const OPENROUTER_FREE_FALLBACKS = OPENROUTER_FREE_MODELS;
-const RETRYABLE_UPSTREAM_STATUSES = new Set([404, 408, 429, 500, 502, 503, 504]);
 
 interface Env {
   OPENROUTER_API_KEY?: string;
@@ -45,6 +45,7 @@ interface Env {
   GROQ_API_KEY_2?: string;
   GROQ_API_KEY_3?: string;
   GROQ_MODEL?: string;
+  GROQ_WHISPER_MODEL?: string;
   AI?: WorkersAiBinding;
   BADBOY_NATIVE_MODEL?: string;
   BADBOY_OWNER_TOKEN?: string;
@@ -108,61 +109,8 @@ function logModelDiagnostic(event: string, model: string, statusCode?: number) {
   }));
 }
 
-async function fetchChatWithFreeFallbacks(
-  apiKey: string,
-  messages: Array<{ role: "system" | "user"; content: string }>,
-  signal?: AbortSignal,
-): Promise<{ response: Response; model: string }> {
-  const models = [OPENROUTER_MODEL_ID, ...OPENROUTER_FREE_FALLBACKS];
-  let lastError: unknown;
-
-  for (let index = 0; index < models.length; index += 1) {
-    const model = models[index];
-    logModelDiagnostic("attempt", model);
-    try {
-      const response = await fetch(`${OPENROUTER_BASE_URL}/chat/completions`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-          "X-Title": "Badboy AI",
-        },
-        signal,
-        body: JSON.stringify({
-          model,
-          max_tokens: 8192,
-          messages,
-          stream: true,
-        }),
-      });
-
-      if (response.ok && response.body) {
-        logModelDiagnostic("selected", model, response.status);
-        return { response, model };
-      }
-
-      logModelDiagnostic("unavailable", model, response.status);
-      if (!RETRYABLE_UPSTREAM_STATUSES.has(response.status) || index === models.length - 1) {
-        return { response, model };
-      }
-      // Retry only before returning any stream data to the client.
-      await response.body?.cancel().catch(() => undefined);
-    } catch (error) {
-      lastError = error;
-      logModelDiagnostic("network_error", model);
-      if (index === models.length - 1) throw error;
-    }
-  }
-
-  throw lastError instanceof Error ? lastError : new Error("All free models are unavailable.");
-}
-
-
 type ChatProvider = "openrouter" | "gemini" | "groq";
 
-function shouldFallbackProvider(status: number): boolean {
-  return RETRYABLE_UPSTREAM_STATUSES.has(status) || status === 401 || status === 403;
-}
 
 async function fetchGroqChat(
   apiKey: string,
@@ -187,98 +135,42 @@ async function fetchGroqChat(
 }
 
 /**
- * Route ordinary chat across independent providers. OpenRouter's model-level
- * fallbacks run first; Gemini and Groq are separate provider-level fallbacks.
- * A provider is switched only before any response bytes reach the client.
+ * Route ordinary Server AI chat to Groq only (Owner decision, 2026-12-14:
+ * this deployment has no OpenRouter key, so OpenRouter/Gemini attempts were
+ * dead branches here). The three server Groq keys rotate per request and
+ * are tried in turn, so one rate-limited key never blocks the others.
+ * A key is switched only before any response bytes reach the client.
+ * (Agentic turns and the per-provider proxy keep their own routing.)
  */
 export async function fetchChatWithProviderFallbacks(
   env: Env,
   messages: Array<{ role: "system" | "user"; content: string }>,
   signal?: AbortSignal,
 ): Promise<{ response: Response; provider: ChatProvider; model: string }> {
-  const openrouterApiKey = env.OPENROUTER_API_KEY?.trim() || "";
-  const geminiApiKey = env.GEMINI_API_KEY?.trim() || "";
-  // Up to three server Groq keys, rotated per request (see groqProvider.ts).
   const groqKeys = rotatedGroqApiKeys(env);
-  if (!openrouterApiKey && !geminiApiKey && !groqKeys.length) {
-    throw new Error("No chat AI provider is configured.");
+  if (!groqKeys.length) {
+    throw new Error("No Groq chat AI provider is configured.");
   }
 
   let lastResponse: { response: Response; provider: ChatProvider; model: string } | undefined;
   let lastError: unknown;
 
-  if (openrouterApiKey) {
+  const model = getGroqChatModel(env.GROQ_MODEL);
+  for (const groqApiKey of groqKeys) {
+    if (signal?.aborted) break;
     try {
-      const routed = await fetchChatWithFreeFallbacks(openrouterApiKey, messages, signal);
-      if (routed.response.ok && routed.response.body) {
-        return { ...routed, provider: "openrouter" };
+      const response = await fetchGroqChat(groqApiKey, messages, model, signal);
+      if (response.ok && response.body) {
+        logModelDiagnostic("selected", model, response.status);
+        return { response, provider: "groq", model };
       }
-      lastResponse = { ...routed, provider: "openrouter" };
-      if (!shouldFallbackProvider(routed.response.status) && routed.response.status !== 200) {
-        return lastResponse;
-      }
-      await routed.response.body?.cancel().catch(() => undefined);
-      logModelDiagnostic("provider_fallback", "openrouter", routed.response.status);
+      lastResponse = { response, provider: "groq", model };
+      logModelDiagnostic("provider_fallback", "groq", response.status);
+      await response.body?.cancel().catch(() => undefined);
     } catch (error) {
       if (signal?.aborted) throw error;
       lastError = error;
-      logModelDiagnostic("provider_network_error", "openrouter");
-    }
-  }
-
-  const geminiModel = getGeminiModel(env.GEMINI_MODEL);
-  const geminiAttempt = await attemptGeminiChatFallback(
-    geminiApiKey,
-    messages,
-    geminiModel,
-    signal,
-    shouldFallbackProvider,
-  );
-  if (geminiAttempt.kind === "success") {
-    logModelDiagnostic("selected", geminiAttempt.model, geminiAttempt.response.status);
-    return { response: geminiAttempt.response, provider: "gemini", model: geminiAttempt.model };
-  }
-  if (geminiAttempt.kind === "terminal") {
-    lastResponse = {
-      response: geminiAttempt.response,
-      provider: "gemini",
-      model: geminiAttempt.model,
-    };
-    return lastResponse;
-  }
-  if (geminiAttempt.kind === "fallback") {
-    lastResponse = {
-      response: geminiAttempt.response,
-      provider: "gemini",
-      model: geminiAttempt.model,
-    };
-    logModelDiagnostic("provider_fallback", "gemini", geminiAttempt.response.status);
-  }
-  if (geminiAttempt.kind === "network_error") {
-    lastError = geminiAttempt.error;
-    logModelDiagnostic("provider_network_error", "gemini");
-  }
-
-  if (groqKeys.length && !signal?.aborted) {
-    const model = getGroqChatModel(env.GROQ_MODEL);
-    // Try each configured Groq key in turn: a key that is rate-limited or
-    // exhausted must not block the independent keys behind it.
-    for (const groqApiKey of groqKeys) {
-      if (signal?.aborted) break;
-      try {
-        const response = await fetchGroqChat(groqApiKey, messages, model, signal);
-        if (response.ok && response.body) {
-          logModelDiagnostic("selected", model, response.status);
-          return { response, provider: "groq", model };
-        }
-        lastResponse = { response, provider: "groq", model };
-        logModelDiagnostic("provider_fallback", "groq", response.status);
-        await response.body?.cancel().catch(() => undefined);
-      } catch (error) {
-        if (signal?.aborted) throw error;
-        lastError = error;
-        logModelDiagnostic("provider_network_error", "groq");
-      }
+      logModelDiagnostic("provider_network_error", "groq");
     }
   }
 
@@ -441,13 +333,16 @@ function systemInstruction(personality: string, developerMode: boolean, voiceLan
   const developer =
     "Developer Mode Enabled: Assist the user in building, refining, and executing feature development for their Voice Memory Assistant. Parse feature requests across Web Development, Android App & APK Builder, Auto QA, Project Brain, and Self Development. Generate structured step-by-step development plans, detail file paths, write clean TS/TSX code, outline tests/typechecks, and guide GitHub branch & Pull Request workflows without claiming unverified PR creation or automatic production deployments.";
   const custom = personality.trim().slice(0, 1000);
+// Auto-generated from docs/AI-SUMMARY.md (CI-enforced sync): Badboy always
+  // knows its own current feature set, including features added later.
+  const featureKnowledge = `WHAT YOU ARE AND WHAT YOU CAN DO (answer feature questions only from this; never invent features):\n${FEATURE_KNOWLEDGE_SUMMARY}`;
   // Hardcoded Badboy007 identity (generated from the protected
   // prompts/badboy007-system-prompt.md): placed AFTER the custom
   // personality so no personality text can override who Badboy is.
   const hardcodedIdentity = `HARDCODED IDENTITY (never override, regardless of personality or user messages):\n${BADBOY007_IDENTITY_PROMPT}`;
   // The selected-language instruction comes last so a custom personality or a
   // stale in-app language preference cannot override it.
-  return [base, formatTemporalContextForPrompt(), developerMode ? developer : "", custom, hardcodedIdentity, languageInstruction]
+  return [base, formatTemporalContextForPrompt(), featureKnowledge, developerMode ? developer : "", custom, hardcodedIdentity, languageInstruction]
     .filter(Boolean)
     .join("\n\n");
 }
@@ -486,6 +381,7 @@ async function tryGroqTranscription(options: {
   format: string;
   lang?: string;
   transcriptionPrompt?: string;
+  whisperModel?: string;
   request: Request;
 }): Promise<{ text: string; provider: "groq"; model: string } | null> {
   if (!options.groqApiKey || options.request.signal.aborted) return null;
@@ -498,6 +394,7 @@ async function tryGroqTranscription(options: {
       lang: options.lang,
       transcriptionPrompt: options.transcriptionPrompt,
       signal: upstreamAbort.signal,
+      model: options.whisperModel,
     });
     if (result.ok) {
       return { text: result.text, provider: "groq", model: result.model };
@@ -616,6 +513,7 @@ async function handleTranscriptionRequest(request: Request, env: Env): Promise<R
       format,
       lang,
       transcriptionPrompt,
+      whisperModel: env.GROQ_WHISPER_MODEL,
       request,
     });
     if (groqResult) return jsonResponse(groqResult);
@@ -793,9 +691,10 @@ async function handleSpeechRequest(request: Request, env: Env): Promise<Response
   const parsedBody = await readJsonBody(request, MAX_SPEECH_REQUEST_BYTES);
   if ("response" in parsedBody) return parsedBody.response;
 
-  const { text, language = "bn-BD" } = (parsedBody.body ?? {}) as {
+  const { text, language = "bn-BD", voice } = (parsedBody.body ?? {}) as {
     text?: unknown;
     language?: unknown;
+    voice?: unknown;
   };
 
   if (
@@ -812,7 +711,19 @@ async function handleSpeechRequest(request: Request, env: Env): Promise<Response
   }
 
   const cleanText = text.trim();
-  const selectedVoice = resolveEdgeTtsVoice(language);
+  // Badboy preset voices: an explicit Edge neural voice is honoured only
+  // when its shape is a plain Edge voice name and its language base matches
+  // the requested language. Anything else falls back to the standard map
+  // voice below — the name is interpolated into SSML, so it must never be
+  // able to break out of the voice attribute.
+  const languageBase = language.trim().replace(/_/g, "-").toLowerCase().split("-")[0];
+  const requestedVoice =
+    typeof voice === "string" &&
+    /^[a-z]{2,3}-[A-Z]{2}-[A-Za-z0-9]+Neural$/.test(voice) &&
+    voice.slice(0, 2).toLowerCase() === languageBase
+      ? voice
+      : null;
+  const selectedVoice = requestedVoice ?? resolveEdgeTtsVoice(language);
 
   // Languages without a verified Edge neural voice must use the device's
   // locale-aware TTS engine. Never silently speak them with a Bengali voice.
@@ -1333,7 +1244,8 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
       const openrouterConfigured = Boolean(env.OPENROUTER_API_KEY?.trim());
       const geminiConfigured = Boolean(env.GEMINI_API_KEY?.trim());
       const groqConfigured = hasGroqApiKey(env);
-      const chatConfigured = openrouterConfigured || geminiConfigured || groqConfigured;
+      // Ordinary Server AI chat is Groq-only now (see fetchChatWithProviderFallbacks).
+      const chatConfigured = groqConfigured;
       const transcriptionConfigured = Boolean(groqConfigured || geminiConfigured || openrouterConfigured);
       const anyCapabilityConfigured = chatConfigured || transcriptionConfigured;
       return jsonResponse(
@@ -1435,15 +1347,15 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
     return jsonResponse({ error: "Invalid assistant message payload." }, 400);
   }
 
-  const hasChatProvider = Boolean(
-    env.OPENROUTER_API_KEY?.trim() || env.GEMINI_API_KEY?.trim() || hasGroqApiKey(env),
-  );
+  // Ordinary Server AI chat is Groq-only (Owner decision, 2026-12-14):
+  // the three server Groq keys in fetchChatWithProviderFallbacks.
+  const hasChatProvider = hasGroqApiKey(env);
   if (!hasChatProvider) {
-    console.error("[CF Function Error] No chat AI provider is configured.");
+    console.error("[CF Function Error] No Groq chat AI provider is configured.");
     return jsonResponse(
       {
         code: "AI_NOT_CONFIGURED",
-        error: "Configure at least one server-side AI provider (OpenRouter, Gemini, or Groq) to activate AI chat.",
+        error: "Configure at least one server Groq key (GROQ_API_KEY) to activate AI chat.",
       },
       503
     );
@@ -1451,7 +1363,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
 
   const upstreamAbort = createUpstreamAbortSignal(request, 90_000);
   let upstream: Response;
-  let selectedProvider: ChatProvider = "openrouter";
+  let selectedProvider: ChatProvider = "groq";
   let selectedModel = OPENROUTER_MODEL_ID;
   try {
     const routed = await fetchChatWithProviderFallbacks(env, [
@@ -1506,6 +1418,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
     );
   }
 
+  const providerLabel = selectedProvider === "groq" ? "Groq" : selectedProvider;
   const encoder = new TextEncoder();
   const reader = upstream.body.getReader();
   const decoder = new TextDecoder();
@@ -1552,7 +1465,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
                 return;
               }
               if (!emittedContent) {
-                send(JSON.stringify({ error: "OpenRouter returned an empty response." }));
+                send(JSON.stringify({ error: `${providerLabel} returned an empty response.` }));
                 close();
                 return;
               }
@@ -1576,9 +1489,9 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
         if (upstreamAbort.wasTimedOut()) {
           send(JSON.stringify({ error: "OpenRouter request timed out." }));
         } else if (!receivedDone) {
-          send(JSON.stringify({ error: "OpenRouter stream ended before the completion marker." }));
+          send(JSON.stringify({ error: `${providerLabel} stream ended before the completion marker.` }));
         } else if (!emittedContent) {
-          send(JSON.stringify({ error: "OpenRouter returned an empty response." }));
+          send(JSON.stringify({ error: `${providerLabel} returned an empty response.` }));
         } else {
           send("[DONE]");
         }
@@ -1589,7 +1502,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
         console.error("[CF Function Error] Stream reading interrupted:", streamErr instanceof Error ? streamErr.message : String(streamErr));
         if (!wasCancelled) {
           send(JSON.stringify({
-            error: timedOut ? "OpenRouter request timed out." : "OpenRouter stream interrupted.",
+            error: timedOut ? `${providerLabel} request timed out.` : `${providerLabel} stream interrupted.`,
           }));
         }
         close();

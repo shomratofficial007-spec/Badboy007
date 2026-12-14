@@ -1517,12 +1517,114 @@ export function resolveSpeechVoiceLanguage(text: string, requestedLanguage?: str
   return requested;
 }
 
+/**
+ * Badboy's own cloud voice catalog (Owner decision, 2026-12-14): the voice
+ * picker no longer lists the Android system TTS voices. These are curated
+ * Microsoft Edge neural voices, streamed/downloaded on first play through
+ * the worker speech endpoint (which validates the voice name). Presets are
+ * the standard shelf: three female + three male voices per language group
+ * where Edge offers them (Bangla currently offers two of each across
+ * bn-BD/bn-IN). The first female voice of each language group is the
+ * standard default for fresh installs with no saved choice.
+ */
+export interface BadboyVoicePreset {
+  /** Stable identifier stored in settings, e.g. "edge:bn-BD-NabanitaNeural". */
+  id: string;
+  /** Edge neural voice name sent to the worker, e.g. "bn-BD-NabanitaNeural". */
+  edgeVoice: string;
+  language: string;
+  gender: 'female' | 'male';
+  label: string;
+}
+
+const badboyPreset = (edgeVoice: string, gender: 'female' | 'male', label: string): BadboyVoicePreset => ({
+  id: `edge:${edgeVoice}`,
+  edgeVoice,
+  language: edgeVoice.split('-').slice(0, 2).join('-'),
+  gender,
+  label,
+});
+
+export const BADBOY_VOICE_CATALOG: BadboyVoicePreset[] = [
+  badboyPreset('bn-BD-NabanitaNeural', 'female', 'মহিলা কণ্ঠ · Nabanita'),
+  badboyPreset('bn-IN-AnanyaNeural', 'female', 'মহিলা কণ্ঠ · Ananya'),
+  badboyPreset('bn-BD-PradeepNeural', 'male', 'পুরুষ কণ্ঠ · Pradeep'),
+  badboyPreset('bn-IN-BashkarNeural', 'male', 'পুরুষ কণ্ঠ · Bashkar'),
+  badboyPreset('en-US-AriaNeural', 'female', 'Female · Aria'),
+  badboyPreset('en-US-JennyNeural', 'female', 'Female · Jenny'),
+  badboyPreset('en-US-AmberNeural', 'female', 'Female · Amber'),
+  badboyPreset('en-US-GuyNeural', 'male', 'Male · Guy'),
+  badboyPreset('en-US-DavisNeural', 'male', 'Male · Davis'),
+  badboyPreset('en-US-JasonNeural', 'male', 'Male · Jason'),
+  badboyPreset('en-GB-SoniaNeural', 'female', 'Female · Sonia'),
+  badboyPreset('en-GB-RyanNeural', 'male', 'Male · Ryan'),
+  badboyPreset('en-IN-NeerjaNeural', 'female', 'Female · Neerja'),
+  badboyPreset('en-IN-PrabhatNeural', 'male', 'Male · Prabhat'),
+  badboyPreset('hi-IN-SwaraNeural', 'female', 'Female · Swara'),
+  badboyPreset('hi-IN-MadhurNeural', 'male', 'Male · Madhur'),
+  badboyPreset('ur-PK-UzmaNeural', 'female', 'Female · Uzma'),
+  badboyPreset('ur-PK-AsadNeural', 'male', 'Male · Asad'),
+  badboyPreset('ar-SA-ZariyahNeural', 'female', 'Female · Zariyah'),
+  badboyPreset('ar-SA-HamedNeural', 'male', 'Male · Hamed'),
+  badboyPreset('es-ES-ElviraNeural', 'female', 'Female · Elvira'),
+  badboyPreset('es-ES-AlvaroNeural', 'male', 'Male · Alvaro'),
+  badboyPreset('fr-FR-DeniseNeural', 'female', 'Female · Denise'),
+  badboyPreset('fr-FR-HenriNeural', 'male', 'Male · Henri'),
+  badboyPreset('de-DE-KatjaNeural', 'female', 'Female · Katja'),
+  badboyPreset('de-DE-ConradNeural', 'male', 'Male · Conrad'),
+  badboyPreset('ja-JP-NanamiNeural', 'female', 'Female · Nanami'),
+  badboyPreset('ja-JP-KeitaNeural', 'male', 'Male · Keita'),
+];
+
+const BADBOY_EDGE_VOICE_PATTERN = /^[a-z]{2,3}-[A-Z]{2}-[A-Za-z0-9]+Neural$/;
+
+/** Extract the Edge voice name from a stored Badboy preset identifier, if any. */
+export function cloudEdgeVoiceFromIdentifier(identifier?: string | null): string | null {
+  if (!identifier?.startsWith('edge:')) return null;
+  const edgeVoice = identifier.slice('edge:'.length);
+  return BADBOY_EDGE_VOICE_PATTERN.test(edgeVoice) ? edgeVoice : null;
+}
+
+export function isBadboyVoiceIdentifier(identifier?: string | null): boolean {
+  return cloudEdgeVoiceFromIdentifier(identifier) !== null;
+}
+
+/**
+ * Standard Badboy presets (up to three female + three male) for a language,
+ * grouped by base language so bn-BD and bn-IN voices sit in one shelf.
+ */
+export function badboyVoicePresetsForLanguage(language: string): { female: BadboyVoicePreset[]; male: BadboyVoicePreset[] } {
+  const base = getVoiceLanguageGroup(normalizeSpeechLocale(language));
+  const inGroup = BADBOY_VOICE_CATALOG.filter((preset) => getVoiceLanguageGroup(preset.language) === base);
+  return {
+    female: inGroup.filter((preset) => preset.gender === 'female').slice(0, 3),
+    male: inGroup.filter((preset) => preset.gender === 'male').slice(0, 3),
+  };
+}
+
+/** The standard default Badboy voice for a language: its first female preset. */
+export function standardBadboyVoiceForLanguage(language: string): BadboyVoicePreset | null {
+  return badboyVoicePresetsForLanguage(language).female[0] ?? null;
+}
+
 /** Prefer free cloud TTS; fall back to the existing device/browser TTS on failure. */
+export interface SpeakOptions {
+  /**
+   * Voice-conversation turns (wake word / live bubble) legitimately run with
+   * the app in the background — the bubble is the UI. Those callers opt in
+   * here so playback is not stopped the moment the app leaves foreground.
+   * Foreground-only callers (text auto-speak, settings samples) keep the
+   * historical stop-on-background behaviour.
+   */
+  allowBackgroundPlayback?: boolean;
+}
+
 export function speak(
   text: string,
   lang = 'bn-BD',
   callbacks: SpeechLifecycleCallbacks = {},
   voiceIdentifier?: string | null,
+  options?: SpeakOptions,
 ): boolean {
   // Sanitize once before provider selection so cloud, native/local and browser TTS
   // all receive identical speech-only text while the chat's visible source stays intact.
@@ -1538,10 +1640,19 @@ export function speak(
   // is the safe choice in that case.
   const selectedBase = getVoiceLanguageGroup(normalizeSpeechLocale(lang));
   const effectiveBase = getVoiceLanguageGroup(effectiveLang);
-  const useInstalledVoice = Boolean(voiceIdentifier) && selectedBase === effectiveBase;
+  // Badboy preset voices ("edge:...") are cloud voices: they go through the
+  // worker speech endpoint (which downloads/streams the audio), never the
+  // device TTS engine. A preset only applies when its language group matches
+  // the effective speech language; otherwise the worker picks its standard
+  // voice for the language (and any legacy device voice honours its old path).
+  const cloudVoice = cloudEdgeVoiceFromIdentifier(voiceIdentifier);
+  const cloudVoiceForText = cloudVoice && getVoiceLanguageGroup(cloudVoice) === effectiveBase ? cloudVoice : null;
+  const useInstalledVoice = Boolean(voiceIdentifier) && !cloudVoice && selectedBase === effectiveBase;
   stopSpeaking();
-  // Speech playback must not continue unexpectedly after the app moves to background.
-  if (getPlatformOS() !== 'web' && getPlatformOS() !== 'node') {
+  // Speech playback must not continue unexpectedly after the app moves to
+  // background — unless this is a voice-conversation turn that explicitly
+  // allows background (bubble) playback.
+  if (!options?.allowBackgroundPlayback && getPlatformOS() !== 'web' && getPlatformOS() !== 'node') {
     try {
       const { AppState } = require('react-native') as typeof import('react-native');
       activeAppStateSubscription = AppState.addEventListener('change', (state) => {
@@ -1644,7 +1755,7 @@ export function speak(
       });
       let bytes: Uint8Array;
       try {
-        bytes = await Promise.race([requestSpeech(clean, effectiveLang), timeout]);
+        bytes = await Promise.race([requestSpeech(clean, effectiveLang, cloudVoiceForText ?? undefined), timeout]);
       } finally {
         if (requestWatchdog) clearTimeout(requestWatchdog);
         requestWatchdog = null;
