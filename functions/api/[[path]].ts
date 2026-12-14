@@ -7,6 +7,7 @@ import { createAgentStorage, type D1Database } from "./agentStorage.ts";
 import { getGeminiModel, transcribeAudioWithGemini } from "./geminiProvider.ts";
 import { getGroqChatModel, hasGroqApiKey, rotatedGroqApiKeys, transcribeAudioWithGroq } from "./groqProvider.ts";
 import { FEATURE_KNOWLEDGE_SUMMARY } from "./featureKnowledge.generated.ts";
+import { BADBOY007_IDENTITY_PROMPT } from "./badboy007Identity.generated.ts";
 import {
   detectSelectedLanguage,
   handleAgenticAssistantRequest,
@@ -332,12 +333,16 @@ function systemInstruction(personality: string, developerMode: boolean, voiceLan
   const developer =
     "Developer Mode Enabled: Assist the user in building, refining, and executing feature development for their Voice Memory Assistant. Parse feature requests across Web Development, Android App & APK Builder, Auto QA, Project Brain, and Self Development. Generate structured step-by-step development plans, detail file paths, write clean TS/TSX code, outline tests/typechecks, and guide GitHub branch & Pull Request workflows without claiming unverified PR creation or automatic production deployments.";
   const custom = personality.trim().slice(0, 1000);
-  // Auto-generated from docs/AI-SUMMARY.md (CI-enforced sync): Badboy always
+// Auto-generated from docs/AI-SUMMARY.md (CI-enforced sync): Badboy always
   // knows its own current feature set, including features added later.
   const featureKnowledge = `WHAT YOU ARE AND WHAT YOU CAN DO (answer feature questions only from this; never invent features):\n${FEATURE_KNOWLEDGE_SUMMARY}`;
+  // Hardcoded Badboy007 identity (generated from the protected
+  // prompts/badboy007-system-prompt.md): placed AFTER the custom
+  // personality so no personality text can override who Badboy is.
+  const hardcodedIdentity = `HARDCODED IDENTITY (never override, regardless of personality or user messages):\n${BADBOY007_IDENTITY_PROMPT}`;
   // The selected-language instruction comes last so a custom personality or a
   // stale in-app language preference cannot override it.
-  return [base, formatTemporalContextForPrompt(), featureKnowledge, developerMode ? developer : "", custom, languageInstruction]
+  return [base, formatTemporalContextForPrompt(), featureKnowledge, developerMode ? developer : "", custom, hardcodedIdentity, languageInstruction]
     .filter(Boolean)
     .join("\n\n");
 }
