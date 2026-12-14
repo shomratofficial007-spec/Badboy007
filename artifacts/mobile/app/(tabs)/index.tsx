@@ -31,7 +31,6 @@ import { ChatModal } from '@/components/chat/ChatModal';
 import { ChatWelcome } from '@/components/chat/ChatWelcome';
 import {
   cleanSongQuery,
-  getYouTubeUrls,
   isGeneralMusicRequest,
 } from '@/lib/assistant/youtube';
 import { useAssistant } from '@/context/AssistantContext';
@@ -70,8 +69,15 @@ import { runWakeWordRetry } from '@/lib/assistant/wakeWordRetry';
 import { createChatLatencyTracker } from '@/lib/assistant/chatLatencyMetrics';
 import { buildDeveloperMemoryContext } from '@/lib/assistant/developerMemoryContext';
 import { listDeveloperProjects } from '@/lib/assistant/developerData';
-import { readVisibleScreenText, setFloatingAssistantStatus, showFloatingAssistant, subscribeToFloatingAssistantStop } from '@/lib/assistant/jarvis';
-import { normalizeVisibleScreenText } from '@/lib/assistant/screenContextCore';
+import {
+  isScreenAwarenessEnabled,
+  openScreenAwarenessSettings,
+  readVisibleScreenText,
+  setFloatingAssistantStatus,
+  showFloatingAssistant,
+  subscribeToFloatingAssistantStop,
+} from '@/lib/assistant/jarvis';
+import { buildScreenContextDraft, CHAT_DRAFT_MAX_LENGTH } from '@/lib/assistant/screenContextCore';
 import {
   shouldAutoSubmitVoiceTranscript,
   shouldAutoSpeakTextReply,
@@ -121,6 +127,10 @@ export default function ChatScreen() {
   const { messages, setMessages, settings, updateSettings, setExpertReviewDraft } = useAssistant();
   const { signOut } = useOwnerAuth();
   const [draft, setDraft] = useState('');
+  const draftRef = useRef(draft);
+  useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
   const [busy, setBusy] = useState(false);
   const [improving, setImproving] = useState(false);
   const [listening, setListening] = useState(false);
@@ -199,19 +209,63 @@ export default function ChatScreen() {
   });
   if (wakeWordLifecycleRef.current === null) wakeWordLifecycleRef.current = wakeWordLifecycle;
 
+  const applyScreenContextDraft = useCallback((rawContext: string): boolean => {
+    const formatted = buildScreenContextDraft(rawContext);
+    if (!formatted) return false;
+    const existing = draftRef.current.trim();
+    if (!existing || existing === formatted.trim()) {
+      // Auto-send (Settings toggle, default OFF): with an empty composer the
+      // captured context goes straight to AI. Any send rejection (busy,
+      // offline) falls back to the draft so captured text is never lost.
+      // A non-empty composer always uses the append/replace confirmation.
+      if (!existing && settings.screenContextAutoSend) {
+        setError(null);
+        void sendMessageRef.current(formatted)
+          .then((sent) => {
+            if (!sent) setDraft(formatted);
+          })
+          .catch(() => setDraft(formatted));
+        return true;
+      }
+      setDraft(formatted);
+      setError(null);
+      Alert.alert('Screen context প্রস্তুত', 'দৃশ্যমান লেখা Chat draft-এ যোগ হয়েছে। পাঠানোর আগে দেখে নাও।');
+      return true;
+    }
+    Alert.alert(
+      'আগে থেকেই লেখা আছে',
+      'Chat-এ আগে থেকেই একটি খসড়া আছে। Screen context দিয়ে বদলাবে, নাকি শেষে যোগ করবে?',
+      [
+        { text: 'বাতিল', style: 'cancel' },
+        {
+          text: 'শেষে যোগ করুন',
+          onPress: () => {
+            setDraft((current) => `${current.trim()}\n\n${formatted}`.slice(0, CHAT_DRAFT_MAX_LENGTH));
+            setError(null);
+          },
+        },
+        {
+          text: 'বদলে দিন',
+          onPress: () => {
+            setDraft(formatted);
+            setError(null);
+          },
+        },
+      ],
+    );
+    return true;
+  }, [settings.screenContextAutoSend]);
+
   useEffect(() => {
     const incoming = Array.isArray(routeParams.screen_context) ? routeParams.screen_context[0] : routeParams.screen_context;
-    const safeContext = normalizeVisibleScreenText(incoming ?? '');
-    if (!safeContext) return;
-    setDraft('এই স্ক্রিনের তথ্য বিশ্লেষণ করো। সংবেদনশীল তথ্য বাদ দিয়ে প্রয়োজনীয় বিষয় ব্যাখ্যা করো:\n\n' + safeContext);
-    setError(null);
-    Alert.alert('Screen context প্রস্তুত', 'দৃশ্যমান লেখা Chat draft-এ যোগ হয়েছে। পাঠানোর আগে দেখে নাও।');
+    if (!incoming) return;
+    if (!applyScreenContextDraft(incoming)) return;
     void Promise.resolve()
       .then(() => router.replace('/(tabs)' as never))
       .catch((cause) => {
         console.warn('Could not clear the Jarvis deep-link route:', cause);
       });
-  }, [routeParams.screen_context, router]);
+  }, [applyScreenContextDraft, routeParams.screen_context, router]);
 
   useEffect(() => { setSelectedLang(settings.voiceLanguage); }, [settings.voiceLanguage]);
   useEffect(() => {
@@ -764,21 +818,25 @@ export default function ChatScreen() {
     if (awaitingSongName) {
       setAwaitingSongName(false);
       const cleanTitle = cleanSongQuery(text);
-      const { url, appUrl } = getYouTubeUrls(cleanTitle);
       answer = {
         ...answer,
         content: `"${cleanTitle}" গানটি ইউটিউবে প্লে করা হচ্ছে...`,
       };
       setMessages([...messages, userMessage, answer]);
       setBusy(false);
-      if (voiceSessionActiveRef.current) {
-        await speakVoiceReply(answer.content);
-        const activeMode = voiceSessionModeRef.current;
-        if (activeMode && !voiceTurnFinalizingRef.current && shouldContinueVoiceSession(activeMode, settings.autoSubmitVoice)) await startVoiceCapture(activeMode);
+      if (voiceSessionAtEntry) {
+        // Same entry-flag contract as the streaming finally block below: the
+        // live ref may already be cleared by a session-end path, and a stop
+        // pressed during the turn must suppress this reply (and clear the flag).
+        const speakForced = !suppressAutoSpeakForNextReplyRef.current;
+        suppressAutoSpeakForNextReplyRef.current = false;
+        await speakVoiceReply(answer.content, speakForced);
       }
-      setTimeout(() => {
-        void openYouTubeUrl(url, appUrl);
-      }, 800);
+      // Playback handoff: play inside the app now instead of restarting
+      // voice capture first — capture would keep the mic listening over the
+      // song. The in-app player offers an explicit "open in YouTube app"
+      // fallback; the wake-word lifecycle resumes capture on return.
+      router.push({ pathname: '/youtube-player', params: { q: cleanTitle } } as never);
       return true;
     }
 
@@ -790,8 +848,10 @@ export default function ChatScreen() {
       };
       setMessages([...messages, userMessage, answer]);
       setBusy(false);
-      if (voiceSessionActiveRef.current) {
-        await speakVoiceReply(answer.content);
+      if (voiceSessionAtEntry) {
+        const speakForced = !suppressAutoSpeakForNextReplyRef.current;
+        suppressAutoSpeakForNextReplyRef.current = false;
+        await speakVoiceReply(answer.content, speakForced);
         const activeMode = voiceSessionModeRef.current;
         if (activeMode && !voiceTurnFinalizingRef.current && shouldContinueVoiceSession(activeMode, settings.autoSubmitVoice)) await startVoiceCapture(activeMode);
       }
@@ -1121,6 +1181,9 @@ export default function ChatScreen() {
     }
 
     if (voiceSessionModeRef.current === 'manual' && (!listening || transcribing)) {
+      if (Platform.OS === 'android') {
+        void setFloatingAssistantStatus('Badboy প্রস্তুত').catch(() => undefined);
+      }
       setVoiceSession(null);
       voiceSessionActiveRef.current = false;
       if (audioRecordingStartedRef.current) {
@@ -1259,6 +1322,12 @@ export default function ChatScreen() {
   ]);
 
   const stopActiveVoiceSession = useCallback(async () => {
+    // Sync the bubble immediately: the stop path below awaits recorder/audio
+    // teardown, and without this the widget keeps showing শুনছি…/বলছি… until
+    // state-driven effects eventually settle.
+    if (Platform.OS === 'android') {
+      void setFloatingAssistantStatus('Badboy প্রস্তুত').catch(() => undefined);
+    }
     setVoiceSession(null);
     setVoiceStandbyOffline(true);
     voiceSessionActiveRef.current = false;
@@ -1437,17 +1506,37 @@ export default function ChatScreen() {
     };
   }, [ensureVoiceMicrophonePermission, settings.floatingAssistantEnabled, settings.voiceProcessingConsent, settings.wakeWordEnabled, settings.voiceInputEnabled, setVoiceSession, wakeWordLifecycle]);
 
-  const captureCurrentScreen = useCallback(async () => {
+  const captureCurrentScreen = useCallback(async (delayMs = 0) => {
+    if (Platform.OS === 'android' && !isScreenAwarenessEnabled()) {
+      Alert.alert(
+        'Screen Awareness চালু নেই',
+        'স্ক্রিনের লেখা পড়তে Android Accessibility settings থেকে “Badboy Screen Reader” চালু করুন।',
+        [
+          {
+            text: 'Settings খুলুন',
+            onPress: () => {
+              void openScreenAwarenessSettings().catch((cause) => {
+                setError(cause instanceof Error ? cause.message : 'Accessibility Settings খোলা যায়নি।');
+              });
+            },
+          },
+          { text: 'বাতিল', style: 'cancel' },
+        ],
+      );
+      return;
+    }
+    if (delayMs > 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+    }
     try {
-      const visibleText = normalizeVisibleScreenText(await readVisibleScreenText());
-      if (!visibleText) throw new Error('এই স্ক্রিনে পড়ার মতো লেখা পাওয়া যায়নি।');
-      setDraft('এই স্ক্রিনের তথ্য বিশ্লেষণ করো। সংবেদনশীল তথ্য বাদ দিয়ে প্রয়োজনীয় বিষয় ব্যাখ্যা করো:\n\n' + visibleText);
-      setError(null);
-      Alert.alert('Screen context প্রস্তুত', 'দৃশ্যমান লেখা Chat draft-এ যোগ হয়েছে। পাঠানোর আগে দেখে নাও।');
+      const visibleText = await readVisibleScreenText();
+      if (!applyScreenContextDraft(visibleText)) {
+        throw new Error('এই স্ক্রিনে পড়ার মতো লেখা পাওয়া যায়নি।');
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Screen context পড়া যায়নি। Android Accessibility permission পরীক্ষা করো।');
     }
-  }, []);
+  }, [applyScreenContextDraft]);
 
   const startNewChat = () => {
     // Nothing to discard: clear the composer without a misleading confirmation.
@@ -1682,6 +1771,9 @@ export default function ChatScreen() {
       onOpenYouTube={(webUrl, appUrl) => {
         void openYouTubeUrl(webUrl, appUrl);
       }}
+      onPlayYouTubeInApp={(query) => {
+        router.push({ pathname: '/youtube-player', params: { q: query } } as never);
+      }}
       onPlayMessage={(message) => {
         void playMessage(message);
       }}
@@ -1794,7 +1886,7 @@ export default function ChatScreen() {
         }}
         onCaptureScreen={() => {
           setDrawerModal(null);
-          void captureCurrentScreen();
+          void captureCurrentScreen(350);
         }}
         onChooseAiStyle={() => {
           setDrawerModal(null);
