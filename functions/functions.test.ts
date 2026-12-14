@@ -250,7 +250,7 @@ test("onRequestPost - rejects malformed voiceLanguage prompt text", async () => 
 test("onRequestPost - streams response when valid request and API key provided", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (url: string) => {
-    assert.ok(url.includes("api.groq.com"));
+    assert.ok(new URL(String(url)).hostname === "api.groq.com", String(url));
     const mockSSE =
       'data: {"choices":[{"delta":{"content":"নমস্কার"}}]}\n\n' +
       'data: {"choices":[{"delta":{"content":"!"}}]}\n\n' +
@@ -1046,7 +1046,7 @@ test("onRequestPost - returns final error when all Groq keys fail with 500/504 e
   const attemptedKeys: string[] = [];
 
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
-    assert.ok(url.includes("api.groq.com"), String(url));
+    assert.ok(new URL(String(url)).hostname === "api.groq.com", String(url));
     attemptedKeys.push(new Headers(init?.headers).get("Authorization") ?? "");
     return new Response(JSON.stringify({ error: "Upstream gateway failure" }), {
       status: 504,
