@@ -142,9 +142,15 @@ describe("Badboy feature knowledge summary (model brain)", () => {
     assert.match(FEATURE_KNOWLEDGE_SUMMARY, /CAN speak aloud/);
     assert.match(FEATURE_KNOWLEDGE_SUMMARY, /Hey Badboy/);
     assert.match(FEATURE_KNOWLEDGE_SUMMARY, /floating bubble/i);
-    assert.match(FEATURE_KNOWLEDGE_SUMMARY, /Groq|Whisper/);
     assert.match(FEATURE_KNOWLEDGE_SUMMARY, /Developer mode/);
     assert.match(FEATURE_KNOWLEDGE_SUMMARY, /never invent features/i);
+    // Single-model branding (Owner decision, 2026-12-14): Badboy presents
+    // itself only as Badboy 0.0.1 and never volunteers underlying
+    // provider/model names; naming them is allowed only when the topic
+    // itself is providers/models or the user's own Settings selection.
+    assert.match(FEATURE_KNOWLEDGE_SUMMARY, /Badboy 0\.0\.1/);
+    assert.match(FEATURE_KNOWLEDGE_SUMMARY, /Never volunteer underlying provider or model names/);
+    assert.doesNotMatch(FEATURE_KNOWLEDGE_SUMMARY, /Groq|Gemini|Whisper|Qwen/);
   });
 });
 
