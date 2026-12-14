@@ -1,0 +1,279 @@
+# Badboy AI — Feature Knowledge Base (for AI agents and developers)
+
+> **MANDATORY: read this file before starting any feature work.**
+> It is the single inventory of what already exists in this repository, so no
+> agent re-discovers (or re-builds, or breaks) a feature that is already there.
+>
+> **Auto-update rule (Owner mandate, 2026-12-14):** every PR that adds,
+> changes, or removes a feature MUST update the matching section of this file
+> **in the same PR**, and add a row to the Update Log at the bottom. The PR
+> template carries a checkbox for this. A feature that is not written here
+> does not officially exist — the next agent will not know about it.
+
+Last verified against `main` on 2026-12-14.
+
+---
+
+## 0. Architecture in one paragraph
+
+Expo mobile app (`artifacts/mobile`) + one Cloudflare Worker
+(`functions/api/[[path]].ts`, D1 binding `AGENT_DB`, wrangler.json) is the
+only backend. On-device providers are proxied through the Worker with the
+user's own key (`X-Provider-Key`); with no saved key, requests use the
+worker's Server AI env keys. Native Android features live in local Expo
+modules under `artifacts/mobile/modules/` (`badboy-wakeword`,
+`badboy-device`). Rulebook: `CONTRIBUTING.md` (mirrors `AGENTS.md`,
+`CLAUDE.md`, `replit.md`) — protected files, draft PR + explicit Owner
+permission only. Owner merges by hand; agents open draft PRs only.
+
+## 1. Chat
+
+- **Mobile chain** — `artifacts/mobile/lib/assistant/api.ts`:
+  `CHAT_PROVIDER_CHAIN` (exported): Groq `qwen/qwen3.8-27b` joins at
+  0s/1s/2s, Gemini `gemini-2.5-flash` at 3s, final Groq retry at 5s; every
+  stop has a 5s first-token deadline measured from its own start. Stops race
+  in parallel (`raceStaggeredProviders`); first token wins, others abort.
+  OpenRouter is **not** a chain stop (Owner has no key). Settings-selected
+  single provider is bypassed in chain mode by design.
+- **Agentic chat** uses the same chain inside `streamAgenticReply`
+  (worker route with `providerId` + validated attachments; no saved key →
+  Server AI worker route).
+- **All-stops-failed message (Owner wording, do not change casually):**
+  `Badboy ব্যর্থ হয়েছে। আবার চেষ্টা করুন।` — never append upstream error
+  text or provider names.
+- **Server AI / Worker** — `functions/api/[[path]].ts`
+  `fetchChatWithProviderFallbacks`: **Groq only** (Owner decision
+  2026-12-14 — this deployment has no OpenRouter key; the three Groq
+  server keys rotate, see below), switching keys only before any
+  response bytes reach the client.
+  `functions/api/agenticAssistant.ts` `buildFinalAnswerCandidates`:
+  Groq → Gemini → OpenRouter-free for ordinary agentic turns;
+  tool/multi-agent modes still require OpenRouter. The mobile app's
+  own provider selection/proxy routing is unchanged by this.
+- **Groq key pool (3 keys)** — `functions/api/groqProvider.ts`:
+  `groqApiKeys()`, `hasGroqApiKey()`, `rotatedGroqApiKeys()`,
+  `nextGroqApiKey()`. Env: `GROQ_API_KEY`, `GROQ_API_KEY_2`,
+  `GROQ_API_KEY_3` (Cloudflare variables). Chat fallback and transcription
+  try keys in rotated order; agentic picks round-robin per turn. Single-key
+  deployments behave exactly as before (de-duplicated).
+- **Developer mode** — Worker side is Badboy Native Engine **only**
+  (`fetchDeveloperAnalysisNative`, no provider fallback). Mobile:
+  `settings.developerEngine` (`native` default). Copilot SDK engine
+  selection is isolated to Developer tasks and must never change normal
+  Chat/Voice routing.
+- **Provider presets / user keys** — `providerSettingsCore.ts`; keys stored
+  in SecureStore, sent as `X-Provider-Key` to the worker proxy
+  (`providerProxy.ts`), never stored server-side.
+
+## 2. Voice input
+
+Two capture paths in `artifacts/mobile/app/(tabs)/index.tsx`
+(`startVoiceCapture`, `finishRecordedVoice`):
+
+1. **Native Android dictation** (expo-speech-recognition) when available for
+   the language — partial transcripts, platform VAD endpointing.
+2. **Recorded audio** (`expo-audio` recorder → `transcribeRecordedAudio` →
+   Worker `POST /api/assistant/transcribe`): Groq Whisper primary, Gemini
+   first for Bengali (`bn`) when configured (`[[path]].ts`
+   `handleTranscriptionRequest`), each Groq key tried in rotation.
+
+- Consent gates: `voiceProcessingConsent` (audio may leave device),
+  `voiceInputEnabled`. Manual mic dictation stays an editable draft;
+  wake/live turns auto-submit per `shouldAutoSubmitVoiceTranscript`
+  (`voiceConversation.ts`).
+- **Known issue (planned fix PR-1, 2026-12-14 plan):** wake handoff latency
+  (service stop → permission → recorder start) clips the first words;
+  recognizer silence endpointing clips the last words.
+
+## 3. Voice output (TTS)
+
+- `speak()` (expo-speech) in `lib/assistant/voice.ts`; Edge-TTS streaming
+  endpoint also exists server-side (`synthesizeEdgeTts` in `[[path]].ts`,
+  voice map `EDGE_TTS_VOICE_MAP`) — it uses Microsoft's **public**
+  TrustedClientToken client id, not a secret (allowlisted in
+  `.gitleaks.toml` by exact line).
+- Two speak paths in `index.tsx` — **known inconsistency (PR-1 fixes):**
+  `speakVoiceReply` switches the audio session to playback first;
+  `speakReplyMessage` (text/auto-speak path) does not, and Android TTS is
+  silent while the session is in recording mode. This is why replies after
+  manual voice input were not heard on device.
+- Gates: `voiceOutputEnabled`, `autoSpeakReplies` (default **off** for
+  fresh installs), `voiceIdentifier(s)ByLanguage`, `voiceLanguage`
+  (default `bn-BD`). Per-message "শুনুন" button always available.
+- **Known issue (PR-1):** the model was never told it can speak, so it
+  sometimes answers "আমি কথা বলতে পারি না". Voice-originated turns need a
+  spoken-style system instruction.
+
+## 4. Wake word ("Hey Badboy") — native module `badboy-wakeword`
+
+- `BadboyWakeWordService`: microphone **foreground service**,
+  `START_STICKY`, TFLite model `assets/wake.tflite` (offline detection),
+  threshold pref (default 0.696), boot receiver
+  (`WakeWordBootReceiver`) restarts from saved prefs after reboot.
+  Combined wake+terminal state in `CombinedServiceState.kt`;
+  notification shows standby status. Minimum **Android 8 / API 26**
+  (`Build.VERSION.SDK_INT >= 26`); below that the UI shows
+  "requires Android 8 (API 26) or newer" — by design, not a bug.
+- JS side: `lib/assistant/wakeWord.ts` (status/start/stop/subscribe),
+  `wakeWordLifecycle.ts` (serialized start/stop FIFO queue),
+  `wakeWordRetry.ts`. Detection emits `onWakeWordDetected`
+  (`phrase: 'hey-badboy'`) → app sets voice session `wake`, restores the
+  floating bubble (§5), stops the listener, starts voice capture.
+- **Known issue A (PR-1):** the JS effect cleanup stops the service on
+  component unmount, so swiping the app away kills wake listening even
+  though the service itself is sticky. Service lifetime must follow the
+  `wakeWordEnabled` setting only, plus `onTaskRemoved` restart.
+- **Permissions required:** RECORD_AUDIO, POST_NOTIFICATIONS (API 33+),
+  FOREGROUND_SERVICE_MICROPHONE. OEM battery killers remain the main
+  real-world failure mode — battery-whitelist deep link is in the PR-2 plan.
+- Settings: `wakeWordEnabled` (default on), `autoSubmitVoice` (default on).
+  Consent + mic permission gates apply before start.
+
+## 5. Floating assistant / Jarvis bubble — module `badboy-device`
+
+- `FloatingAssistantService`: `TYPE_APPLICATION_OVERLAY` bubble (needs
+  `SYSTEM_ALERT_WINDOW`, in `app.json`), live status text
+  (`setFloatingAssistantStatus`), ■ stop-voice button, × hide button,
+  logo animation. Notification deep-links to `badboyai://jarvis`.
+- JS API: `lib/assistant/jarvis.ts` (`startFloatingAssistant`,
+  `showFloatingAssistant`, `ensureFloatingAssistant`,
+  `hideFloatingAssistant`, `setFloatingAssistantStatus`,
+  `subscribeToFloatingAssistantStop`, screen-awareness reads).
+- Wake detection restores the bubble (Owner requirement: Gemini-style,
+  talk without opening the app). Bubble status texts: শুনছি… / ভাবছি… /
+  বলছি… — driven by `floatingVoiceStatus` in `index.tsx`.
+- Setting: `floatingAssistantEnabled` (default **off**) controls the
+  always-running service; wake-triggered restore is unconditional but
+  fails closed without the overlay permission.
+- Screen awareness (`readVisibleScreenText`) is Android-only and
+  permission-gated; never read screen content without consent.
+
+## 6. Memory, attachments, data (Worker + D1)
+
+- D1 `AGENT_DB`, database `badboy-agent-db`, **5 sequential migrations**
+  in `migrations/` (0001 agent persistence … 0005 github connections).
+  Tables include agent projects/tasks/memory/audit, attachments,
+  terminal jobs, GitHub connections/OAuth states, integration approvals.
+- Owner data isolation is enforced by owner-token auth
+  (`personalAuth.ts`, `accessAuth.ts` — Cloudflare Access JWT + bearer).
+  Mobile owner/session credentials live in SecureStore only.
+- Attachments: validated references only, stored per-owner
+  (`attachments.ts`); agentic turns load owner-scoped parts.
+
+## 7. Integrations & jobs (env-configured, off unless keys set)
+
+Worker `Env` supports (see `[[path]].ts` Env interface for the full list):
+GitHub OAuth (`GITHUB_OAUTH_CLIENT_ID/SECRET`), Slack bot, Home Assistant,
+Tavily/Serper/Netlas/Breach Directory search keys, integration approvals
+hub (`integrationHub.ts`), terminal jobs (`terminalJobs.ts`) with live
+status events. Developer data/agent storage routes live in
+`developerData.ts` / `agentStorage.ts`. Treat all of these as
+security-sensitive: least privilege, owner-scoped, fail closed.
+
+## 8. Settings map (mobile, `lib/assistant/types.ts`)
+
+Fresh installs default to **Server AI** (`aiProvider: 'server'`,
+model `qwen/qwen3.8-27b`). Key voice/wake defaults:
+`voiceProcessingConsent: false`, `voiceInputEnabled: true`,
+`voiceOutputEnabled: true`, `autoSpeakReplies: false`,
+`wakeWordEnabled: true`, `floatingAssistantEnabled: false`,
+`autoSubmitVoice: true`, `voiceLanguage: 'bn-BD'`,
+`developerEngine: 'native'`. Retired provider ids in saved settings are
+migrated on load (`types.ts`) — that migration is intentional, keep it.
+
+## 9. CI (GitHub Actions)
+
+- `required-checks.yml` (added 2026-12-13, replacing the deleted
+  `required-validation.yml`): **Secret Scan** (pinned gitleaks binary,
+  `.gitleaks.toml`), **Dependency Review** (`pnpm audit`, GHSA allowlist
+  synced with `SECURITY-EXCEPTIONS.md`), **License Compliance**,
+  **API Security Tests**, **Authentication Tests**,
+  **D1 Migration Validation** (local `--local` only, never production),
+  plus **Feature Knowledge Sync** (regenerates the AI summary prompt
+  file and fails on drift — see §11).
+- Full plan + matrix: `docs/CI-CHECK-PLAN.md`. Draft PRs run fast checks;
+  ready-for-review adds CodeQL, SonarCloud, ZAP, both APK builds.
+- **Plugin-resolution flake (fixed on main via #215/#217):** release and
+  CodeQL builds seed `kotlin-gradle-plugin` (every variant jar in its
+  `.module`) into a local Maven repo via
+  `.github/scripts/seed-kotlin-plugin.sh`, put it first in
+  pluginManagement, cache only `files-2.1` artifacts (never metadata
+  descriptors), and purge all descriptors on retry. ktfmt is removed
+  from the CI-only RN included build in both workflows.
+- Branch protection required-checks were **not** enabled as of 2026-12-13
+  (Owner decision pending, after checks exist) — see CI plan §4.1.
+
+## 10. Known pitfalls (do not rediscover these)
+
+- **Android/arm64 host cannot run** `pnpm run test:vitest` or tsx-based
+  mobile tests: `pnpm-workspace.yaml` overrides exclude android-arm64
+  binaries (`rollup`, `esbuild`, `lightningcss`, `@tailwindcss/oxide`).
+  Local workaround (gitignored `node_modules` only, no repo change):
+  place the `@esbuild/android-arm64` package next to esbuild — see PR
+  history. `wrangler`/`workerd` also unsupported on android/arm64: verify
+  D1 migrations with `node:sqlite` locally, wrangler only in CI.
+- **`functions/tsconfig.json`** is `composite` without `outDir` →
+  `tsc --build` emits `.js`/`.d.ts` under `functions/`; clean with
+  `git clean -fdq functions/` **only when you have no real edits there**,
+  and never combine with `git checkout -- functions/` after editing.
+- **pnpm version trap:** repo pins `pnpm@10.8.1` everywhere.
+  `minimumReleaseAge: 1440` needs pnpm ≥10.16 (currently inert).
+  Running a newer host pnpm rewrites `pnpm-lock.yaml` and drops
+  `package.json#pnpm` overrides/patches — always restore the lockfile
+  (`git checkout -- pnpm-lock.yaml`) before committing.
+- **Duplicate-constant trap:** Kotlin top-level consts in a module must be
+  declared once (the wakeword APK breakage, #214).
+- No OpenAI/GPT provider or model anywhere — runtime, presets, CI, docs.
+  (`/openai/v1` compatible-API paths for Groq/Gemini/OpenRouter are a
+  different provider and allowed; never route to a GPT-hosted model.)
+
+## 11. AI auto-knowledge — Badboy's own brain (Owner mandate, 2026-12-14)
+
+Badboy's model must always know its own current features — and learn new
+ones automatically — without anyone hand-writing prompt text per feature:
+
+- **Source of truth:** `docs/AI-SUMMARY.md` — the condensed feature list
+  written for the model (identity, "you CAN speak", chat/voice/wakeword/
+  bubble/memory/developer/integrations, settings locations, honesty rule).
+- **Generator:** `scripts/generate-feature-knowledge.mjs` turns it into
+  `functions/api/featureKnowledge.generated.ts`
+  (`FEATURE_KNOWLEDGE_SUMMARY`). **Never edit the generated file by hand** —
+  edit `AI-SUMMARY.md`, re-run the script, commit both.
+- **Injection:** both system prompts include it — ordinary chat
+  (`systemInstruction` in `functions/api/[[path]].ts`) and agentic turns
+  (`systemPrompt` in `functions/api/agenticAssistant.ts`), always before
+  the selected-language instruction (which stays last). Developer-mode
+  prompts are intentionally untouched.
+- **CI guard:** the `Feature Knowledge Sync` job in
+  `.github/workflows/required-checks.yml` regenerates the file and fails
+  on any diff, so summary and generated prompt can never drift apart.
+- **Rule for every feature PR:** if your change adds/removes a user-visible
+  capability, update `docs/AI-SUMMARY.md` + regenerate in the same PR
+  (next deploy, the model auto-knows the new feature). This file remains
+  the detailed engineering inventory; `AI-SUMMARY.md` is its machine-fed
+  twin. Keep both in the same PR or CI/review will catch the drift.
+
+## 12. How to add a feature (the loop that keeps this file true)
+
+1. Read this file + `docs/NEW-FEATURE-CHECKLIST.md` before coding.
+2. Implement on a dedicated branch; open a **draft** PR.
+3. Update the matching section above + add an Update Log row **in the
+   same PR**. Tick the PR-template checkbox. If the change is
+   user-visible, also update `docs/AI-SUMMARY.md` and regenerate
+   `functions/api/featureKnowledge.generated.ts` (§11).
+4. Report in Bangla: files inspected/changed, root cause, fix, tests
+   with real results, typecheck/build, CI separately. Owner merges.
+
+## Update Log
+
+| Date | PR | Change recorded here |
+| --- | --- | --- |
+| 2026-12-13 | #212 | CI check plan created (`docs/CI-CHECK-PLAN.md`); stale check lists corrected |
+| 2026-12-13 | #213 | Six required checks recreated (`required-checks.yml`, `.gitleaks.toml`) |
+| 2026-12-13 | #214 | Wakeword duplicate const fix (Android APK compile) |
+| 2026-12-13 | #215 | ktfmt plugin removed from release workflow included build |
+| 2026-12-13 | #216 | Groq 3-key pool for chat + voice (`groqProvider.ts`) |
+| 2026-12-13 | #204 | Chat chain timing 0/1/2s+Gemini 3s+Groq 5s; friendly fail message; wake bubble restore + live bubble status |
+| 2026-12-14 | #217 | Permanent plugin seeding (all variant jars) + Gradle cache hygiene, release + CodeQL |
+| 2026-12-14 | this PR | Knowledge base created (Owner mandate: AI auto-learns every feature) |
+| 2026-12-14 | #223 | AI auto-knowledge system (§11): AI-SUMMARY.md → generated prompt injection + CI sync job; ordinary Server AI chat is now Groq-only (§2) |
