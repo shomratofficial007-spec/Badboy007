@@ -1016,4 +1016,51 @@ describe('ChatScreen UI', () => {
       (Platform as { OS: string }).OS = originalOS;
     }
   });
+
+  it('auto-sends captured screen text when Screen Context Auto-send is enabled', async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = 'android';
+    jest.useFakeTimers();
+    const jarvisMock = jest.requireMock('@/lib/assistant/jarvis') as {
+      isScreenAwarenessEnabled: jest.Mock;
+      readVisibleScreenText: jest.Mock;
+    };
+    jarvisMock.isScreenAwarenessEnabled.mockReturnValue(true);
+    jarvisMock.readVisibleScreenText.mockResolvedValueOnce('Order #9876\nStatus: Delivered');
+    mockStreamAgenticReply.mockClear();
+
+    try {
+      await render(
+        <AssistantMockProvider initialSettings={{ screenContextAutoSend: true }}>
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+
+      await fireEvent.press(screen.getByLabelText('সব AI Tools খুলুন'));
+      await fireEvent.press(screen.getByText('Read Current Screen'));
+
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(400);
+      });
+      await waitFor(() => {
+        expect(mockStreamAgenticReply).toHaveBeenCalledWith(
+          expect.stringContaining('Order #9876\nStatus: Delivered'),
+          expect.anything(),
+          expect.anything(),
+          expect.anything(),
+          expect.anything(),
+          expect.anything(),
+          expect.anything(),
+          expect.anything(),
+          expect.anything(),
+          expect.anything(),
+        );
+        // Auto-sent text must not also remain sitting in the composer.
+        expect(screen.getByTestId('chat-input').props.value).not.toContain('Order #9876');
+      });
+    } finally {
+      jest.useRealTimers();
+      (Platform as { OS: string }).OS = originalOS;
+    }
+  });
 });
