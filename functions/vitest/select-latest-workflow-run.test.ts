@@ -203,12 +203,20 @@ describe("APK requirement scope", () => {
     }
   });
 
-  it("defers CodeQL, SonarCloud, and OWASP ZAP on drafts and runs them on ready", () => {
+  it("always reports CodeQL on PRs, and defers SonarCloud and OWASP ZAP on drafts", () => {
     const waiter = readFileSync(multiWorkflowWaiterPath, "utf8");
     expect(waiter).toContain("DRAFT_SKIP_WORKFLOW_NAMES");
     expect(waiter).toContain("deferring");
 
-    for (const workflowPath of [codeqlWorkflowPath, sonarCloudWorkflowPath, owaspWorkflowPath]) {
+    // Analyze (java-kotlin) must exist on every PR to main, drafts included.
+    // A draft gate makes the required check "not found" and blocks merge.
+    const codeql = readFileSync(codeqlWorkflowPath, "utf8");
+    expect(codeql).toContain("ready_for_review");
+    expect(codeql).toContain("including drafts");
+    expect(codeql).toContain("name: Analyze (${{ matrix.language }})");
+    expect(codeql).not.toContain("github.event.pull_request.draft == false");
+
+    for (const workflowPath of [sonarCloudWorkflowPath, owaspWorkflowPath]) {
       const workflow = readFileSync(workflowPath, "utf8");
       expect(workflow).toContain("ready_for_review");
       expect(workflow).toContain("github.event.pull_request.draft == false");
