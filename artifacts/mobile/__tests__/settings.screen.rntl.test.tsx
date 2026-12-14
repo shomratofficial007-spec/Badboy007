@@ -36,14 +36,31 @@ jest.mock('@/context/OwnerAuthContext', () => ({
   useOwnerAuth: () => ({ authenticated: true, signOut: jest.fn() }),
 }));
 jest.mock('@/components/ProviderManagerSection', () => ({ ProviderManagerSection: () => null }));
-jest.mock('@/lib/assistant/voice', () => ({
-  VOICE_LANGUAGES: [{ code: 'bn-BD', label: 'বাংলা (বাংলাদেশ)' }],
-  getAvailableSpeechVoices: jest.fn(async () => []),
-  rememberVoiceForLanguage: jest.fn((value) => value),
-  selectVoiceForLanguage: jest.fn(() => ({ preferences: {}, voiceIdentifier: null })),
-  speak: jest.fn(),
-  stopSpeaking: jest.fn(),
-}));
+jest.mock('@/lib/assistant/voice', () => {
+  const catalog = [
+    { id: 'edge:bn-BD-NabanitaNeural', edgeVoice: 'bn-BD-NabanitaNeural', language: 'bn-BD', gender: 'female', label: 'মহিলা কণ্ঠ · Nabanita' },
+    { id: 'edge:bn-BD-PradeepNeural', edgeVoice: 'bn-BD-PradeepNeural', language: 'bn-BD', gender: 'male', label: 'পুরুষ কণ্ঠ · Pradeep' },
+    { id: 'edge:en-US-AriaNeural', edgeVoice: 'en-US-AriaNeural', language: 'en-US', gender: 'female', label: 'Female · Aria' },
+    { id: 'edge:en-US-GuyNeural', edgeVoice: 'en-US-GuyNeural', language: 'en-US', gender: 'male', label: 'Male · Guy' },
+  ];
+  return {
+    VOICE_LANGUAGES: [{ code: 'bn-BD', label: 'বাংলা (বাংলাদেশ)' }],
+    BADBOY_VOICE_CATALOG: catalog,
+    badboyVoicePresetsForLanguage: jest.fn((language: string) => {
+      const base = language.toLowerCase().split(/[-_]/)[0];
+      const inGroup = catalog.filter((preset) => preset.language.toLowerCase().split(/[-_]/)[0] === base);
+      return {
+        female: inGroup.filter((preset) => preset.gender === 'female').slice(0, 3),
+        male: inGroup.filter((preset) => preset.gender === 'male').slice(0, 3),
+      };
+    }),
+    getAvailableSpeechVoices: jest.fn(async () => []),
+    rememberVoiceForLanguage: jest.fn((value) => value),
+    selectVoiceForLanguage: jest.fn(() => ({ preferences: {}, voiceIdentifier: null })),
+    speak: jest.fn(),
+    stopSpeaking: jest.fn(),
+  };
+});
 jest.mock('@/lib/assistant/api', () => ({
   streamDeveloperAnalysis: jest.fn(), streamReply: jest.fn(),
   getGithubOAuthConfig: jest.fn(async () => ({ enabled: false, clientId: null })),
