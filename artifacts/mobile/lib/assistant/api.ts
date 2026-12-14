@@ -1394,14 +1394,16 @@ export async function transcribeRecordedAudio(
 
 
 /** Request free Fish Audio speech from the server; the API key stays server-side. */
-export async function requestSpeech(text: string, language: string): Promise<Uint8Array> {
+export async function requestSpeech(text: string, language: string, voice?: string): Promise<Uint8Array> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 22_000);
   try {
     const response = await expoFetch(apiUrl('/assistant/speech'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'audio/mpeg', Authorization: await ownerAuthorizationHeader() },
-      body: JSON.stringify({ text, language }),
+      // Badboy preset voices ("edge:<EdgeVoice>") ride along as an explicit
+      // cloud voice. The worker re-validates the name before use.
+      body: JSON.stringify({ text, language, ...(voice ? { voice } : {}) }),
       signal: controller.signal,
     });
     if (!response.ok) {

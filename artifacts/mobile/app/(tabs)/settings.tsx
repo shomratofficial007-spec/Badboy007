@@ -16,7 +16,7 @@ import {
 } from 'react-native';
 import { useAssistant } from '@/context/AssistantContext';
 import { useOwnerAuth } from '@/context/OwnerAuthContext';
-import { VOICE_LANGUAGES, getAvailableSpeechVoices, rememberVoiceForLanguage, selectVoiceForLanguage, speak, stopSpeaking, type AvailableSpeechVoice } from '@/lib/assistant/voice';
+import { VOICE_LANGUAGES, rememberVoiceForLanguage, selectVoiceForLanguage, speak, stopSpeaking } from '@/lib/assistant/voice';
 import { disconnectGithubOAuth, getGithubOAuthConfig, getGithubOAuthStatus, startGithubOAuth, streamDeveloperAnalysis, streamReply } from '@/lib/assistant/api';
 import {
   addDeveloperProjectMemory,
@@ -123,8 +123,6 @@ export default function SettingsScreen() {
   const [telegramBusy, setTelegramBusy] = useState(false);
   const [telegramError, setTelegramError] = useState<string | null>(null);
   const [languageSearch, setLanguageSearch] = useState('');
-  const [availableVoices, setAvailableVoices] = useState<AvailableSpeechVoice[]>([]);
-  const [voiceListLoading, setVoiceListLoading] = useState(false);
   const [reminderTitle, setReminderTitle] = useState('');
   const [reminderBody, setReminderBody] = useState('');
   const [reminderAt, setReminderAt] = useState('');
@@ -257,13 +255,6 @@ export default function SettingsScreen() {
 
   useEffect(() => {
     let active = true;
-    setVoiceListLoading(true);
-    void getAvailableSpeechVoices()
-      .then((voices) => { if (active) setAvailableVoices(voices); })
-      .catch(() => {
-        // The voice list is optional; the default voice is used when it cannot be loaded.
-      })
-      .finally(() => { if (active) setVoiceListLoading(false); });
     hasTelegramBot().then((connected) => {
       if (active) setTelegramConnected(connected);
     }).catch(() => {
@@ -1127,8 +1118,6 @@ export default function SettingsScreen() {
         colors={colors}
         settings={settings}
         languageSearch={languageSearch}
-        availableVoices={availableVoices}
-        voiceListLoading={voiceListLoading}
         reminderTitle={reminderTitle}
         reminderBody={reminderBody}
         reminderAt={reminderAt}

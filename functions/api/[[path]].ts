@@ -788,9 +788,10 @@ async function handleSpeechRequest(request: Request, env: Env): Promise<Response
   const parsedBody = await readJsonBody(request, MAX_SPEECH_REQUEST_BYTES);
   if ("response" in parsedBody) return parsedBody.response;
 
-  const { text, language = "bn-BD" } = (parsedBody.body ?? {}) as {
+  const { text, language = "bn-BD", voice } = (parsedBody.body ?? {}) as {
     text?: unknown;
     language?: unknown;
+    voice?: unknown;
   };
 
   if (
@@ -807,7 +808,19 @@ async function handleSpeechRequest(request: Request, env: Env): Promise<Response
   }
 
   const cleanText = text.trim();
-  const selectedVoice = resolveEdgeTtsVoice(language);
+  // Badboy preset voices: an explicit Edge neural voice is honoured only
+  // when its shape is a plain Edge voice name and its language base matches
+  // the requested language. Anything else falls back to the standard map
+  // voice below — the name is interpolated into SSML, so it must never be
+  // able to break out of the voice attribute.
+  const languageBase = language.trim().replace(/_/g, "-").toLowerCase().split("-")[0];
+  const requestedVoice =
+    typeof voice === "string" &&
+    /^[a-z]{2,3}-[A-Z]{2}-[A-Za-z0-9]+Neural$/.test(voice) &&
+    voice.slice(0, 2).toLowerCase() === languageBase
+      ? voice
+      : null;
+  const selectedVoice = requestedVoice ?? resolveEdgeTtsVoice(language);
 
   // Languages without a verified Edge neural voice must use the device's
   // locale-aware TTS engine. Never silently speak them with a Bengali voice.
