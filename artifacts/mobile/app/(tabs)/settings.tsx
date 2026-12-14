@@ -446,7 +446,7 @@ export default function SettingsScreen() {
           }
         } else if (action === 'open_device_settings') {
           const settingId = res.outputData.settingId;
-          const allowedSettings = ['wifi', 'bluetooth', 'sound', 'app', 'notifications'];
+          const allowedSettings = ['wifi', 'bluetooth', 'sound', 'app', 'notifications', 'battery'];
           if (typeof settingId !== 'string' || !allowedSettings.includes(settingId)) {
             failAction('The requested Android Settings screen is not in the verified allowlist.');
             return;
@@ -907,8 +907,9 @@ export default function SettingsScreen() {
   const [activeSettingsCategory, setActiveSettingsCategory] = useState<string | null>(null);
   const [settingsSearchQuery, setSettingsSearchQuery] = useState('');
   // OAuth state is declared after activeSettingsCategory on purpose: the
-  // Node settings-screen harness overrides hooks by index (52 = the category
-  // state above), and later hooks must not shift earlier indices.
+  // Node settings-screen harness overrides hooks by index (50 = the category
+  // state above; updated when the system voice-list state was removed),
+  // and later hooks must not shift earlier indices.
   const [githubOAuthEnabled, setGithubOAuthEnabled] = useState(false);
   const [githubConnectedLogin, setGithubConnectedLogin] = useState<string | null>(null);
   // Overlay permission state also lives after the index-52 category hook (see

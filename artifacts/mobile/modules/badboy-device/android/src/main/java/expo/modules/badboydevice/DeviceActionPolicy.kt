@@ -18,6 +18,7 @@ internal object DeviceActionPolicy {
     "sound" -> android.provider.Settings.ACTION_SOUND_SETTINGS
     "app" -> android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS
     "notifications" -> android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS
+    "battery" -> android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
     else -> null
   }
 

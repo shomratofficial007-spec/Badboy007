@@ -28,7 +28,7 @@ export type SettingsVoiceSectionProps = {
   onScheduleReminder: () => void;
   onCalendarDraft: () => void;
   openAllowedApp: (id: 'youtube' | 'chrome' | 'gmail' | 'maps' | 'whatsapp' | 'telegram') => Promise<void>;
-  openDeviceSettings: (id: 'wifi' | 'bluetooth' | 'sound' | 'app') => Promise<void>;
+  openDeviceSettings: (id: 'wifi' | 'bluetooth' | 'sound' | 'app' | 'notifications' | 'battery') => Promise<void>;
 };
 
 export function SettingsVoiceSection({
@@ -107,6 +107,8 @@ export function SettingsVoiceSection({
         </ScrollView>
         <Pressable onPress={() => stopSpeaking()} style={[styles.secondaryButton, { backgroundColor: colors.secondary }]}><Feather name="square" size={13} color={colors.secondaryForeground} /><Text style={{ color: colors.secondaryForeground, fontWeight: '700' }}>নমুনা বন্ধ করুন</Text></Pressable>
         <View style={[styles.wakeCard, { backgroundColor: colors.accent }]}><Feather name="shield" size={16} color={colors.accentForeground} /><Text style={[styles.wakeText, { color: colors.accentForeground }]}>Offline wake model বর্তমানে “Hey Badboy” phrase শনাক্ত করে; “Oi/ওহে” background wake phrase হিসেবে এখনো model-এ নেই। চালাতে Voice Consent, microphone permission এবং Android 8 (API 26)+ native build দরকার। Android battery policy বা process kill হলে listener থেমে যেতে পারে; বাস্তব ফোনে পরীক্ষা প্রয়োজন।</Text></View>
+        <Pressable accessibilityRole="button" accessibilityLabel="Battery Unrestricted করুন" onPress={() => onRunDeviceAction(() => openDeviceSettings('battery'), 'Battery settings খোলা হয়েছে। Badboy-এর জন্য Unrestricted সিলেক্ট করুন।')} style={[styles.secondaryButton, { backgroundColor: colors.secondary }]}><Feather name="battery" size={15} color={colors.secondaryForeground} /><Text style={{ color: colors.secondaryForeground, fontWeight: '700' }}>Battery Unrestricted করুন</Text></Pressable>
+        <Text style={[styles.smallNote, { color: colors.mutedForeground }]}>Wake word background-এ নির্ভরযোগ্যভাবে চলার জন্য phone battery settings-এ Badboy-কে Unrestricted রাখা সবচেয়ে কাজের সমাধান।</Text>
       </View>
 
       <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border }]}>

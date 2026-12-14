@@ -66,7 +66,7 @@ class BadboyDeviceModule : Module() {
       val context = appContext.reactContext ?: throw IllegalStateException("Android context unavailable")
       val action = DeviceActionPolicy.settingsAction(settingId)
         ?: throw IllegalArgumentException("This settings screen is not allowed.")
-      val intent = if (settingId == "app") {
+      val intent = if (settingId == "app" || settingId == "battery") {
         Intent(action, Uri.parse("package:" + context.packageName))
       } else Intent(action)
       intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

@@ -407,7 +407,7 @@ test('Settings updates online AI and auto-improve independently in both directio
   ]);
 });
 
-test('Settings supports every theme choice and the default cloud voice reset', async () => {
+test('Settings supports every theme choice and the standard Badboy voice reset', async () => {
   pressables.length = 0;
   settingsUpdates.length = 0;
   await createSettingsHookHarness({ 52: 'all' })();
@@ -423,12 +423,14 @@ test('Settings supports every theme choice and the default cloud voice reset', a
     assert.deepEqual(settingsUpdates.at(-1), { theme });
   }
 
-  const cloudVoice = pressables.find((item) => item.label.includes('ডিফল্ট / Cloud voice'));
-  assert.ok(cloudVoice);
-  cloudVoice.onPress();
+  // The old single "ডিফল্ট / Cloud voice" reset row is gone: the standard
+  // Badboy female preset for the current language is the reset target now.
+  const standardVoice = pressables.find((item) => item.label.includes('মহিলা কণ্ঠ · Nabanita'));
+  assert.ok(standardVoice);
+  standardVoice.onPress();
   assert.deepEqual(settingsUpdates.at(-1), {
-    voiceIdentifier: null,
-    voiceIdentifiersByLanguage: {},
+    voiceIdentifier: 'edge:bn-BD-NabanitaNeural',
+    voiceIdentifiersByLanguage: { bn: 'edge:bn-BD-NabanitaNeural' },
   });
 });
 
@@ -487,15 +489,20 @@ function createSettingsHookHarness(initialOverrides: Record<number, unknown> = {
   // Keep the historical test fixture indices stable while the Settings screen
   // adds new state for Telegram, voice search, reminders and device controls.
   const legacyStateIndexMap: Record<number, number> = {
-    9: 10, 10: 11, 12: 19, 14: 21, 15: 22, 16: 23, 17: 24, 18: 25,
-    24: 29, 25: 30, 26: 31, 27: 32, 28: 33, 29: 34, 32: 37,
-    40: 43, 41: 44, 42: 45, 43: 46,
+    // Targets at/after the removed system voice-list states
+    // (availableVoices + voiceListLoading, removed in #223) shift by -2;
+    // 52 was the activeSettingsCategory hook, now at index 50.
+    9: 10, 10: 11, 12: 17, 14: 19, 15: 20, 16: 21, 17: 22, 18: 23,
+    24: 27, 25: 28, 26: 29, 27: 30, 28: 31, 29: 32, 32: 35,
+    40: 41, 41: 42, 42: 43, 43: 44,
+    52: 50,
   };
   const mappedOverrides: Record<number, unknown> = {};
   for (const [index, value] of Object.entries(initialOverrides)) {
     mappedOverrides[legacyStateIndexMap[Number(index)] ?? Number(index)] = value;
   }
-  if (!('52' in mappedOverrides)) mappedOverrides[52] = 'all';
+  const categoryHookIndex = legacyStateIndexMap[52] ?? 52;
+  if (!(String(categoryHookIndex) in mappedOverrides)) mappedOverrides[categoryHookIndex] = 'all';
   const slots: unknown[] = [];
   let cursor = 0;
   let effectsExecuted = false;
@@ -1074,24 +1081,26 @@ test('Settings renders verified Expert Review evidence and reports the offline g
   settings.onlineAI = true;
 });
 
-test('Settings lists and previews an installed voice matching the selected language', async () => {
+test('Settings lists and previews Badboy standard voices matching the selected language', async () => {
   resetTelegramState();
   settings.voiceLanguage = 'en-US';
   settings.voiceIdentifier = null;
-  const render = createSettingsHookHarness({
-    9: [{ identifier: 'en-US-test', name: 'English TTS voice', language: 'en-US' }],
-    10: false,
-  });
+  const render = createSettingsHookHarness({ 52: 'all' });
   const html = await render();
-  assert.match(html, /English TTS voice/);
-  pressables.find((item) => item.label.includes('English TTS voice'))?.onPress();
+  // Badboy's own preset shelf replaces the Android system voice list.
+  assert.match(html, /Female · Aria/);
+  assert.match(html, /Male · Guy/);
+  pressables.find((item) => item.label.includes('Female · Aria'))?.onPress();
   assert.deepEqual(settingsUpdates.at(-1), {
-    voiceIdentifier: 'en-US-test',
-    voiceIdentifiersByLanguage: { en: 'en-US-test' },
+    voiceIdentifier: 'edge:en-US-AriaNeural',
+    voiceIdentifiersByLanguage: { en: 'edge:en-US-AriaNeural' },
   });
-  pressables.find((item) => item.label.includes('নমুনা শুনুন: English TTS voice'))?.onPress();
-  assert.deepEqual(settingsUpdates.at(-1), { voiceIdentifier: 'en-US-test' });
+  const updatesBeforePreview = settingsUpdates.length;
+  pressables.find((item) => item.label.includes('নমুনা শুনুন: Female · Aria'))?.onPress();
+  // Preview only plays the sample; it must not change the saved selection.
+  assert.equal(settingsUpdates.length, updatesBeforePreview);
   settings.voiceLanguage = 'bn-BD';
+  settings.voiceIdentifier = 'edge:bn-BD-NabanitaNeural';
 });
 
 
