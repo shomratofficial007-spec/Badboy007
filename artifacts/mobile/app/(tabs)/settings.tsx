@@ -134,10 +134,15 @@ export default function SettingsScreen() {
 
   useEffect(() => {
     if (Platform.OS !== 'android') return;
-    const refreshScreenAwareness = () => setScreenAwarenessEnabled(isScreenAwarenessEnabled());
-    refreshScreenAwareness();
+    // Both Jarvis permissions are granted in system Settings; refresh them
+    // when the user returns to the app so the section never shows stale state.
+    const refreshJarvisPermissions = () => {
+      setScreenAwarenessEnabled(isScreenAwarenessEnabled());
+      setOverlayPermissionGranted(canDrawFloatingAssistant());
+    };
+    refreshJarvisPermissions();
     const subscription = AppState.addEventListener('change', (state) => {
-      if (state === 'active') refreshScreenAwareness();
+      if (state === 'active') refreshJarvisPermissions();
     });
     return () => subscription.remove();
   }, []);
@@ -845,6 +850,14 @@ export default function SettingsScreen() {
     }
   };
 
+  const handleGrantOverlayPermission = async () => {
+    try {
+      await openFloatingAssistantPermissionSettings();
+    } catch (cause) {
+      Alert.alert('Settings খোলা যায়নি', cause instanceof Error ? cause.message : 'Unknown error');
+    }
+  };
+
   const handleStopBubble = async () => {
     let stopError: unknown;
     try {
@@ -907,6 +920,9 @@ export default function SettingsScreen() {
   // state above), and later hooks must not shift earlier indices.
   const [githubOAuthEnabled, setGithubOAuthEnabled] = useState(false);
   const [githubConnectedLogin, setGithubConnectedLogin] = useState<string | null>(null);
+  // Overlay permission state also lives after the index-52 category hook (see
+  // above); the Jarvis AppState refresh effect near the top closes over it.
+  const [overlayPermissionGranted, setOverlayPermissionGranted] = useState(canDrawFloatingAssistant);
 
   // Deep links such as Chat's provider/model cells (?section=ai) and the
   // drawer's Developer entry (?section=developer) land directly on that
@@ -1095,10 +1111,12 @@ export default function SettingsScreen() {
           sectionCard={sectionCard}
           settings={settings}
           screenAwarenessEnabled={screenAwarenessEnabled}
+          overlayPermissionGranted={overlayPermissionGranted}
           recordSettingsSection={recordSettingsSection}
           onStartBubble={() => { void handleStartBubble(); }}
           onStopBubble={() => { void handleStopBubble(); }}
           onConfigureScreenAwareness={() => { void handleConfigureScreenAwareness(); }}
+          onGrantOverlayPermission={() => { void handleGrantOverlayPermission(); }}
         />
       ) : null}
 

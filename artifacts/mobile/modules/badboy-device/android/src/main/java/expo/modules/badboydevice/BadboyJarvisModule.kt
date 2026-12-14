@@ -92,7 +92,10 @@ class BadboyJarvisModule : Module() {
       if (!isAccessibilityServiceEnabled(context)) {
         throw SecurityException("Enable Badboy Screen Awareness in Android Accessibility settings first.")
       }
-      BadboyScreenReaderService.readCurrentScreen(context.packageName) ?: throw IllegalStateException("No readable screen is currently available.")
+      if (!BadboyScreenReaderService.isServiceConnected()) {
+        throw IllegalStateException("Badboy Screen Reader is enabled in settings, but Android has not connected the service yet. Toggle it off and back on in Accessibility settings.")
+      }
+      BadboyScreenReaderService.readCurrentScreen(context.packageName) ?: throw IllegalStateException("No readable screen text is currently available.")
     }
   }
 }

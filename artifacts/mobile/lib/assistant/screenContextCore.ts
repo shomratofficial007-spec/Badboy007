@@ -39,6 +39,10 @@ export function redactSensitiveScreenText(value: string): string {
   return redacted.replace(/__BADBOY_DATE_(\d+)__/g, (_placeholder, index: string) => preservedDates[Number(index)] ?? '');
 }
 
+export const SCREEN_CONTEXT_PROMPT_PREFIX =
+  'এই স্ক্রিনের তথ্য বিশ্লেষণ করো। সংবেদনশীল তথ্য বাদ দিয়ে প্রয়োজনীয় বিষয় ব্যাখ্যা করো:\n\n';
+export const CHAT_DRAFT_MAX_LENGTH = 4_000;
+
 export function normalizeVisibleScreenText(value: string): string {
   if (typeof value !== 'string') return '';
   const safeValue = Array.from(value).filter((character) => {
@@ -52,4 +56,15 @@ export function normalizeVisibleScreenText(value: string): string {
     .filter(Boolean);
   const unique = [...new Set(lines)];
   return unique.join('\n').slice(0, 4_500).trim();
+}
+
+/** Build a bounded Chat draft for screen-awareness context without exceeding composer limits. */
+export function buildScreenContextDraft(
+  rawScreenContext: string,
+  maxLength = CHAT_DRAFT_MAX_LENGTH,
+): string {
+  const safeContext = normalizeVisibleScreenText(rawScreenContext);
+  if (!safeContext) return '';
+  const available = Math.max(0, maxLength - SCREEN_CONTEXT_PROMPT_PREFIX.length);
+  return `${SCREEN_CONTEXT_PROMPT_PREFIX}${safeContext.slice(0, available)}`.slice(0, maxLength);
 }

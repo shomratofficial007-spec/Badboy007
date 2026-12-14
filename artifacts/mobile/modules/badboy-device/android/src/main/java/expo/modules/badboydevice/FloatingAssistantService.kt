@@ -273,11 +273,12 @@ class FloatingAssistantService : Service() {
             if (heldFor >= LONG_PRESS_MS) {
               val screenContext = BadboyScreenReaderService.readOtherAppScreen(packageName)
               if (screenContext.isNullOrBlank()) {
-                Toast.makeText(
-                  this,
-                  "No readable text. Enable Screen Awareness in Android Accessibility settings.",
-                  Toast.LENGTH_LONG,
-                ).show()
+                val hint = if (BadboyScreenReaderService.isServiceConnected()) {
+                  "No readable text found on this screen."
+                } else {
+                  "No readable text. Enable Screen Awareness in Android Accessibility settings."
+                }
+                Toast.makeText(this, hint, Toast.LENGTH_LONG).show()
               }
               openAssistant(screenContext)
             } else {

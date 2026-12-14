@@ -275,15 +275,25 @@ jest.mock('@/lib/assistant/developerData', () => ({
 }));
 
 jest.mock('@/lib/assistant/jarvis', () => ({
+  isScreenAwarenessEnabled: jest.fn(() => true),
+  openScreenAwarenessSettings: jest.fn(async () => {}),
   readVisibleScreenText: jest.fn(async () => ''),
   setFloatingAssistantStatus: jest.fn(async () => {}),
   showFloatingAssistant: jest.fn(async () => {}),
   subscribeToFloatingAssistantStop: jest.fn(() => ({ remove: jest.fn() })),
 }));
 
-jest.mock('@/lib/assistant/screenContextCore', () => ({
-  normalizeVisibleScreenText: jest.fn((value: string) => value.trim()),
-}));
+jest.mock('@/lib/assistant/screenContextCore', () => {
+  const PREFIX = 'এই স্ক্রিনের তথ্য বিশ্লেষণ করো। সংবেদনশীল তথ্য বাদ দিয়ে প্রয়োজনীয় বিষয় ব্যাখ্যা করো:\n\n';
+  return {
+    CHAT_DRAFT_MAX_LENGTH: 4000,
+    normalizeVisibleScreenText: jest.fn((value: string) => value.trim()),
+    buildScreenContextDraft: jest.fn((value: string) => {
+      const trimmed = value.trim();
+      return trimmed ? `${PREFIX}${trimmed}`.slice(0, 4000) : '';
+    }),
+  };
+});
 
 import ChatScreen from '@/app/(tabs)/index';
 
@@ -930,5 +940,80 @@ describe('ChatScreen UI', () => {
     expect(mockAssistantState.settingsUpdates).toEqual([
       { voiceLanguage: expect.any(String) },
     ]);
+  });
+
+  it('prompts to open Accessibility settings when Read Current Screen is pressed while Screen Awareness is disabled', async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = 'android';
+    const jarvisMock = jest.requireMock('@/lib/assistant/jarvis') as {
+      isScreenAwarenessEnabled: jest.Mock;
+      openScreenAwarenessSettings: jest.Mock;
+      readVisibleScreenText: jest.Mock;
+    };
+    jarvisMock.isScreenAwarenessEnabled.mockReturnValue(false);
+    const alertSpy = jest.spyOn(Alert, 'alert');
+
+    try {
+      await render(
+        <AssistantMockProvider>
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+
+      await fireEvent.press(screen.getByLabelText('সব AI Tools খুলুন'));
+      await fireEvent.press(screen.getByText('Read Current Screen'));
+
+      expect(jarvisMock.readVisibleScreenText).not.toHaveBeenCalled();
+      expect(alertSpy).toHaveBeenCalledWith(
+        'Screen Awareness চালু নেই',
+        expect.stringContaining('Badboy Screen Reader'),
+        expect.arrayContaining([
+          expect.objectContaining({ text: 'Settings খুলুন' }),
+          expect.objectContaining({ text: 'বাতিল' }),
+        ]),
+      );
+      const buttons = alertSpy.mock.calls.at(-1)?.[2] as Array<{ onPress?: () => void }>;
+      buttons?.[0]?.onPress?.();
+      expect(jarvisMock.openScreenAwarenessSettings).toHaveBeenCalledTimes(1);
+    } finally {
+      jarvisMock.isScreenAwarenessEnabled.mockReturnValue(true);
+      alertSpy.mockRestore();
+      (Platform as { OS: string }).OS = originalOS;
+    }
+  });
+
+  it('reads current screen text into composer after closing the tools modal', async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = 'android';
+    jest.useFakeTimers();
+    const jarvisMock = jest.requireMock('@/lib/assistant/jarvis') as {
+      isScreenAwarenessEnabled: jest.Mock;
+      readVisibleScreenText: jest.Mock;
+    };
+    jarvisMock.isScreenAwarenessEnabled.mockReturnValue(true);
+    jarvisMock.readVisibleScreenText.mockResolvedValueOnce('Order #1234\nStatus: Shipped');
+
+    try {
+      await render(
+        <AssistantMockProvider>
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+
+      await fireEvent.press(screen.getByLabelText('সব AI Tools খুলুন'));
+      await fireEvent.press(screen.getByText('Read Current Screen'));
+      expect(jarvisMock.readVisibleScreenText).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(400);
+      });
+      await waitFor(() => {
+        expect(jarvisMock.readVisibleScreenText).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId('chat-input').props.value).toContain('Order #1234\nStatus: Shipped');
+      });
+    } finally {
+      jest.useRealTimers();
+      (Platform as { OS: string }).OS = originalOS;
+    }
   });
 });

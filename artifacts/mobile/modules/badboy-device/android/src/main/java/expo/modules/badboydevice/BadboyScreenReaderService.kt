@@ -60,7 +60,7 @@ class BadboyScreenReaderService : AccessibilityService() {
     val allWindows = try {
       windows.toList()
     } catch (_: Exception) {
-      return null
+      return readFallbackOtherAppRoot(ownPackage)
     }
 
     try {
@@ -93,7 +93,7 @@ class BadboyScreenReaderService : AccessibilityService() {
         }
       }
     } catch (_: Exception) {
-      return null
+      // Fall back to rootInActiveWindow below when window enumeration fails.
     } finally {
       // AccessibilityWindowInfo instances returned by getWindows are recyclable.
       allWindows.forEach { window ->
@@ -105,7 +105,26 @@ class BadboyScreenReaderService : AccessibilityService() {
       }
     }
 
-    return null
+    return readFallbackOtherAppRoot(ownPackage)
+  }
+
+  private fun readFallbackOtherAppRoot(ownPackage: String): String? {
+    val activeRoot = try {
+      rootInActiveWindow
+    } catch (_: Exception) {
+      null
+    } ?: return null
+
+    val packageName = activeRoot.packageName?.toString()
+    if (packageName.isNullOrBlank() || packageName == ownPackage) {
+      try {
+        activeRoot.recycle()
+      } catch (_: Exception) {
+        // Ignore an already-released root node.
+      }
+      return null
+    }
+    return collectVisibleText(activeRoot)
   }
 
   /**
@@ -126,17 +145,19 @@ class BadboyScreenReaderService : AccessibilityService() {
         try {
           // Skip editable/password subtrees so text nested inside them is not read.
           if (!node.isPassword && !node.isEditable) {
-            val candidates = listOfNotNull(
-              node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() },
-              node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() },
-            )
+            if (node.isVisibleToUser) {
+              val candidates = listOfNotNull(
+                node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() },
+                node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() },
+              )
 
-            for (candidate in candidates) {
-              val safe = redactPrivatePatterns(candidate).take(MAX_NODE_TEXT_CHARS)
-              if (safe.isNotBlank() && seen.add(safe)) {
-                if (output.isNotEmpty()) output.append('\n')
-                output.append(safe)
-                if (output.length >= MAX_OUTPUT_CHARS) break
+              for (candidate in candidates) {
+                val safe = redactPrivatePatterns(candidate).take(MAX_NODE_TEXT_CHARS)
+                if (safe.isNotBlank() && seen.add(safe)) {
+                  if (output.isNotEmpty()) output.append('\n')
+                  output.append(safe)
+                  if (output.length >= MAX_OUTPUT_CHARS) break
+                }
               }
             }
 
@@ -223,6 +244,8 @@ class BadboyScreenReaderService : AccessibilityService() {
     private val ISO_DATE_PATTERN = Regex("\\b\\d{4}-\\d{2}-\\d{2}(?:[ T]\\d{2}:\\d{2}(?::\\d{2})?)?\\b")
     private val DATE_PLACEHOLDER_PATTERN = Regex("__BADBOY_DATE_(\\d+)__")
     @Volatile private var activeInstance: BadboyScreenReaderService? = null
+
+    fun isServiceConnected(): Boolean = activeInstance != null
 
     fun readCurrentScreen(ownPackage: String): String? =
       activeInstance?.readCurrentScreen(ownPackage)
