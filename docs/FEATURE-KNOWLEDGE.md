@@ -252,6 +252,17 @@ ones automatically — without anyone hand-writing prompt text per feature:
   (next deploy, the model auto-knows the new feature). This file remains
   the detailed engineering inventory; `AI-SUMMARY.md` is its machine-fed
   twin. Keep both in the same PR or CI/review will catch the drift.
+- **Hardcoded Badboy007 identity** (branch
+  `feat/hardcode-badboy007-identity-prompt`): the protected source
+  `prompts/badboy007-system-prompt.md` is generated into
+  `functions/api/badboy007Identity.generated.ts` by
+  `scripts/generate-identity-prompt.mjs` (identity section only — the
+  agent Permission Rules section is excluded) and injected into both
+  system prompts **after** the custom personality and before the
+  language instruction, so no personality text can override who Badboy
+  is. The `Identity Prompt Sync` CI job fails on drift. Editing the
+  protected source file itself still requires explicit Owner permission
+  and a draft PR; wiring it into runtime (this) does not edit it.
 
 ## 12. How to add a feature (the loop that keeps this file true)
 
@@ -277,3 +288,4 @@ ones automatically — without anyone hand-writing prompt text per feature:
 | 2026-12-14 | #217 | Permanent plugin seeding (all variant jars) + Gradle cache hygiene, release + CodeQL |
 | 2026-12-14 | this PR | Knowledge base created (Owner mandate: AI auto-learns every feature) |
 | 2026-12-14 | #223 | AI auto-knowledge system (§11): AI-SUMMARY.md → generated prompt injection + CI sync job; ordinary Server AI chat is now Groq-only (§2) |
+| 2026-12-14 | feat/hardcode-badboy007-identity-prompt | Protected identity prompt wired into both system prompts (generated + CI sync); runtime previously never read `prompts/badboy007-system-prompt.md` |

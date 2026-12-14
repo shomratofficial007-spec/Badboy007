@@ -314,3 +314,26 @@ jobs:
       # state in the runner's .wrangler directory, discarded after the job.
       - name: Apply all D1 migrations to an isolated local database
         run: pnpm exec wrangler d1 migrations apply badboy-agent-db --local --config wrangler.json
+
+  identity-prompt-sync:
+    name: Identity Prompt Sync
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      # The hardcoded Badboy007 identity in every system prompt is
+      # generated from the protected prompts/badboy007-system-prompt.md.
+      # Regenerating here and diffing guarantees the runtime identity can
+      # never silently drift from that source file. Editing the source
+      # file itself still requires explicit Owner permission + draft PR.
+      - name: Regenerate identity prompt and fail on drift
+        run: |
+          node scripts/generate-identity-prompt.mjs
+          git diff --exit-code -- functions/api/badboy007Identity.generated.ts
