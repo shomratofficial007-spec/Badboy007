@@ -214,6 +214,19 @@ export default function ChatScreen() {
     if (!formatted) return false;
     const existing = draftRef.current.trim();
     if (!existing || existing === formatted.trim()) {
+      // Auto-send (Settings toggle, default OFF): with an empty composer the
+      // captured context goes straight to AI. Any send rejection (busy,
+      // offline) falls back to the draft so captured text is never lost.
+      // A non-empty composer always uses the append/replace confirmation.
+      if (!existing && settings.screenContextAutoSend) {
+        setError(null);
+        void sendMessageRef.current(formatted)
+          .then((sent) => {
+            if (!sent) setDraft(formatted);
+          })
+          .catch(() => setDraft(formatted));
+        return true;
+      }
       setDraft(formatted);
       setError(null);
       Alert.alert('Screen context প্রস্তুত', 'দৃশ্যমান লেখা Chat draft-এ যোগ হয়েছে। পাঠানোর আগে দেখে নাও।');
@@ -241,7 +254,7 @@ export default function ChatScreen() {
       ],
     );
     return true;
-  }, []);
+  }, [settings.screenContextAutoSend]);
 
   useEffect(() => {
     const incoming = Array.isArray(routeParams.screen_context) ? routeParams.screen_context[0] : routeParams.screen_context;

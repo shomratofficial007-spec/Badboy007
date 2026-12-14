@@ -52,6 +52,8 @@ export interface AssistantSettings {
   autoSpeakReplies: boolean;
   wakeWordEnabled: boolean;
   floatingAssistantEnabled: boolean;
+  /** When ON, captured screen context is sent to AI directly instead of landing in the Chat draft. Default OFF. */
+  screenContextAutoSend: boolean;
   autoSubmitVoice: boolean;
   voiceLanguage: string;
   voiceIdentifier?: string | null;
@@ -95,6 +97,7 @@ export const DEFAULT_SETTINGS: AssistantSettings = {
   autoSpeakReplies: false,
   wakeWordEnabled: true,
   floatingAssistantEnabled: false,
+  screenContextAutoSend: false,
   autoSubmitVoice: true,
   voiceLanguage: 'bn-BD',
   voiceIdentifier: null,

@@ -1108,6 +1108,7 @@ export default function SettingsScreen() {
           onStopBubble={() => { void handleStopBubble(); }}
           onConfigureScreenAwareness={() => { void handleConfigureScreenAwareness(); }}
           onGrantOverlayPermission={() => { void handleGrantOverlayPermission(); }}
+          onScreenContextAutoSendChange={(value) => { void updateSettings({ screenContextAutoSend: value }); }}
         />
       ) : null}
 
