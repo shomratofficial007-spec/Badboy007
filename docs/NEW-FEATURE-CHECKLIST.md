@@ -8,6 +8,16 @@ Strict Rules and the canonical rulebook in [`CONTRIBUTING.md`](../CONTRIBUTING.m
 > explicit permission before proceeding. Never break an existing feature to make
 > a new one easier to build.
 
+## 0. Know the existing features first (mandatory, Owner mandate 2026-12-14)
+
+Before writing any code, read [`FEATURE-KNOWLEDGE.md`](FEATURE-KNOWLEDGE.md)
+end to end — it inventories every existing feature (chat chain, Groq key
+pool, voice input/output, wake word, floating bubble, memory, integrations,
+CI, and known pitfalls). Never re-build or guess at a feature that is listed
+there. Any PR that adds, changes, or removes a feature **must update
+`FEATURE-KNOWLEDGE.md` and its Update Log in the same PR** (PR template
+checkbox). This is how the next agent automatically knows the new feature.
+
 ## 1. Strict Rules (non-negotiable)
 
 1. **Never Break Existing Features.** Previously working features must keep
