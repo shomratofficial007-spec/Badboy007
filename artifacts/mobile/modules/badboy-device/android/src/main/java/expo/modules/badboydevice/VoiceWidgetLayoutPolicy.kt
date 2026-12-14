@@ -18,6 +18,7 @@ internal object VoiceWidgetLayoutPolicy {
       status.contains("বলছি") ||
       status.contains("বলছে") ||
       status.contains("ভাবছে") ||
+      status.contains("ভাবছি") ||
       status.contains("কথা লেখা হচ্ছে") ||
       status.contains("লাইভ")
   }
