@@ -158,6 +158,9 @@ export default function ChatScreen() {
     };
   }, []);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+  // Text currently being spoken in a voice turn, shown on the bubble so the
+  // user sees the reply being read aloud in background conversations.
+  const [speakingText, setSpeakingText] = useState('');
   const [wakeDetected, setWakeDetected] = useState(false);
   const [selectedLang, setSelectedLang] = useState<string>(settings.voiceLanguage);
   const [error, setError] = useState<string | null>(null);
@@ -346,14 +349,27 @@ export default function ChatScreen() {
     stopDictationRef.current?.();
     stopDictationRef.current = null;
     await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
+    // Mark the in-flight speech so the toggle equalizer keeps animating and
+    // the bubble shows "বলছি: <reply>" while the AI is actually speaking —
+    // previously voice-turn speech set no speaking state, so both froze.
+    setSpeakingMessageId('voice-reply');
+    setSpeakingText(text);
     await new Promise<void>((resolve) => {
+      let settled = false;
+      const settle = () => {
+        if (settled) return;
+        settled = true;
+        setSpeakingMessageId(null);
+        setSpeakingText('');
+        resolve();
+      };
       // Voice turns run in the background bubble by design: allow playback
       // to continue there instead of being stopped on AppState change.
       const started = speak(text, selectedLang, {
-        onDone: () => resolve(),
-        onError: () => resolve(),
+        onDone: settle,
+        onError: settle,
       }, settings.voiceIdentifier, { allowBackgroundPlayback: true });
-      if (!started) resolve();
+      if (!started) settle();
     });
   }, [selectedLang, settings.voiceIdentifier, settings.voiceOutputEnabled]);
 
@@ -1214,8 +1230,15 @@ export default function ChatScreen() {
       stopDictationRef.current?.();
       stopDictationRef.current = null;
       stopSpeaking();
+      setSpeakingMessageId(null);
+      setSpeakingText('');
       setListening(false);
       await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
+      // Manual voice off must not leave wake-word standby dead: when the
+      // wake setting is on, re-arm Hey Badboy standby immediately so the
+      // next "Hey Badboy" works without reopening anything.
+      voiceSessionActiveRef.current = true;
+      void resumeWakeWord().catch(() => undefined);
       return;
     }
 
@@ -1747,7 +1770,7 @@ export default function ChatScreen() {
       : listening
         ? 'শুনছি…'
       : speakingMessageId
-        ? 'বলছি…'
+        ? (speakingText ? `বলছি: ${speakingText}` : 'বলছি…')
         : busy
           ? 'ভাবছি…'
           : voiceSessionMode === 'wake' || voiceSessionMode === 'live'

@@ -2,7 +2,7 @@ import { Platform, PermissionsAndroid } from 'react-native';
 import { assertValidCalendarDraftInput, assertValidReminderInput } from './deviceControlPolicy';
 
 export type AllowedAppId = 'youtube' | 'chrome' | 'gmail' | 'maps' | 'whatsapp' | 'telegram';
-export type DeviceSettingsId = 'wifi' | 'bluetooth' | 'sound' | 'app' | 'notifications';
+export type DeviceSettingsId = 'wifi' | 'bluetooth' | 'sound' | 'app' | 'notifications' | 'battery';
 
 type NativeDeviceModule = {
   scheduleReminder(id: string, title: string, body: string, atMillis: number): Promise<{ id: string; scheduledAt: number; delivery: 'inexact' }>;
