@@ -6,6 +6,7 @@ import { handleDeveloperDataRequest } from "./developerData.ts";
 import { createAgentStorage, type D1Database } from "./agentStorage.ts";
 import { attemptGeminiChatFallback, getGeminiModel, transcribeAudioWithGemini } from "./geminiProvider.ts";
 import { getGroqChatModel, hasGroqApiKey, rotatedGroqApiKeys, transcribeAudioWithGroq } from "./groqProvider.ts";
+import { FEATURE_KNOWLEDGE_SUMMARY } from "./featureKnowledge.generated.ts";
 import {
   detectSelectedLanguage,
   handleAgenticAssistantRequest,
@@ -44,6 +45,7 @@ interface Env {
   GROQ_API_KEY_2?: string;
   GROQ_API_KEY_3?: string;
   GROQ_MODEL?: string;
+  GROQ_WHISPER_MODEL?: string;
   AI?: WorkersAiBinding;
   BADBOY_NATIVE_MODEL?: string;
   BADBOY_OWNER_TOKEN?: string;
@@ -440,9 +442,12 @@ function systemInstruction(personality: string, developerMode: boolean, voiceLan
   const developer =
     "Developer Mode Enabled: Assist the user in building, refining, and executing feature development for their Voice Memory Assistant. Parse feature requests across Web Development, Android App & APK Builder, Auto QA, Project Brain, and Self Development. Generate structured step-by-step development plans, detail file paths, write clean TS/TSX code, outline tests/typechecks, and guide GitHub branch & Pull Request workflows without claiming unverified PR creation or automatic production deployments.";
   const custom = personality.trim().slice(0, 1000);
+  // Auto-generated from docs/AI-SUMMARY.md (CI-enforced sync): Badboy always
+  // knows its own current feature set, including features added later.
+  const featureKnowledge = `WHAT YOU ARE AND WHAT YOU CAN DO (answer feature questions only from this; never invent features):\n${FEATURE_KNOWLEDGE_SUMMARY}`;
   // The selected-language instruction comes last so a custom personality or a
   // stale in-app language preference cannot override it.
-  return [base, formatTemporalContextForPrompt(), developerMode ? developer : "", custom, languageInstruction]
+  return [base, formatTemporalContextForPrompt(), featureKnowledge, developerMode ? developer : "", custom, languageInstruction]
     .filter(Boolean)
     .join("\n\n");
 }
@@ -481,6 +486,7 @@ async function tryGroqTranscription(options: {
   format: string;
   lang?: string;
   transcriptionPrompt?: string;
+  whisperModel?: string;
   request: Request;
 }): Promise<{ text: string; provider: "groq"; model: string } | null> {
   if (!options.groqApiKey || options.request.signal.aborted) return null;
@@ -493,6 +499,7 @@ async function tryGroqTranscription(options: {
       lang: options.lang,
       transcriptionPrompt: options.transcriptionPrompt,
       signal: upstreamAbort.signal,
+      model: options.whisperModel,
     });
     if (result.ok) {
       return { text: result.text, provider: "groq", model: result.model };
@@ -611,6 +618,7 @@ async function handleTranscriptionRequest(request: Request, env: Env): Promise<R
       format,
       lang,
       transcriptionPrompt,
+      whisperModel: env.GROQ_WHISPER_MODEL,
       request,
     });
     if (groqResult) return jsonResponse(groqResult);

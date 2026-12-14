@@ -1608,11 +1608,23 @@ export function standardBadboyVoiceForLanguage(language: string): BadboyVoicePre
 }
 
 /** Prefer free cloud TTS; fall back to the existing device/browser TTS on failure. */
+export interface SpeakOptions {
+  /**
+   * Voice-conversation turns (wake word / live bubble) legitimately run with
+   * the app in the background — the bubble is the UI. Those callers opt in
+   * here so playback is not stopped the moment the app leaves foreground.
+   * Foreground-only callers (text auto-speak, settings samples) keep the
+   * historical stop-on-background behaviour.
+   */
+  allowBackgroundPlayback?: boolean;
+}
+
 export function speak(
   text: string,
   lang = 'bn-BD',
   callbacks: SpeechLifecycleCallbacks = {},
   voiceIdentifier?: string | null,
+  options?: SpeakOptions,
 ): boolean {
   // Sanitize once before provider selection so cloud, native/local and browser TTS
   // all receive identical speech-only text while the chat's visible source stays intact.
@@ -1637,8 +1649,10 @@ export function speak(
   const cloudVoiceForText = cloudVoice && getVoiceLanguageGroup(cloudVoice) === effectiveBase ? cloudVoice : null;
   const useInstalledVoice = Boolean(voiceIdentifier) && !cloudVoice && selectedBase === effectiveBase;
   stopSpeaking();
-  // Speech playback must not continue unexpectedly after the app moves to background.
-  if (getPlatformOS() !== 'web' && getPlatformOS() !== 'node') {
+  // Speech playback must not continue unexpectedly after the app moves to
+  // background — unless this is a voice-conversation turn that explicitly
+  // allows background (bubble) playback.
+  if (!options?.allowBackgroundPlayback && getPlatformOS() !== 'web' && getPlatformOS() !== 'node') {
     try {
       const { AppState } = require('react-native') as typeof import('react-native');
       activeAppStateSubscription = AppState.addEventListener('change', (state) => {

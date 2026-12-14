@@ -652,3 +652,26 @@ test('microphone silence is reported as no-speech instead of reopening recorded 
   assert.equal(NATIVE_SILENCE_TIMEOUT_ERROR, 'no-speech');
   assert.equal(shouldFallbackToRecordedDictation(NATIVE_SILENCE_TIMEOUT_ERROR), false);
 });
+
+test('Badboy voice catalog groups female and male presets per language group', async () => {
+  const voice = await import('./voice');
+  const bn = voice.badboyVoicePresetsForLanguage('bn-BD');
+  assert.deepEqual(bn.female.map((p) => p.edgeVoice), ['bn-BD-NabanitaNeural', 'bn-IN-AnanyaNeural']);
+  assert.deepEqual(bn.male.map((p) => p.edgeVoice), ['bn-BD-PradeepNeural', 'bn-IN-BashkarNeural']);
+  const en = voice.badboyVoicePresetsForLanguage('en-US');
+  assert.equal(en.female.length, 3);
+  assert.equal(en.male.length, 3);
+  assert.equal(voice.standardBadboyVoiceForLanguage('bn-BD')?.id, 'edge:bn-BD-NabanitaNeural');
+  assert.equal(voice.standardBadboyVoiceForLanguage('en-GB')?.id, 'edge:en-US-AriaNeural');
+  assert.equal(voice.standardBadboyVoiceForLanguage('xx-YY'), null);
+  assert.equal(voice.cloudEdgeVoiceFromIdentifier('edge:bn-BD-NabanitaNeural'), 'bn-BD-NabanitaNeural');
+  assert.equal(voice.cloudEdgeVoiceFromIdentifier('bn-BD-NabanitaNeural'), null);
+  assert.equal(voice.cloudEdgeVoiceFromIdentifier('edge:../../etc/passwd'), null);
+  assert.equal(voice.cloudEdgeVoiceFromIdentifier(null), null);
+  assert.equal(voice.isBadboyVoiceIdentifier('edge:en-US-AriaNeural'), true);
+  assert.equal(voice.isBadboyVoiceIdentifier('en-US-AriaNeural'), false);
+  // Every preset id round-trips through the identifier parser.
+  for (const preset of voice.BADBOY_VOICE_CATALOG) {
+    assert.equal(voice.cloudEdgeVoiceFromIdentifier(preset.id), preset.edgeVoice);
+  }
+});
