@@ -23,3 +23,13 @@ paths = ['''artifacts/mobile/lib/assistant/screenContextCore.test\.ts''']
 description = "Public Microsoft Edge-TTS TrustedClientToken identifier (not a secret)"
 regexes = ['''const trustedToken = "6A5A[A-F0-9]{28}"''']
 regexTarget = "line"
+
+# 3. .env.example is the committed empty template (no values). The generic
+#    api-key rule fires on the empty `NAME=` assignments themselves; only
+#    value-less assignment lines in this template file are allowlisted, so a
+#    real value added here still fails the scan.
+[[allowlists]]
+description = "Empty KEY= assignments in the .env.example template (no secret values)"
+paths = ['''\.env\.example''']
+regexes = ['''^[A-Z0-9_]+=$''']
+regexTarget = "line"
