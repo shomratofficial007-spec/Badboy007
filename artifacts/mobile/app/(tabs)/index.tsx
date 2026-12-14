@@ -1,1 +1,1 @@
-export { default } from '@/components/chat/ChatScreen';
+RESTORE_FAILED_USE_MAIN
