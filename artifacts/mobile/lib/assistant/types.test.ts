@@ -17,6 +17,10 @@ test('default assistant settings preserve Badboy identity, Bangla voice and priv
   assert.equal(DEFAULT_SETTINGS.autoSpeakReplies, false);
   assert.equal(DEFAULT_SETTINGS.wakeWordEnabled, true);
   assert.equal(DEFAULT_SETTINGS.autoSubmitVoice, true);
+  // Screen-context auto-send is opt-in only; fresh installs keep the draft flow.
+  assert.equal(DEFAULT_SETTINGS.screenContextAutoSend, false);
+  assert.equal(mergeAssistantSettings({}).screenContextAutoSend, false);
+  assert.equal(mergeAssistantSettings({ screenContextAutoSend: true }).screenContextAutoSend, true);
   assert.equal(DEFAULT_SETTINGS.voiceIdentifier, null);
 });
 
