@@ -157,3 +157,41 @@ export async function resolveVoiceSubmission(
     return { status: 'failed', error };
   }
 }
+
+/** Live bubble / status-bar text for the current voice/chat turn. Pure — no React. */
+export type FloatingVoiceStatusInput = {
+  voiceStandbyOffline: boolean;
+  wakeWordEnabled: boolean;
+  voiceInputEnabled: boolean;
+  voiceProcessingConsent: boolean;
+  wakeWordReady: boolean;
+  transcribing: boolean;
+  listening: boolean;
+  liveTranscript: string;
+  speakingMessageId: string | null;
+  speakingText: string;
+  busy: boolean;
+  voiceSessionMode: VoiceConversationMode;
+};
+
+export function getFloatingVoiceStatusText(input: FloatingVoiceStatusInput): string {
+  if (input.voiceStandbyOffline) {
+    return getVoiceStandbyNotificationText(
+      input.wakeWordEnabled,
+      input.voiceInputEnabled,
+      input.voiceProcessingConsent,
+      input.wakeWordReady,
+    );
+  }
+  if (input.transcribing) return 'কথা লেখা হচ্ছে…';
+  if (input.listening && input.liveTranscript) return `শুনছি: ${input.liveTranscript}`;
+  if (input.listening) return 'শুনছি…';
+  if (input.speakingMessageId) {
+    return input.speakingText ? `বলছি: ${input.speakingText}` : 'বলছি…';
+  }
+  if (input.busy) return 'ভাবছি…';
+  if (input.voiceSessionMode === 'wake' || input.voiceSessionMode === 'live') {
+    return 'লাইভ ভয়েস চালু · কথা বলুন';
+  }
+  return 'Badboy প্রস্তুত';
+}
