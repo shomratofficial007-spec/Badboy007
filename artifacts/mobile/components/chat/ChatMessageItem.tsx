@@ -22,6 +22,8 @@ export type ChatMessageItemProps = {
   voiceOutputEnabled: boolean;
   speakingMessageId: string | null;
   onOpenYouTube: (webUrl: string, appUrl: string) => void;
+  /** Plays the YouTube query inside the app when provided; falls back to onOpenYouTube. */
+  onPlayYouTubeInApp?: (query: string) => void;
   onPlayMessage: (message: ChatMessage) => void;
   onShareMessage: (message: ChatMessage) => void;
   onExpertReview: (content: string) => void;
@@ -40,6 +42,7 @@ export function ChatMessageItem({
   voiceOutputEnabled,
   speakingMessageId,
   onOpenYouTube,
+  onPlayYouTubeInApp,
   onPlayMessage,
   onShareMessage,
   onExpertReview,
@@ -104,7 +107,13 @@ export function ChatMessageItem({
 
         {ytIntent ? (
           <Pressable
-            onPress={() => onOpenYouTube(ytIntent.url, ytIntent.appUrl)}
+            onPress={() => {
+              if (onPlayYouTubeInApp) {
+                onPlayYouTubeInApp(ytIntent.query);
+              } else {
+                onOpenYouTube(ytIntent.url, ytIntent.appUrl);
+              }
+            }}
             style={({ pressed }) => [
               styles.ytButton,
               { backgroundColor: colors.destructive, opacity: pressed ? 0.8 : 1 },

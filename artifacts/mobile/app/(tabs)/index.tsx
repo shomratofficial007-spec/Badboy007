@@ -31,7 +31,6 @@ import { ChatModal } from '@/components/chat/ChatModal';
 import { ChatWelcome } from '@/components/chat/ChatWelcome';
 import {
   cleanSongQuery,
-  getYouTubeUrls,
   isGeneralMusicRequest,
 } from '@/lib/assistant/youtube';
 import { useAssistant } from '@/context/AssistantContext';
@@ -806,7 +805,6 @@ export default function ChatScreen() {
     if (awaitingSongName) {
       setAwaitingSongName(false);
       const cleanTitle = cleanSongQuery(text);
-      const { url, appUrl } = getYouTubeUrls(cleanTitle);
       answer = {
         ...answer,
         content: `"${cleanTitle}" গানটি ইউটিউবে প্লে করা হচ্ছে...`,
@@ -821,11 +819,11 @@ export default function ChatScreen() {
         suppressAutoSpeakForNextReplyRef.current = false;
         await speakVoiceReply(answer.content, speakForced);
       }
-      // Playback handoff: open YouTube now instead of restarting voice
-      // capture first — capture would keep the mic listening in Badboy while
-      // the song plays in YouTube. The wake-word lifecycle resumes capture
-      // when the user returns to Badboy.
-      await openYouTubeUrl(url, appUrl);
+      // Playback handoff: play inside the app now instead of restarting
+      // voice capture first — capture would keep the mic listening over the
+      // song. The in-app player offers an explicit "open in YouTube app"
+      // fallback; the wake-word lifecycle resumes capture on return.
+      router.push({ pathname: '/youtube-player', params: { q: cleanTitle } } as never);
       return true;
     }
 
@@ -1759,6 +1757,9 @@ export default function ChatScreen() {
       speakingMessageId={speakingMessageId}
       onOpenYouTube={(webUrl, appUrl) => {
         void openYouTubeUrl(webUrl, appUrl);
+      }}
+      onPlayYouTubeInApp={(query) => {
+        router.push({ pathname: '/youtube-player', params: { q: query } } as never);
       }}
       onPlayMessage={(message) => {
         void playMessage(message);
