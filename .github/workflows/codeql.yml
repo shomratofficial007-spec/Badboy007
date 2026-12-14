@@ -86,7 +86,7 @@ jobs:
       # Maven repository so plugin resolution survives portal/mirror outages.
       - name: Cache Gradle plugin and dependency downloads
         if: matrix.language == 'java-kotlin'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches/modules-2/files-2.1
