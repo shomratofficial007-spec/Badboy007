@@ -150,6 +150,26 @@ mock.module(mobileModule('lib/assistant/voice'), {
       { code: 'en-US', label: 'English (US)' },
     ],
     getAvailableSpeechVoices: async () => [],
+    BADBOY_VOICE_CATALOG: [
+      { id: 'edge:bn-BD-NabanitaNeural', edgeVoice: 'bn-BD-NabanitaNeural', language: 'bn-BD', gender: 'female', label: 'মহিলা কণ্ঠ · Nabanita' },
+      { id: 'edge:bn-BD-PradeepNeural', edgeVoice: 'bn-BD-PradeepNeural', language: 'bn-BD', gender: 'male', label: 'পুরুষ কণ্ঠ · Pradeep' },
+      { id: 'edge:en-US-AriaNeural', edgeVoice: 'en-US-AriaNeural', language: 'en-US', gender: 'female', label: 'Female · Aria' },
+      { id: 'edge:en-US-GuyNeural', edgeVoice: 'en-US-GuyNeural', language: 'en-US', gender: 'male', label: 'Male · Guy' },
+    ],
+    badboyVoicePresetsForLanguage: (language: string) => {
+      const base = language.toLowerCase().split(/[-_]/)[0];
+      const catalog = [
+        { id: 'edge:bn-BD-NabanitaNeural', edgeVoice: 'bn-BD-NabanitaNeural', language: 'bn-BD', gender: 'female', label: 'মহিলা কণ্ঠ · Nabanita' },
+        { id: 'edge:bn-BD-PradeepNeural', edgeVoice: 'bn-BD-PradeepNeural', language: 'bn-BD', gender: 'male', label: 'পুরুষ কণ্ঠ · Pradeep' },
+        { id: 'edge:en-US-AriaNeural', edgeVoice: 'en-US-AriaNeural', language: 'en-US', gender: 'female', label: 'Female · Aria' },
+        { id: 'edge:en-US-GuyNeural', edgeVoice: 'en-US-GuyNeural', language: 'en-US', gender: 'male', label: 'Male · Guy' },
+      ];
+      const inGroup = catalog.filter((preset) => preset.language.toLowerCase().split(/[-_]/)[0] === base);
+      return {
+        female: inGroup.filter((preset) => preset.gender === 'female').slice(0, 3),
+        male: inGroup.filter((preset) => preset.gender === 'male').slice(0, 3),
+      };
+    },
     getVoiceLanguageGroup: (code: string) => code.toLowerCase().split(/[-_]/)[0],
     rememberVoiceForLanguage: (preferences: Record<string, string>, language: string, identifier: string | null) => {
       const next = { ...preferences };

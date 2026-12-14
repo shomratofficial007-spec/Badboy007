@@ -24,42 +24,49 @@ async function postServerChat(env: Record<string, unknown>): Promise<Response> {
   );
 }
 
-describe("server chat cross-provider fallback", () => {
-  it("switches to Gemini streaming after all OpenRouter free models return 429", async () => {
-    const attemptedModels: string[] = [];
+describe("server chat Groq-only routing", () => {
+  it("falls through to the next Groq key when the first is rate limited", async () => {
+    const attemptedKeys: string[] = [];
     let geminiCalled = false;
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
-      if (url.hostname === "openrouter.ai") {
-        attemptedModels.push(JSON.parse(String(init?.body)).model);
-        return new Response(JSON.stringify({ error: { message: "rate limited" } }), { status: 429 });
+      if (url.hostname === "api.groq.com") {
+        attemptedKeys.push(new Headers(init?.headers).get("Authorization") ?? "");
+        if (attemptedKeys.length === 1) {
+          return new Response(JSON.stringify({ error: { message: "rate limited" } }), { status: 429 });
+        }
+        return new Response(
+          'data: {"choices":[{"delta":{"content":"Groq second key"}}]}\n\ndata: [DONE]\n\n',
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
       }
       if (url.hostname === "generativelanguage.googleapis.com") {
         geminiCalled = true;
-        return new Response(
-          'data: {"candidates":[{"content":{"parts":[{"text":"Gemini fallback"}]}}]}\n\n',
-          { status: 200, headers: { "Content-Type": "text/event-stream" } },
-        );
+        throw new Error("Gemini must not be consulted by the Groq-only chat route");
       }
       throw new Error("Unexpected provider host: " + url.hostname);
     }) as typeof fetch;
 
     const response = await postServerChat({
-      OPENROUTER_API_KEY: "test-openrouter-key",
+      GROQ_API_KEY: "test-groq-key-1",
+      GROQ_API_KEY_2: "test-groq-key-2",
       GEMINI_API_KEY: "test-gemini-key",
     });
 
     expect(response.status).toBe(200);
-    expect(await response.text()).toContain("Gemini fallback");
-    expect(attemptedModels).toHaveLength(5);
-    expect(geminiCalled).toBe(true);
+    expect(await response.text()).toContain("Groq second key");
+    expect(attemptedKeys).toHaveLength(2);
+    expect(attemptedKeys[0]).not.toBe(attemptedKeys[1]);
+    expect(geminiCalled).toBe(false);
   });
 
-  it("switches from rate-limited Gemini to Groq streaming", async () => {
+  it("uses Groq directly and never consults Gemini", async () => {
+    let geminiCalled = false;
     let groqCalled = false;
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
       if (url.hostname === "generativelanguage.googleapis.com") {
+        geminiCalled = true;
         return new Response(JSON.stringify({ error: { message: "Gemini quota exceeded" } }), { status: 429 });
       }
       if (url.hostname === "api.groq.com") {
@@ -69,7 +76,7 @@ describe("server chat cross-provider fallback", () => {
         expect(body.model).toBe("qwen/qwen3.8-27b");
         expect(body.stream).toBe(true);
         return new Response(
-          'data: {"choices":[{"delta":{"content":"Groq fallback"}}]}\n\ndata: [DONE]\n\n',
+          'data: {"choices":[{"delta":{"content":"Groq direct"}}]}\n\ndata: [DONE]\n\n',
           { status: 200, headers: { "Content-Type": "text/event-stream" } },
         );
       }
@@ -82,42 +89,48 @@ describe("server chat cross-provider fallback", () => {
     });
 
     expect(response.status).toBe(200);
-    expect(await response.text()).toContain("Groq fallback");
+    expect(await response.text()).toContain("Groq direct");
+    expect(geminiCalled).toBe(false);
     expect(groqCalled).toBe(true);
   });
 
-  it("uses Gemini directly when OpenRouter is not configured", async () => {
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
-      expect(new URL(String(input)).hostname).toBe("generativelanguage.googleapis.com");
-      return new Response(
-        'data: {"candidates":[{"content":{"parts":[{"text":"Gemini direct"}]}}]}\n\n',
-        { status: 200, headers: { "Content-Type": "text/event-stream" } },
-      );
+  it("returns 503 when only Gemini is configured (Groq-only route)", async () => {
+    globalThis.fetch = vi.fn(async () => {
+      throw new Error("No provider must be called without a Groq key");
     }) as typeof fetch;
 
     const response = await postServerChat({ GEMINI_API_KEY: "test-gemini-key" });
-    expect(response.status).toBe(200);
-    expect(await response.text()).toContain("Gemini direct");
+    expect(response.status).toBe(503);
+    const payload = await response.json() as { code: string };
+    expect(payload.code).toBe("AI_NOT_CONFIGURED");
   });
 
-  it("does not retry another provider for a non-retryable Gemini request error", async () => {
-    let groqCalled = false;
+  it("tries the next Groq key after a Groq 400 from the first key", async () => {
+    let groqAttempts = 0;
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input));
-      if (url.hostname === "generativelanguage.googleapis.com") {
-        return new Response(JSON.stringify({ error: { message: "invalid request" } }), { status: 400 });
+      if (url.hostname === "api.groq.com") {
+        groqAttempts += 1;
+        if (groqAttempts === 1) {
+          return new Response(JSON.stringify({ error: { message: "invalid request" } }), { status: 400 });
+        }
+        return new Response(
+          'data: {"choices":[{"delta":{"content":"Groq recovered"}}]}\n\ndata: [DONE]\n\n',
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
       }
-      if (url.hostname === "api.groq.com") groqCalled = true;
       throw new Error("Unexpected provider host: " + url.hostname);
     }) as typeof fetch;
 
     const response = await postServerChat({
       GEMINI_API_KEY: "test-gemini-key",
-      GROQ_API_KEY: "test-groq-key",
+      GROQ_API_KEY: "test-groq-key-1",
+      GROQ_API_KEY_2: "test-groq-key-2",
     });
 
-    expect(response.status).toBe(502);
-    expect(groqCalled).toBe(false);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("Groq recovered");
+    expect(groqAttempts).toBe(2);
   });
 });
 
