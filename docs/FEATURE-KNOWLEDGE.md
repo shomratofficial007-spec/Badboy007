@@ -42,11 +42,14 @@ permission only. Owner merges by hand; agents open draft PRs only.
   `Badboy ব্যর্থ হয়েছে। আবার চেষ্টা করুন।` — never append upstream error
   text or provider names.
 - **Server AI / Worker** — `functions/api/[[path]].ts`
-  `fetchChatWithProviderFallbacks`: OpenRouter (free-model fallbacks) →
-  Gemini → Groq, switching only before any bytes reach the client.
+  `fetchChatWithProviderFallbacks`: **Groq only** (Owner decision
+  2026-12-14 — this deployment has no OpenRouter key; the three Groq
+  server keys rotate, see below), switching keys only before any
+  response bytes reach the client.
   `functions/api/agenticAssistant.ts` `buildFinalAnswerCandidates`:
-  Groq → Gemini → OpenRouter-free for ordinary turns; tool/multi-agent
-  modes still require OpenRouter.
+  Groq → Gemini → OpenRouter-free for ordinary agentic turns;
+  tool/multi-agent modes still require OpenRouter. The mobile app's
+  own provider selection/proxy routing is unchanged by this.
 - **Groq key pool (3 keys)** — `functions/api/groqProvider.ts`:
   `groqApiKeys()`, `hasGroqApiKey()`, `rotatedGroqApiKeys()`,
   `nextGroqApiKey()`. Env: `GROQ_API_KEY`, `GROQ_API_KEY_2`,
@@ -185,7 +188,9 @@ migrated on load (`types.ts`) — that migration is intentional, keep it.
   `.gitleaks.toml`), **Dependency Review** (`pnpm audit`, GHSA allowlist
   synced with `SECURITY-EXCEPTIONS.md`), **License Compliance**,
   **API Security Tests**, **Authentication Tests**,
-  **D1 Migration Validation** (local `--local` only, never production).
+  **D1 Migration Validation** (local `--local` only, never production),
+  plus **Feature Knowledge Sync** (regenerates the AI summary prompt
+  file and fails on drift — see §11).
 - Full plan + matrix: `docs/CI-CHECK-PLAN.md`. Draft PRs run fast checks;
   ready-for-review adds CodeQL, SonarCloud, ZAP, both APK builds.
 - **Plugin-resolution flake (fixed on main via #215/#217):** release and
@@ -222,12 +227,40 @@ migrated on load (`types.ts`) — that migration is intentional, keep it.
   (`/openai/v1` compatible-API paths for Groq/Gemini/OpenRouter are a
   different provider and allowed; never route to a GPT-hosted model.)
 
-## 11. How to add a feature (the loop that keeps this file true)
+## 11. AI auto-knowledge — Badboy's own brain (Owner mandate, 2026-12-14)
+
+Badboy's model must always know its own current features — and learn new
+ones automatically — without anyone hand-writing prompt text per feature:
+
+- **Source of truth:** `docs/AI-SUMMARY.md` — the condensed feature list
+  written for the model (identity, "you CAN speak", chat/voice/wakeword/
+  bubble/memory/developer/integrations, settings locations, honesty rule).
+- **Generator:** `scripts/generate-feature-knowledge.mjs` turns it into
+  `functions/api/featureKnowledge.generated.ts`
+  (`FEATURE_KNOWLEDGE_SUMMARY`). **Never edit the generated file by hand** —
+  edit `AI-SUMMARY.md`, re-run the script, commit both.
+- **Injection:** both system prompts include it — ordinary chat
+  (`systemInstruction` in `functions/api/[[path]].ts`) and agentic turns
+  (`systemPrompt` in `functions/api/agenticAssistant.ts`), always before
+  the selected-language instruction (which stays last). Developer-mode
+  prompts are intentionally untouched.
+- **CI guard:** the `Feature Knowledge Sync` job in
+  `.github/workflows/required-checks.yml` regenerates the file and fails
+  on any diff, so summary and generated prompt can never drift apart.
+- **Rule for every feature PR:** if your change adds/removes a user-visible
+  capability, update `docs/AI-SUMMARY.md` + regenerate in the same PR
+  (next deploy, the model auto-knows the new feature). This file remains
+  the detailed engineering inventory; `AI-SUMMARY.md` is its machine-fed
+  twin. Keep both in the same PR or CI/review will catch the drift.
+
+## 12. How to add a feature (the loop that keeps this file true)
 
 1. Read this file + `docs/NEW-FEATURE-CHECKLIST.md` before coding.
 2. Implement on a dedicated branch; open a **draft** PR.
 3. Update the matching section above + add an Update Log row **in the
-   same PR**. Tick the PR-template checkbox.
+   same PR**. Tick the PR-template checkbox. If the change is
+   user-visible, also update `docs/AI-SUMMARY.md` and regenerate
+   `functions/api/featureKnowledge.generated.ts` (§11).
 4. Report in Bangla: files inspected/changed, root cause, fix, tests
    with real results, typecheck/build, CI separately. Owner merges.
 
@@ -243,3 +276,4 @@ migrated on load (`types.ts`) — that migration is intentional, keep it.
 | 2026-12-13 | #204 | Chat chain timing 0/1/2s+Gemini 3s+Groq 5s; friendly fail message; wake bubble restore + live bubble status |
 | 2026-12-14 | #217 | Permanent plugin seeding (all variant jars) + Gradle cache hygiene, release + CodeQL |
 | 2026-12-14 | this PR | Knowledge base created (Owner mandate: AI auto-learns every feature) |
+| 2026-12-14 | #223 | AI auto-knowledge system (§11): AI-SUMMARY.md → generated prompt injection + CI sync job; ordinary Server AI chat is now Groq-only (§2) |
