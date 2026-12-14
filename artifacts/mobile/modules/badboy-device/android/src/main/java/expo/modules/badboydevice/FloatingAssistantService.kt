@@ -62,6 +62,7 @@ class FloatingAssistantService : Service() {
   override fun onCreate() {
     super.onCreate()
     activeInstance = this
+    pendingStatus?.let { currentStatus = it.take(120).ifBlank { DEFAULT_STATUS } }
     windowManager = getSystemService(WINDOW_SERVICE) as? WindowManager
   }
 
@@ -73,15 +74,16 @@ class FloatingAssistantService : Service() {
       } else {
         startForegroundCompat()
         when (intent?.action) {
-          ACTION_HIDE_WIDGET -> {
-            getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit().putBoolean(WIDGET_HIDDEN, true).apply()
-            hideBubble()
-          }
+          ACTION_HIDE_WIDGET -> hideAndPersistBubble()
           ACTION_SHOW_WIDGET -> {
-            getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit().putBoolean(WIDGET_HIDDEN, false).apply()
+            setWidgetHiddenPreference(false)
             if (bubble == null) showBubble()
           }
-          ACTION_UPDATE_STATUS -> updateStatus(intent.getStringExtra(EXTRA_STATUS) ?: "Badboy প্রস্তুত")
+          ACTION_UPDATE_STATUS -> {
+            val status = intent.getStringExtra(EXTRA_STATUS) ?: DEFAULT_STATUS
+            pendingStatus = status.take(120).ifBlank { DEFAULT_STATUS }
+            updateStatus(status)
+          }
           else -> {
             val hidden = getSharedPreferences(PREFERENCES, MODE_PRIVATE).getBoolean(WIDGET_HIDDEN, false)
             if (!hidden && bubble == null) showBubble()
@@ -172,15 +174,22 @@ class FloatingAssistantService : Service() {
     val rowHeightPx = (widgetHeightPx - dp(12)).coerceAtLeast(dp(50))
     bubbleView.addView(mainContent, LinearLayout.LayoutParams(0, rowHeightPx, 1f))
 
+    val stopButtonWidthPx = dp(VoiceWidgetLayoutPolicy.stopButtonWidthDp(widgetWidthDp))
+    val closeButtonWidthPx = dp(VoiceWidgetLayoutPolicy.closeButtonWidthDp(widgetWidthDp))
+
     val stopButton = TextView(this).apply {
       text = "■"
       textSize = 13f
       setTextColor(Color.rgb(255, 170, 120))
       gravity = Gravity.CENTER
       contentDescription = "Close the active voice conversation, stop recording and speech, then return to Hey Badboy standby."
-      setOnClickListener { BadboyJarvisBridge.requestVoiceStop() }
+      setOnClickListener {
+        if (!BadboyJarvisBridge.requestVoiceStop()) {
+          openAssistant(null)
+        }
+      }
     }
-    bubbleView.addView(stopButton, LinearLayout.LayoutParams(dp(24), rowHeightPx))
+    bubbleView.addView(stopButton, LinearLayout.LayoutParams(stopButtonWidthPx, rowHeightPx))
 
     val closeButton = TextView(this).apply {
       text = "×"
@@ -188,9 +197,9 @@ class FloatingAssistantService : Service() {
       setTextColor(Color.rgb(190, 210, 230))
       gravity = Gravity.CENTER
       contentDescription = "Hide floating widget without stopping the voice session."
-      setOnClickListener { hideBubble() }
+      setOnClickListener { hideAndPersistBubble() }
     }
-    bubbleView.addView(closeButton, LinearLayout.LayoutParams(dp(28), rowHeightPx))
+    bubbleView.addView(closeButton, LinearLayout.LayoutParams(closeButtonWidthPx, rowHeightPx))
 
     val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -264,11 +273,12 @@ class FloatingAssistantService : Service() {
             if (heldFor >= LONG_PRESS_MS) {
               val screenContext = BadboyScreenReaderService.readOtherAppScreen(packageName)
               if (screenContext.isNullOrBlank()) {
-                Toast.makeText(
-                  this,
-                  "No readable text. Enable Screen Awareness in Android Accessibility settings.",
-                  Toast.LENGTH_LONG,
-                ).show()
+                val hint = if (BadboyScreenReaderService.isServiceConnected()) {
+                  "No readable text found on this screen."
+                } else {
+                  "No readable text. Enable Screen Awareness in Android Accessibility settings."
+                }
+                Toast.makeText(this, hint, Toast.LENGTH_LONG).show()
               }
               openAssistant(screenContext)
             } else {
@@ -300,17 +310,12 @@ class FloatingAssistantService : Service() {
     }
   }
 
-  private var currentStatus: String = "Badboy প্রস্তুত"
+  private var currentStatus: String = DEFAULT_STATUS
 
   private fun updateStatus(status: String) {
-    currentStatus = status.take(120).ifBlank { "Badboy প্রস্তুত" }
+    currentStatus = status.take(120).ifBlank { DEFAULT_STATUS }
     statusLabel?.text = currentStatus.take(48)
-    val active = !currentStatus.contains("Offline", ignoreCase = true) && (
-      currentStatus.contains("শুনছি") ||
-      currentStatus.contains("বলছে") ||
-      currentStatus.contains("ভাবছে") ||
-      currentStatus.contains("লাইভ")
-    )
+    val active = VoiceWidgetLayoutPolicy.isActiveVoiceStatus(currentStatus)
     val logo = logoView
     if (logo != null) {
       if (active && logoAnimator?.isRunning != true) {
@@ -336,6 +341,29 @@ class FloatingAssistantService : Service() {
     }
   }
 
+  private fun setWidgetHiddenPreference(hidden: Boolean) {
+    getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit().putBoolean(WIDGET_HIDDEN, hidden).apply()
+  }
+
+  private fun hideAndPersistBubble() {
+    setWidgetHiddenPreference(true)
+    hideBubble()
+  }
+
+  private fun createAssistantIntent(uri: Uri): Intent? {
+    val viewIntent = Intent(Intent.ACTION_VIEW, uri).setPackage(packageName)
+    val baseIntent = if (viewIntent.resolveActivity(packageManager) != null) {
+      viewIntent
+    } else {
+      packageManager.getLaunchIntentForPackage(packageName)?.apply { data = uri }
+    } ?: return null
+    return baseIntent.addFlags(
+      Intent.FLAG_ACTIVITY_NEW_TASK or
+        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+        Intent.FLAG_ACTIVITY_SINGLE_TOP,
+    )
+  }
+
   private fun hideBubble() {
     logoAnimator?.cancel()
     logoAnimator = null
@@ -351,19 +379,13 @@ class FloatingAssistantService : Service() {
   }
 
   private fun openAssistant(screenContext: String?) {
-    val intent = packageManager.getLaunchIntentForPackage(packageName) ?: return
     val uriBuilder = Uri.Builder()
       .scheme("badboyai")
       .authority("jarvis")
     if (!screenContext.isNullOrBlank()) {
       uriBuilder.appendQueryParameter("screen_context", screenContext.take(MAX_SCREEN_CONTEXT_CHARS))
     }
-    intent.data = uriBuilder.build()
-    intent.addFlags(
-      Intent.FLAG_ACTIVITY_NEW_TASK or
-        Intent.FLAG_ACTIVITY_CLEAR_TOP or
-        Intent.FLAG_ACTIVITY_SINGLE_TOP,
-    )
+    val intent = createAssistantIntent(uriBuilder.build()) ?: return
     try {
       startActivity(intent)
     } catch (_: Exception) {
@@ -372,10 +394,8 @@ class FloatingAssistantService : Service() {
   }
 
   private fun buildNotification(channelId: String = "badboy_jarvis_floating"): Notification {
-    val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+    val launchIntent = createAssistantIntent(Uri.parse("badboyai://jarvis"))
     val contentIntent = launchIntent?.let {
-      it.data = Uri.parse("badboyai://jarvis")
-      it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
       PendingIntent.getActivity(
         this,
         NOTIFICATION_REQUEST_CODE,
@@ -423,7 +443,10 @@ class FloatingAssistantService : Service() {
 
   override fun onDestroy() {
     hideBubble()
-    if (activeInstance === this) activeInstance = null
+    if (activeInstance === this) {
+      activeInstance = null
+      pendingStatus = null
+    }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
       stopForeground(STOP_FOREGROUND_REMOVE)
     } else {
@@ -437,22 +460,28 @@ class FloatingAssistantService : Service() {
 
   companion object {
     @Volatile private var activeInstance: FloatingAssistantService? = null
+    @Volatile private var pendingStatus: String? = null
 
     fun hideActiveWidget() {
       val service = activeInstance ?: return
-      service.getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit().putBoolean(WIDGET_HIDDEN, true).apply()
-      service.mainHandler.post { service.hideBubble() }
+      service.mainHandler.post { service.hideAndPersistBubble() }
     }
 
     fun updateActiveStatus(status: String) {
+      val safeStatus = status.take(120).ifBlank { DEFAULT_STATUS }
+      pendingStatus = safeStatus
       val service = activeInstance ?: return
-      service.mainHandler.post { service.updateStatus(status) }
+      service.mainHandler.post { service.updateStatus(safeStatus) }
+    }
+
+    fun clearPendingStatus() {
+      pendingStatus = null
     }
 
     fun showActiveWidget(): Boolean {
       val service = activeInstance ?: return false
       service.mainHandler.post {
-        service.getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit().putBoolean(WIDGET_HIDDEN, false).apply()
+        service.setWidgetHiddenPreference(false)
         if (service.bubble == null) service.showBubble()
       }
       return true
@@ -462,6 +491,7 @@ class FloatingAssistantService : Service() {
     const val ACTION_SHOW_WIDGET = "com.badboyai.action.SHOW_FLOATING_WIDGET"
     const val ACTION_UPDATE_STATUS = "com.badboyai.action.UPDATE_FLOATING_STATUS"
     const val EXTRA_STATUS = "com.badboyai.extra.FLOATING_STATUS"
+    private const val DEFAULT_STATUS = "Badboy প্রস্তুত"
     private const val PREFERENCES = "badboy_jarvis_widget"
     private const val WIDGET_HIDDEN = "floating_widget_hidden"
     private const val NOTIFICATION_ID = 7101

@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { normalizeVisibleScreenText, redactSensitiveScreenText } from './screenContextCore';
+import {
+  buildScreenContextDraft,
+  CHAT_DRAFT_MAX_LENGTH,
+  normalizeVisibleScreenText,
+  redactSensitiveScreenText,
+  SCREEN_CONTEXT_PROMPT_PREFIX,
+} from './screenContextCore';
 
 test('normalizes whitespace and removes repeated screen labels', () => {
   assert.equal(normalizeVisibleScreenText('  Home  \nHome\n  Settings   \n'), 'Home\nSettings');
@@ -64,4 +70,14 @@ test('returns an empty string for empty screen content', () => {
 test('rejects non-string values at the runtime boundary and removes DEL controls', () => {
   assert.equal(normalizeVisibleScreenText(42 as unknown as string), '');
   assert.equal(normalizeVisibleScreenText('Before\u007fAfter'), 'BeforeAfter');
+});
+
+test('buildScreenContextDraft prefixes normalized text and respects composer maxLength', () => {
+  assert.equal(buildScreenContextDraft('   \n  '), '');
+  const shortDraft = buildScreenContextDraft('Email: user@example.com\nStatus: Active');
+  assert.equal(shortDraft, `${SCREEN_CONTEXT_PROMPT_PREFIX}Email: [email]\nStatus: Active`);
+
+  const longDraft = buildScreenContextDraft('Line '.repeat(1200));
+  assert.ok(longDraft.startsWith(SCREEN_CONTEXT_PROMPT_PREFIX));
+  assert.ok(longDraft.length <= CHAT_DRAFT_MAX_LENGTH);
 });

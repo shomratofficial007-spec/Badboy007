@@ -9,10 +9,12 @@ type Props = {
   sectionCard: any;
   settings: AssistantSettings;
   screenAwarenessEnabled: boolean;
+  overlayPermissionGranted: boolean;
   recordSettingsSection: (key: string) => (event: any) => void;
   onStartBubble: () => void;
   onStopBubble: () => void;
   onConfigureScreenAwareness: () => void;
+  onGrantOverlayPermission: () => void;
 };
 
 export function SettingsJarvisSection({
@@ -21,10 +23,12 @@ export function SettingsJarvisSection({
   sectionCard,
   settings,
   screenAwarenessEnabled,
+  overlayPermissionGranted,
   recordSettingsSection,
   onStartBubble,
   onStopBubble,
   onConfigureScreenAwareness,
+  onGrantOverlayPermission,
 }: Props) {
   return (
     <View onLayout={recordSettingsSection('jarvis')} style={[styles.section, sectionCard]}>
@@ -35,6 +39,12 @@ export function SettingsJarvisSection({
       <Text style={[styles.body, { color: colors.mutedForeground }]}>
         অন্য অ্যাপের উপর Badboy bubble দেখাবে। Bubble ট্যাপ করলে Chat খুলবে; long-press করলে অনুমোদিত Screen Awareness service থেকে দৃশ্যমান লেখা সংগ্রহ করে Chat draft-এ দেবে। কিছুই স্বয়ংক্রিয়ভাবে পাঠানো হবে না।
       </Text>
+      <Text style={[styles.label, { color: colors.foreground, marginTop: 10 }]}>Display over other apps · {overlayPermissionGranted ? 'Granted' : 'Not granted'}</Text>
+      {!overlayPermissionGranted ? (
+        <Pressable accessibilityRole="button" onPress={onGrantOverlayPermission} style={[styles.secondaryButton, { backgroundColor: colors.secondary, marginTop: 8 }]}>
+          <Feather name="smartphone" size={14} color={colors.secondaryForeground} /><Text style={{ color: colors.secondaryForeground, fontWeight: '700' }}>Grant Overlay Permission</Text>
+        </Pressable>
+      ) : null}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
         <Pressable accessibilityRole="button" onPress={onStartBubble} style={[styles.secondaryButton, { backgroundColor: colors.secondary, flexGrow: 1 }]}>
           <Feather name="circle" size={14} color={colors.secondaryForeground} /><Text style={{ color: colors.secondaryForeground, fontWeight: '700' }}>Start Bubble</Text>

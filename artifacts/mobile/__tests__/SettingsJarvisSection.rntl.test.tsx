@@ -28,14 +28,18 @@ describe('SettingsJarvisSection', () => {
         sectionCard={sectionCard}
         settings={{ floatingAssistantEnabled: true } as never}
         screenAwarenessEnabled
+        overlayPermissionGranted
         recordSettingsSection={() => jest.fn()}
         onStartBubble={onStartBubble}
         onStopBubble={onStopBubble}
         onConfigureScreenAwareness={onConfigureScreenAwareness}
+        onGrantOverlayPermission={jest.fn()}
       />,
     );
 
     expect(view.getByText('Screen Awareness · Enabled')).toBeOnTheScreen();
+    expect(view.getByText('Display over other apps · Granted')).toBeOnTheScreen();
+    expect(view.queryByText('Grant Overlay Permission')).toBeNull();
     expect(view.getByText(/Floating bubble: On/)).toBeOnTheScreen();
 
     await fireEvent.press(view.getByText('Start Bubble'));
@@ -47,6 +51,7 @@ describe('SettingsJarvisSection', () => {
   });
 
   it('renders disabled screen awareness and floating bubble state', async () => {
+    const onGrantOverlayPermission = jest.fn();
     const view = await render(
       <SettingsJarvisSection
         colors={colors}
@@ -54,14 +59,19 @@ describe('SettingsJarvisSection', () => {
         sectionCard={sectionCard}
         settings={{ floatingAssistantEnabled: false } as never}
         screenAwarenessEnabled={false}
+        overlayPermissionGranted={false}
         recordSettingsSection={() => jest.fn()}
         onStartBubble={jest.fn()}
         onStopBubble={jest.fn()}
         onConfigureScreenAwareness={jest.fn()}
+        onGrantOverlayPermission={onGrantOverlayPermission}
       />,
     );
 
     expect(view.getByText('Screen Awareness · Not enabled')).toBeOnTheScreen();
     expect(view.getByText(/Floating bubble: Off/)).toBeOnTheScreen();
+    expect(view.getByText('Display over other apps · Not granted')).toBeOnTheScreen();
+    await fireEvent.press(view.getByText('Grant Overlay Permission'));
+    expect(onGrantOverlayPermission).toHaveBeenCalledTimes(1);
   });
 });
