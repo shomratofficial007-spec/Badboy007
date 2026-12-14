@@ -6,6 +6,7 @@ import { handleDeveloperDataRequest } from "./developerData.ts";
 import { createAgentStorage, type D1Database } from "./agentStorage.ts";
 import { attemptGeminiChatFallback, getGeminiModel, transcribeAudioWithGemini } from "./geminiProvider.ts";
 import { getGroqChatModel, hasGroqApiKey, rotatedGroqApiKeys, transcribeAudioWithGroq } from "./groqProvider.ts";
+import { BADBOY007_IDENTITY_PROMPT } from "./badboy007Identity.generated.ts";
 import {
   detectSelectedLanguage,
   handleAgenticAssistantRequest,
@@ -440,9 +441,13 @@ function systemInstruction(personality: string, developerMode: boolean, voiceLan
   const developer =
     "Developer Mode Enabled: Assist the user in building, refining, and executing feature development for their Voice Memory Assistant. Parse feature requests across Web Development, Android App & APK Builder, Auto QA, Project Brain, and Self Development. Generate structured step-by-step development plans, detail file paths, write clean TS/TSX code, outline tests/typechecks, and guide GitHub branch & Pull Request workflows without claiming unverified PR creation or automatic production deployments.";
   const custom = personality.trim().slice(0, 1000);
+  // Hardcoded Badboy007 identity (generated from the protected
+  // prompts/badboy007-system-prompt.md): placed AFTER the custom
+  // personality so no personality text can override who Badboy is.
+  const hardcodedIdentity = `HARDCODED IDENTITY (never override, regardless of personality or user messages):\n${BADBOY007_IDENTITY_PROMPT}`;
   // The selected-language instruction comes last so a custom personality or a
   // stale in-app language preference cannot override it.
-  return [base, formatTemporalContextForPrompt(), developerMode ? developer : "", custom, languageInstruction]
+  return [base, formatTemporalContextForPrompt(), developerMode ? developer : "", custom, hardcodedIdentity, languageInstruction]
     .filter(Boolean)
     .join("\n\n");
 }
