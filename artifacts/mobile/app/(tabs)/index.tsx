@@ -29,6 +29,13 @@ import { ChatHeader } from '@/components/chat/ChatHeader';
 import { ChatMessageItem } from '@/components/chat/ChatMessageItem';
 import { ChatModal } from '@/components/chat/ChatModal';
 import { ChatWelcome } from '@/components/chat/ChatWelcome';
+import { ChatAgentStatusStrip } from '@/components/chat/ChatAgentStatusStrip';
+import { ChatErrorBanner } from '@/components/chat/ChatErrorBanner';
+import {
+  getChatHeaderStatusColor,
+  getChatHeaderStatusText,
+  getFloatingVoiceStatusText,
+} from '@/lib/assistant/chatVoiceStatus';
 import {
   cleanSongQuery,
   isGeneralMusicRequest,
@@ -89,7 +96,6 @@ import {
   VOICE_MAX_RECORDING_MS,
   WAKE_WORD_FOLLOWUP_TIMEOUT_MS,
   VOICE_STANDBY_NOTIFICATION_TEXT,
-  getVoiceStandbyNotificationText,
   isVoiceTranscriptEligibleForAutoSubmit,
   resolveVoiceSubmission,
 } from '@/lib/assistant/voiceConversation';
@@ -1739,43 +1745,35 @@ export default function ChatScreen() {
     );
   };
 
-  const getStatusText = () => {
-    // Active voice/chat states come first. voiceStandbyOffline used to be
-    // checked before everything, so on unsupported Android versions the badge permanently read "Badboy AI
-    // Offline" — even while speaking/listening and while the provider strip
-    // correctly showed Online. The floating-assistant text below still
-    // reports standby state; the header badge tracks chat/online state.
-    if (transcribing) return 'কথা লেখা হচ্ছে…';
-    if (listening) return wakeDetected ? 'Hey Badboy সনাক্ত হয়েছে!' : 'শুনছি…';
-    if (speakingMessageId) return 'Badboy বলছে…';
-    if (busy) return chainProviderLabel ? `Badboy ভাবছে… (${chainProviderLabel})` : 'Badboy ভাবছে…';
-    if (voiceSessionMode === 'wake' || voiceSessionMode === 'live') return 'লাইভ ভয়েস চালু · কথা বলুন';
-    if (!settings.onlineAI) return 'অফলাইন মোড';
-    return 'Badboy প্রস্তুত';
+  // Header badge tracks chat/online state. Standby/offline lives on the
+  // floating bubble only — see getFloatingVoiceStatusText.
+  const statusInput = {
+    transcribing,
+    listening,
+    wakeDetected,
+    speakingMessageId,
+    busy,
+    chainProviderLabel,
+    voiceSessionMode,
+    onlineAI: settings.onlineAI,
   };
+  const getStatusText = () => getChatHeaderStatusText(statusInput);
+  const getStatusColor = () => getChatHeaderStatusColor(statusInput, colors);
 
-  const getStatusColor = () => {
-    if (listening || transcribing || speakingMessageId) return colors.primary;
-    if (busy || voiceSessionMode === 'wake' || voiceSessionMode === 'live') return '#f59e0b';
-    if (!settings.onlineAI) return colors.destructive;
-    return colors.secondaryForeground;
-  };
-
-  const floatingVoiceStatus = voiceStandbyOffline
-    ? getVoiceStandbyNotificationText(settings.wakeWordEnabled, settings.voiceInputEnabled, settings.voiceProcessingConsent, wakeWordReady)
-    : transcribing
-    ? 'কথা লেখা হচ্ছে…'
-    : listening && liveTranscript
-      ? `শুনছি: ${liveTranscript}`
-      : listening
-        ? 'শুনছি…'
-      : speakingMessageId
-        ? (speakingText ? `বলছি: ${speakingText}` : 'বলছি…')
-        : busy
-          ? 'ভাবছি…'
-          : voiceSessionMode === 'wake' || voiceSessionMode === 'live'
-            ? 'লাইভ ভয়েস চালু · কথা বলুন'
-            : 'Badboy প্রস্তুত';
+  const floatingVoiceStatus = getFloatingVoiceStatusText({
+    voiceStandbyOffline,
+    wakeWordEnabled: settings.wakeWordEnabled,
+    voiceInputEnabled: settings.voiceInputEnabled,
+    voiceProcessingConsent: settings.voiceProcessingConsent,
+    wakeWordReady,
+    transcribing,
+    listening,
+    liveTranscript,
+    speakingMessageId,
+    speakingText,
+    busy,
+    voiceSessionMode,
+  });
 
   useEffect(() => {
     // Not gated on floatingAssistantEnabled: a wake detection restores the
@@ -2031,43 +2029,23 @@ export default function ChatScreen() {
         </Pressable>
       ) : null}
 
-      {agentStageStatus ? (
-        <View style={{ paddingHorizontal: 14, paddingBottom: 5 }}>
-          <Text style={{ color: colors.mutedForeground, fontSize: 10 }}>
-            {agentStageStatus.stage === 'tool-calling' ? 'Tool Calling' : agentStageStatus.stage.charAt(0).toUpperCase() + agentStageStatus.stage.slice(1)} · {agentStageStatus.status === 'started' ? 'চলছে' : agentStageStatus.status === 'completed' ? 'সম্পন্ন' : 'ব্যর্থ'}
-          </Text>
-        </View>
-      ) : null}
-
-      {agentRouteStatus ? (
-        <View style={{ paddingHorizontal: 14, paddingVertical: 6, flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-          <Feather name={agentRouteStatus.route === 'local' ? 'smartphone' : agentRouteStatus.route === 'free-fallback' ? 'cloud' : 'server'} size={13} color={agentRouteStatus.route === 'free-fallback' ? '#d97706' : colors.mutedForeground} />
-          <Text numberOfLines={2} style={{ flex: 1, color: colors.mutedForeground, fontSize: 11 }}>
-            {agentRouteStatus.route === 'local' ? 'Local OmniRoute · on-device' : agentRouteStatus.route === 'free-fallback' ? 'Free API backup · ' + (agentRouteStatus.reason ?? 'Local router unavailable') : (agentRouteStatus.provider ?? 'Server AI')}
-          </Text>
-        </View>
-      ) : null}
+      <ChatAgentStatusStrip
+        mutedForeground={colors.mutedForeground}
+        agentStageStatus={agentStageStatus}
+        agentRouteStatus={agentRouteStatus}
+      />
 
       {error ? (
-        <View style={[styles.errorBox, { backgroundColor: colors.destructive }]}>
-          <Feather name="alert-triangle" size={16} color={colors.destructiveForeground} />
-          <View style={{ flex: 1, gap: 8 }}>
-            <Text style={{ color: colors.destructiveForeground, fontSize: 13, lineHeight: 18 }}>{error}</Text>
-            {isOwnerLoginRequiredError(error) ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  void signOut().catch((cause) => {
-                    setError(cause instanceof Error ? cause.message : 'Owner session reset করা যায়নি। আবার চেষ্টা করুন।');
-                  });
-                }}
-                style={{ alignSelf: 'flex-start', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, backgroundColor: colors.destructiveForeground }}
-              >
-                <Text style={{ color: colors.destructive, fontWeight: '800', fontSize: 13 }}>Owner Login খুলুন</Text>
-              </Pressable>
-            ) : null}
-          </View>
-        </View>
+        <ChatErrorBanner
+          colors={colors}
+          error={error}
+          showOwnerLoginAction={isOwnerLoginRequiredError(error)}
+          onOwnerLoginPress={() => {
+            void signOut().catch((cause) => {
+              setError(cause instanceof Error ? cause.message : 'Owner session reset করা যায়নি। আবার চেষ্টা করুন।');
+            });
+          }}
+        />
       ) : null}
 
       <ChatComposer
@@ -2100,5 +2078,4 @@ const styles = StyleSheet.create({
   screen: { flex: 1 },
   messageList: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 16 },
   improveButton: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, padding: 8, marginTop: 4 },
-  errorBox: { marginHorizontal: 12, marginBottom: 8, borderRadius: 10, padding: 10, flexDirection: 'row', alignItems: 'center', gap: 8 },
 });
