@@ -90,23 +90,27 @@ describe('ChatAgentStatusStrip', () => {
     expect(screen.getByText('Free API backup · Local router unavailable')).toBeOnTheScreen();
   });
 
-  it('shows the server provider, or Server AI when the provider is missing', async () => {
-    const { rerender } = await render(
+  it('shows the server provider name', async () => {
+    await render(
       <ChatAgentStatusStrip
         mutedForeground="#aaa"
         agentStageStatus={null}
         agentRouteStatus={{ route: 'worker', provider: 'Groq' }}
       />,
     );
-    expect(screen.getByText('Groq')).toBeOnTheScreen();
 
-    rerender(
+    expect(screen.getByText('Groq')).toBeOnTheScreen();
+  });
+
+  it('falls back to Server AI when the worker provider is missing', async () => {
+    await render(
       <ChatAgentStatusStrip
         mutedForeground="#aaa"
         agentStageStatus={null}
         agentRouteStatus={{ route: 'worker' }}
       />,
     );
+
     expect(screen.getByText('Server AI')).toBeOnTheScreen();
   });
 });
