@@ -59,10 +59,12 @@ export type ScreenContextKeepPolicy = 'head' | 'tail';
  * multi -> tail-keep, single -> head-keep; the naming reflects producer
  * count, not the keep side.
  *
- * Breaking change: links produced before provenance was required (bookmark,
- * notification or shared URLs carrying a previous, differently named policy
- * param, or none at all) are not compatible — missing screen_context_type
- * means the consumer drops the context loud instead of guessing.
+ * Breaking change: links produced before `screen_context_type` provenance
+ * was required (e.g. saved bookmarks, notifications, or shared URLs
+ * carrying the legacy `screen_context_keep` param or no provenance param)
+ * are no longer compatible — missing/invalid `screen_context_type` causes
+ * the Chat consumer to drop the context loud with a warning instead of
+ * guessing a keep policy (no migration shim is kept).
  */
 export type ScreenContextProvenance = 'multi' | 'single';
 
@@ -143,8 +145,31 @@ export function buildScreenContextDraft(
     ? Math.max(0, Math.floor(options?.reservedLength ?? 0))
     : 0;
   const available = Math.max(0, maxLength - reserved - SCREEN_CONTEXT_PROMPT_PREFIX.length);
+  if (available <= 0) return '';
   const kept = options?.keep === 'tail'
     ? safeContext.slice(Math.max(0, safeContext.length - available))
     : safeContext.slice(0, available);
   return `${SCREEN_CONTEXT_PROMPT_PREFIX}${kept}`.slice(0, Math.max(0, maxLength - reserved));
+}
+
+/**
+ * Append screen-awareness context to an existing Chat draft without exceeding
+ * `maxLength`. Reserves the `\n\n` separator only when joining two non-empty
+ * texts; returns the trimmed existing text unchanged when the incoming context
+ * is empty or no budget remains for any context characters.
+ */
+export function appendScreenContextToDraft(
+  currentDraft: string,
+  rawScreenContext: string,
+  maxLength = CHAT_DRAFT_MAX_LENGTH,
+  keep: ScreenContextKeepPolicy = 'tail',
+): string {
+  const existingText = typeof currentDraft === 'string' ? currentDraft.trim() : '';
+  const separatorLength = existingText ? 2 : 0;
+  const appended = buildScreenContextDraft(rawScreenContext, maxLength, {
+    keep,
+    reservedLength: existingText.length + separatorLength,
+  });
+  if (!appended) return existingText;
+  return existingText ? `${existingText}\n\n${appended}` : appended;
 }

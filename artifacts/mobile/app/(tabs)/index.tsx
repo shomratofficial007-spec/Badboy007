@@ -85,6 +85,7 @@ import {
   subscribeToFloatingAssistantStop,
 } from '@/lib/assistant/jarvis';
 import {
+  appendScreenContextToDraft,
   buildScreenContextDraft,
   CHAT_DRAFT_MAX_LENGTH,
   resolveScreenContextKeepPolicy,
@@ -264,20 +265,12 @@ export default function ChatScreen() {
         {
           text: 'শেষে যোগ করুন',
           onPress: () => {
-            // Combined budget: the user's existing text is reserved whole;
-            // the incoming context gets only the remaining space and keeps
-            // its newest tail instead of being cut at the end.
-            setDraft((current) => {
-              const existingText = current.trim();
-              // Separator is reserved (and inserted) only when joining texts;
-              // with empty existing text the context gets the full budget.
-              const appended = buildScreenContextDraft(rawContext, CHAT_DRAFT_MAX_LENGTH, {
-                keep: 'tail',
-                reservedLength: existingText ? existingText.length + 2 : 0,
-              });
-              if (!appended) return existingText;
-              return existingText ? `${existingText}\n\n${appended}` : appended;
-            });
+            // Combined budget: the user's existing text is reserved whole; the
+            // incoming context gets only the remaining space and applies the
+            // call-site keepPolicy explicitly ('head' for single, 'tail' for multi).
+            setDraft((current) =>
+              appendScreenContextToDraft(current, rawContext, CHAT_DRAFT_MAX_LENGTH, keepPolicy),
+            );
             setError(null);
           },
         },

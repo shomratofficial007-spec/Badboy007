@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  appendScreenContextToDraft,
   buildScreenContextDraft,
   CHAT_DRAFT_MAX_LENGTH,
   computeScreenContextBudget,
@@ -139,6 +140,45 @@ test('separator is reserved only when joining: empty user text keeps the full bu
     reservedLength: 2,
   });
   assert.equal(withSeparatorReserved.length, CHAT_DRAFT_MAX_LENGTH - 2);
+});
+
+test('appendScreenContextToDraft handles all 4 (userText x context) separator combos and full-draft boundary', () => {
+  const fullContext = `${'a'.repeat(3_000)}\n${'z'.repeat(1_400)}`;
+  const fullUser = 'u'.repeat(CHAT_DRAFT_MAX_LENGTH);
+
+  // 1. empty user text + full context -> full budget, no leading separator
+  const emptyUserFullContext = appendScreenContextToDraft('   \n  ', fullContext);
+  assert.equal(emptyUserFullContext.length, CHAT_DRAFT_MAX_LENGTH);
+  assert.ok(emptyUserFullContext.startsWith(SCREEN_CONTEXT_PROMPT_PREFIX));
+  assert.ok(!emptyUserFullContext.startsWith('\n\n'));
+  assert.ok(emptyUserFullContext.endsWith('z'));
+
+  // 2. empty user text + empty context -> empty string, no separator
+  assert.equal(appendScreenContextToDraft('  \t ', '  \n '), '');
+
+  // 3. full/non-empty user text + empty context -> existing trimmed text only, no trailing separator
+  assert.equal(appendScreenContextToDraft(`  ${fullUser}  `, '   \n '), fullUser);
+  assert.equal(appendScreenContextToDraft('  hello draft  ', ''), 'hello draft');
+
+  // 4a. full user text + full context -> existing text kept intact, no separator or truncated prefix
+  assert.equal(appendScreenContextToDraft(fullUser, fullContext), fullUser);
+
+  // 4b. near-full user text where remaining budget cannot fit prefix + >=1 context char -> kept intact
+  const nearFullUser = 'u'.repeat(CHAT_DRAFT_MAX_LENGTH - SCREEN_CONTEXT_PROMPT_PREFIX.length);
+  assert.equal(appendScreenContextToDraft(nearFullUser, fullContext), nearFullUser);
+
+  // 4c. partial user text + full context -> separator reserved and joined within CHAT_DRAFT_MAX_LENGTH
+  const partialUser = 'u'.repeat(1_000);
+  const joinedTail = appendScreenContextToDraft(partialUser, fullContext, CHAT_DRAFT_MAX_LENGTH, 'tail');
+  assert.equal(joinedTail.length, CHAT_DRAFT_MAX_LENGTH);
+  assert.ok(joinedTail.startsWith(`${partialUser}\n\n${SCREEN_CONTEXT_PROMPT_PREFIX}`));
+  assert.ok(joinedTail.endsWith('z'));
+
+  // 4d. partial user text + full context with explicit 'head' -> retains head, clips tail
+  const joinedHead = appendScreenContextToDraft(partialUser, fullContext, CHAT_DRAFT_MAX_LENGTH, 'head');
+  assert.equal(joinedHead.length, CHAT_DRAFT_MAX_LENGTH);
+  assert.ok(joinedHead.startsWith(`${partialUser}\n\n${SCREEN_CONTEXT_PROMPT_PREFIX}a`));
+  assert.ok(!joinedHead.includes('z'));
 });
 
 test('reserved length keeps user text plus appended context within the draft limit', () => {
