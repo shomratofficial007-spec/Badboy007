@@ -286,34 +286,13 @@ jest.mock('@/lib/assistant/jarvis', () => ({
 }));
 
 jest.mock('@/lib/assistant/screenContextCore', () => {
-  const PREFIX = 'এই স্ক্রিনের তথ্য বিশ্লেষণ করো। সংবেদনশীল তথ্য বাদ দিয়ে প্রয়োজনীয় বিষয় ব্যাখ্যা করো:\n\n';
+  const actual = jest.requireActual('@/lib/assistant/screenContextCore') as typeof import('@/lib/assistant/screenContextCore');
   return {
-    CHAT_DRAFT_MAX_LENGTH: 4000,
-    SCREEN_CONTEXT_PROMPT_PREFIX: PREFIX,
-    resolveScreenContextKeepPolicy: jest.fn((value: string | string[] | undefined) => {
-      const resolved = Array.isArray(value) ? value[0] : value;
-      return resolved === 'multi' ? 'tail' : resolved === 'single' ? 'head' : null;
-    }),
-    normalizeVisibleScreenText: jest.fn((value: string) => value.trim()),
-    buildScreenContextDraft: jest.fn((value: string) => {
-      const trimmed = value.trim();
-      return trimmed ? `${PREFIX}${trimmed}`.slice(0, 4000) : '';
-    }),
-    appendScreenContextToDraft: jest.fn(
-      (current: string, value: string, maxLength = 4000, keep: 'head' | 'tail' = 'tail') => {
-        const existing = current.trim();
-        const trimmed = value.trim();
-        if (!trimmed) return existing;
-        const reserved = existing ? existing.length + 2 : 0;
-        const available = Math.max(0, maxLength - reserved - PREFIX.length);
-        if (available <= 0) return existing;
-        const kept = keep === 'tail'
-          ? trimmed.slice(Math.max(0, trimmed.length - available))
-          : trimmed.slice(0, available);
-        const draft = `${PREFIX}${kept}`.slice(0, Math.max(0, maxLength - reserved));
-        return existing ? `${existing}\n\n${draft}` : draft;
-      },
-    ),
+    ...actual,
+    resolveScreenContextKeepPolicy: jest.fn(actual.resolveScreenContextKeepPolicy),
+    normalizeVisibleScreenText: jest.fn(actual.normalizeVisibleScreenText),
+    buildScreenContextDraft: jest.fn(actual.buildScreenContextDraft),
+    appendScreenContextToDraft: jest.fn(actual.appendScreenContextToDraft),
   };
 });
 
@@ -1170,8 +1149,8 @@ describe('ChatScreen UI', () => {
     }) as never);
 
     try {
-      const existingDraft = 'u'.repeat(3_870);
-      const rawContext = `HEAD_TITLE_KEEP_${'x'.repeat(200)}_TAIL_CLIP_END`;
+      const existingDraft = 'u'.repeat(3_500);
+      const rawContext = `HEAD_KEEP_${'x'.repeat(500)}_TAIL_CLIP`;
       const screenView = await render(
         <AssistantMockProvider>
           <ChatScreen />
@@ -1203,8 +1182,8 @@ describe('ChatScreen UI', () => {
       const nextValue = screen.getByTestId('chat-input').props.value as string;
       expect(nextValue.length).toBeLessThanOrEqual(4000);
       expect(nextValue.startsWith(`${existingDraft}\n\n`)).toBe(true);
-      expect(nextValue).toContain('HEAD_TITLE_KEEP_');
-      expect(nextValue).not.toContain('TAIL_CLIP_END');
+      expect(nextValue).toContain('HEAD_KEEP');
+      expect(nextValue).not.toContain('TAIL_CLIP');
     } finally {
       alertSpy.mockRestore();
     }
@@ -1223,8 +1202,8 @@ describe('ChatScreen UI', () => {
     }) as never);
 
     try {
-      const existingDraft = 'u'.repeat(3_870);
-      const rawContext = `HEAD_OLDEST_CLIP_${'x'.repeat(200)}_TAIL_NEWEST_KEEP`;
+      const existingDraft = 'u'.repeat(3_500);
+      const rawContext = `HEAD_CLIP_${'x'.repeat(500)}_TAIL_KEEP`;
       const screenView = await render(
         <AssistantMockProvider>
           <ChatScreen />
@@ -1256,8 +1235,8 @@ describe('ChatScreen UI', () => {
       const nextValue = screen.getByTestId('chat-input').props.value as string;
       expect(nextValue.length).toBeLessThanOrEqual(4000);
       expect(nextValue.startsWith(`${existingDraft}\n\n`)).toBe(true);
-      expect(nextValue).toContain('TAIL_NEWEST_KEEP');
-      expect(nextValue).not.toContain('HEAD_OLDEST_CLIP_');
+      expect(nextValue).toContain('TAIL_KEEP');
+      expect(nextValue).not.toContain('HEAD_CLIP');
     } finally {
       alertSpy.mockRestore();
     }
