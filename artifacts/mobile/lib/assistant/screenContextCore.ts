@@ -43,6 +43,28 @@ export const SCREEN_CONTEXT_PROMPT_PREFIX =
   'এই স্ক্রিনের তথ্য বিশ্লেষণ করো। সংবেদনশীল তথ্য বাদ দিয়ে প্রয়োজনীয় বিষয় ব্যাখ্যা করো:\n\n';
 export const CHAT_DRAFT_MAX_LENGTH = 4_000;
 
+/**
+ * Which end of an over-budget screen context survives truncation.
+ * - 'head': the beginning (a single snapshot's top-of-screen lines).
+ * - 'tail': the end (the newest capture of a chronological multi-capture
+ *   context, or the latest lines of an oversized capture).
+ */
+export type ScreenContextKeepPolicy = 'head' | 'tail';
+
+/**
+ * Single place that converts the Chat draft limit into the space available
+ * for screen-context text: total limit minus the prompt prefix (measured at
+ * runtime, never hardcoded) minus anything already reserved in the draft
+ * (e.g. the user's own typed message and separators when appending).
+ * All limits here are JS string lengths (UTF-16 code units), which is what
+ * the composer's maxLength/slicing enforces; provider token limits are a
+ * separate API-side concern handled at send time.
+ */
+export function computeScreenContextBudget(reservedLength = 0): number {
+  const reserved = Number.isFinite(reservedLength) ? Math.max(0, Math.floor(reservedLength)) : 0;
+  return Math.max(0, CHAT_DRAFT_MAX_LENGTH - SCREEN_CONTEXT_PROMPT_PREFIX.length - reserved);
+}
+
 export function normalizeVisibleScreenText(value: string): string {
   if (typeof value !== 'string') return '';
   const safeValue = Array.from(value).filter((character) => {
@@ -58,13 +80,33 @@ export function normalizeVisibleScreenText(value: string): string {
   return unique.join('\n').slice(0, 4_500).trim();
 }
 
-/** Build a bounded Chat draft for screen-awareness context without exceeding composer limits. */
+export type ScreenContextDraftOptions = {
+  /** Which end survives when the context exceeds the budget. Default 'head'. */
+  keep?: ScreenContextKeepPolicy;
+  /** Length already used in the draft (user text + separators) to reserve. */
+  reservedLength?: number;
+};
+
+/**
+ * Build a bounded Chat draft for screen-awareness context without exceeding
+ * composer limits. `keep: 'tail'` preserves the newest end (chronological
+ * monitoring context); the default 'head' preserves a single snapshot's
+ * first lines. When `reservedLength` is given, the result is shortened so
+ * prefix + context + reserved still fits within maxLength.
+ */
 export function buildScreenContextDraft(
   rawScreenContext: string,
   maxLength = CHAT_DRAFT_MAX_LENGTH,
+  options?: ScreenContextDraftOptions,
 ): string {
   const safeContext = normalizeVisibleScreenText(rawScreenContext);
   if (!safeContext) return '';
-  const available = Math.max(0, maxLength - SCREEN_CONTEXT_PROMPT_PREFIX.length);
-  return `${SCREEN_CONTEXT_PROMPT_PREFIX}${safeContext.slice(0, available)}`.slice(0, maxLength);
+  const reserved = Number.isFinite(options?.reservedLength)
+    ? Math.max(0, Math.floor(options?.reservedLength ?? 0))
+    : 0;
+  const available = Math.max(0, maxLength - reserved - SCREEN_CONTEXT_PROMPT_PREFIX.length);
+  const kept = options?.keep === 'tail'
+    ? safeContext.slice(Math.max(0, safeContext.length - available))
+    : safeContext.slice(0, available);
+  return `${SCREEN_CONTEXT_PROMPT_PREFIX}${kept}`.slice(0, Math.max(0, maxLength - reserved));
 }

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   buildScreenContextDraft,
   CHAT_DRAFT_MAX_LENGTH,
+  computeScreenContextBudget,
   normalizeVisibleScreenText,
   redactSensitiveScreenText,
   SCREEN_CONTEXT_PROMPT_PREFIX,
@@ -80,4 +81,84 @@ test('buildScreenContextDraft prefixes normalized text and respects composer max
   const longDraft = buildScreenContextDraft('Line '.repeat(1200));
   assert.ok(longDraft.startsWith(SCREEN_CONTEXT_PROMPT_PREFIX));
   assert.ok(longDraft.length <= CHAT_DRAFT_MAX_LENGTH);
+});
+
+test('computeScreenContextBudget subtracts prefix and reserved length at runtime', () => {
+  const available = computeScreenContextBudget();
+  assert.equal(available, CHAT_DRAFT_MAX_LENGTH - SCREEN_CONTEXT_PROMPT_PREFIX.length);
+  assert.ok(available > 0);
+  assert.equal(computeScreenContextBudget(0), available);
+  assert.equal(computeScreenContextBudget(1_000), available - 1_000);
+  assert.equal(computeScreenContextBudget(-50), available);
+  assert.equal(computeScreenContextBudget(Number.NaN), available);
+  assert.equal(computeScreenContextBudget(CHAT_DRAFT_MAX_LENGTH + 1), 0);
+});
+
+test('draft boundary at available-1 / available / available+1 for head and tail policies', () => {
+  const available = computeScreenContextBudget();
+  const under = 'a'.repeat(available - 1);
+  assert.equal(buildScreenContextDraft(under).length, CHAT_DRAFT_MAX_LENGTH - 1);
+  assert.equal(buildScreenContextDraft('a'.repeat(available)).length, CHAT_DRAFT_MAX_LENGTH);
+
+  const over = `${'a'.repeat(available)}Z`;
+  const headDraft = buildScreenContextDraft(over);
+  assert.equal(headDraft.length, CHAT_DRAFT_MAX_LENGTH);
+  assert.ok(!headDraft.includes('Z'));
+
+  const tailDraft = buildScreenContextDraft(over, CHAT_DRAFT_MAX_LENGTH, { keep: 'tail' });
+  assert.equal(tailDraft.length, CHAT_DRAFT_MAX_LENGTH);
+  assert.ok(tailDraft.endsWith('Z'));
+  assert.ok(tailDraft.startsWith(SCREEN_CONTEXT_PROMPT_PREFIX));
+});
+
+test('reserved length keeps user text plus appended context within the draft limit', () => {
+  const userText = 'u'.repeat(1_000);
+  const reserved = userText.length + 2; // "\n\n" separator
+  const appended = buildScreenContextDraft('b'.repeat(5_000), CHAT_DRAFT_MAX_LENGTH, {
+    keep: 'tail',
+    reservedLength: reserved,
+  });
+  assert.ok(appended.length > 0);
+  assert.ok(`${userText}\n\n${appended}`.length <= CHAT_DRAFT_MAX_LENGTH);
+  assert.ok(appended.endsWith('b'));
+});
+
+test('normalizeVisibleScreenText is idempotent, including redaction placeholders', () => {
+  const cases = [
+    'Email: user@example.com\nPhone: +1 (415) 555-2671\nOTP: 123456',
+    'Password: hunter2\nAccount Number: 123456789012\nIBAN: GB29NWBK6016133190185',
+    'call 4155550132 or mail a@b.co',
+    'OTP: [code]\nPassword: [redacted]\n[email] [phone/account number]',
+    'https://x.test/?access_token=private-token&key=abc',
+    'Meeting: 2026-11-20 04:30\nবাংলা লাইন\nবাংলা লাইন',
+    '  spaced   out  \n\nlines\nlines',
+  ];
+  for (const input of cases) {
+    const once = normalizeVisibleScreenText(input);
+    assert.equal(normalizeVisibleScreenText(once), once);
+    assert.equal(normalizeVisibleScreenText(normalizeVisibleScreenText(once)), once);
+  }
+});
+
+test('Bangla-heavy context stays within the JS-length composer limit', () => {
+  // Sized above the draft budget but below normalize's 4,500-char cap, which
+  // bounds a single normalized text before the draft policy applies.
+  const lines: string[] = [];
+  let total = 0;
+  for (let index = 0; total < 4_300; index += 1) {
+    const line = `বাংলা স্ক্রিন লাইন নম্বর ${index} এবং কিছু লেখা`;
+    lines.push(line);
+    total += line.length + 1;
+  }
+  const bangla = lines.join('\n');
+  assert.ok(bangla.length > computeScreenContextBudget());
+  assert.ok(bangla.length < 4_500);
+  const lastMarker = `বাংলা স্ক্রিন লাইন নম্বর ${lines.length - 1}`;
+
+  const headDraft = buildScreenContextDraft(bangla);
+  assert.ok(headDraft.length <= CHAT_DRAFT_MAX_LENGTH);
+  assert.ok(headDraft.includes('বাংলা স্ক্রিন লাইন নম্বর 0'));
+  const tailDraft = buildScreenContextDraft(bangla, CHAT_DRAFT_MAX_LENGTH, { keep: 'tail' });
+  assert.ok(tailDraft.length <= CHAT_DRAFT_MAX_LENGTH);
+  assert.ok(tailDraft.includes(lastMarker));
 });
