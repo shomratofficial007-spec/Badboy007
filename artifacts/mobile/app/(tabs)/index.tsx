@@ -84,7 +84,11 @@ import {
   showFloatingAssistant,
   subscribeToFloatingAssistantStop,
 } from '@/lib/assistant/jarvis';
-import { buildScreenContextDraft, CHAT_DRAFT_MAX_LENGTH } from '@/lib/assistant/screenContextCore';
+import {
+  buildScreenContextDraft,
+  CHAT_DRAFT_MAX_LENGTH,
+  type ScreenContextKeepPolicy,
+} from '@/lib/assistant/screenContextCore';
 import {
   shouldAutoSubmitVoiceTranscript,
   shouldAutoSpeakTextReply,
@@ -126,7 +130,10 @@ export default function ChatScreen() {
   const responsiveScale = getResponsiveScale(windowWidth);
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const routeParams = useLocalSearchParams<{ screen_context?: string | string[] }>();
+  const routeParams = useLocalSearchParams<{
+    screen_context?: string | string[];
+    screen_context_keep?: string | string[];
+  }>();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerModal, setDrawerModal] = useState<'search' | 'history' | 'options' | 'newChat' | 'tools' | null>(null);
   const [chatSearch, setChatSearch] = useState('');
@@ -218,8 +225,11 @@ export default function ChatScreen() {
   });
   if (wakeWordLifecycleRef.current === null) wakeWordLifecycleRef.current = wakeWordLifecycle;
 
-  const applyScreenContextDraft = useCallback((rawContext: string): boolean => {
-    const formatted = buildScreenContextDraft(rawContext);
+  // Default 'head' keeps a single snapshot's first lines (live/manual
+  // capture). Chronological multi-capture context (Settings monitoring send)
+  // passes 'tail' via the deep link so the newest capture survives.
+  const applyScreenContextDraft = useCallback((rawContext: string, keepPolicy: ScreenContextKeepPolicy = 'head'): boolean => {
+    const formatted = buildScreenContextDraft(rawContext, CHAT_DRAFT_MAX_LENGTH, { keep: keepPolicy });
     if (!formatted) return false;
     const existing = draftRef.current.trim();
     if (!existing || existing === formatted.trim()) {
@@ -249,7 +259,17 @@ export default function ChatScreen() {
         {
           text: 'শেষে যোগ করুন',
           onPress: () => {
-            setDraft((current) => `${current.trim()}\n\n${formatted}`.slice(0, CHAT_DRAFT_MAX_LENGTH));
+            // Combined budget: the user's existing text is reserved whole;
+            // the incoming context gets only the remaining space and keeps
+            // its newest tail instead of being cut at the end.
+            setDraft((current) => {
+              const existingText = current.trim();
+              const appended = buildScreenContextDraft(rawContext, CHAT_DRAFT_MAX_LENGTH, {
+                keep: 'tail',
+                reservedLength: existingText.length + 2,
+              });
+              return appended ? `${existingText}\n\n${appended}` : existingText;
+            });
             setError(null);
           },
         },
@@ -268,13 +288,16 @@ export default function ChatScreen() {
   useEffect(() => {
     const incoming = Array.isArray(routeParams.screen_context) ? routeParams.screen_context[0] : routeParams.screen_context;
     if (!incoming) return;
-    if (!applyScreenContextDraft(incoming)) return;
+    const keepParam = Array.isArray(routeParams.screen_context_keep)
+      ? routeParams.screen_context_keep[0]
+      : routeParams.screen_context_keep;
+    if (!applyScreenContextDraft(incoming, keepParam === 'tail' ? 'tail' : 'head')) return;
     void Promise.resolve()
       .then(() => router.replace('/(tabs)' as never))
       .catch((cause) => {
         console.warn('Could not clear the Jarvis deep-link route:', cause);
       });
-  }, [applyScreenContextDraft, routeParams.screen_context, router]);
+  }, [applyScreenContextDraft, routeParams.screen_context, routeParams.screen_context_keep, router]);
 
   useEffect(() => { setSelectedLang(settings.voiceLanguage); }, [settings.voiceLanguage]);
   useEffect(() => {

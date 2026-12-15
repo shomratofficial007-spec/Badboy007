@@ -56,7 +56,7 @@ import {
   openScreenAwarenessSettings,
 } from '@/lib/assistant/jarvis';
 import {
-  buildMonitoringContextText,
+  buildMonitoringContextTextDetailed,
   type ScreenMonitoringStatus,
 } from '@/lib/assistant/screenMonitoringCore';
 
@@ -886,12 +886,29 @@ export default function SettingsScreen() {
   const handleSendMonitoringCaptures = async () => {
     try {
       const captures = await readScreenMonitoringCaptures();
-      const text = buildMonitoringContextText(captures);
-      if (!text) {
+      const result = buildMonitoringContextTextDetailed(captures);
+      if (!result.text) {
         Alert.alert('কোনো capture নেই', 'Monitoring চালু করে কিছু capture হলে তবেই Chat-এ পাঠানো যাবে।');
         return;
       }
-      router.push({ pathname: '/(tabs)', params: { screen_context: text } } as never);
+      // Chronological multi-capture context: Chat must keep the newest tail.
+      const openChat = () => {
+        router.push({
+          pathname: '/(tabs)',
+          params: { screen_context: result.text, screen_context_keep: 'tail' },
+        } as never);
+      };
+      if (result.droppedCount > 0 || result.clipped) {
+        // Never silently drop/clip: tell the user how much was sent.
+        Alert.alert(
+          'Capture পাঠানো হচ্ছে',
+          `${result.totalUsableCount}টি capture-এর মধ্যে ${result.keptCount}টি Chat-এ পাঠানো হয়েছে।` +
+            (result.clipped ? ' সর্বশেষ capture-টি Chat-এর limit অনুযায়ী ক্লিপ করা হয়েছে।' : ''),
+          [{ text: 'ঠিক আছে', onPress: openChat }],
+        );
+        return;
+      }
+      openChat();
     } catch (cause) {
       Alert.alert('Captures পাঠানো যায়নি', cause instanceof Error ? cause.message : 'Unknown error');
     }
