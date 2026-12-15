@@ -1331,13 +1331,23 @@ export async function searchAgentMemory(
   }).slice(0, 10);
 }
 
+/**
+ * Client transcription timeout. The Worker enforces a 45s total provider
+ * budget (`TRANSCRIPTION_TOTAL_BUDGET_MS`) so multi-provider fallback can
+ * finish before this client deadline; keep this value comfortably above it.
+ */
+export const TRANSCRIPTION_TIMEOUT_MS = 60_000;
+
+/** Single timeout budget for one cloud speech request (includes abort). */
+export const SPEECH_REQUEST_TIMEOUT_MS = 22_000;
+
 export async function transcribeAudio(
   audioBase64: string,
   format: string,
   language = '',
 ): Promise<string> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 30_000);
+  const timeout = setTimeout(() => controller.abort(), TRANSCRIPTION_TIMEOUT_MS);
   try {
     const response = await expoFetch(apiUrl('/assistant/transcribe'), {
       method: 'POST',
@@ -1396,8 +1406,10 @@ export async function transcribeRecordedAudio(
 /** Request free Fish Audio speech from the server; the API key stays server-side. */
 export async function requestSpeech(text: string, language: string, voice?: string): Promise<Uint8Array> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 22_000);
-  try {
+  let timedOut = false;
+  let timeout: ReturnType<typeof setTimeout> | null = null;
+  const timeoutError = () => new Error('Speech generation timed out. Use the device speech engine and try again.');
+  const run = async (): Promise<Uint8Array> => {
     const response = await expoFetch(apiUrl('/assistant/speech'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'audio/mpeg', Authorization: await ownerAuthorizationHeader() },
@@ -1413,11 +1425,21 @@ export async function requestSpeech(text: string, language: string, voice?: stri
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (!bytes.length) throw new Error('Speech service returned an empty audio file.');
     return bytes;
+  };
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+      reject(timeoutError());
+    }, SPEECH_REQUEST_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([run(), timeoutPromise]);
   } catch (error) {
-    if (controller.signal.aborted) throw new Error('Speech generation timed out. Use the device speech engine and try again.');
+    if (timedOut || controller.signal.aborted) throw timeoutError();
     throw error;
   } finally {
-    clearTimeout(timeout);
+    if (timeout) clearTimeout(timeout);
   }
 }
 

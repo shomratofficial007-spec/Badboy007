@@ -523,6 +523,43 @@ test('cloud TTS failure falls back to the device voice using the selected langua
 });
 
 
+test('stopping active speech notifies onStopped once and never reports completion', async () => {
+  reset();
+  const voice = await voicePromise;
+  const events: string[] = [];
+  assert.equal(voice.speak('হ্যালো Badboy', 'bn-BD', {
+    onDone: () => events.push('done'),
+    onError: () => events.push('error'),
+    onStopped: () => events.push('stopped'),
+  }), true);
+  await flush();
+  assert.ok(nativeTtsOptions);
+  voice.stopSpeaking();
+  voice.stopSpeaking();
+  assert.deepEqual(events, ['stopped']);
+});
+
+test('a new utterance settles the previous one with onStopped before it starts', async () => {
+  reset();
+  const voice = await voicePromise;
+  const events: string[] = [];
+  assert.equal(voice.speak('প্রথম বার্তা', 'bn-BD', {
+    onDone: () => events.push('first-done'),
+    onStopped: () => events.push('first-stopped'),
+  }), true);
+  await flush();
+  assert.equal(voice.speak('দ্বিতীয় বার্তা', 'bn-BD', {
+    onDone: () => events.push('second-done'),
+    onStopped: () => events.push('second-stopped'),
+  }), true);
+  await flush();
+  assert.deepEqual(events, ['first-stopped']);
+  assert.equal(nativeTtsText, 'দ্বিতীয় বার্তা');
+  nativeTtsOptions.onDone();
+  voice.stopSpeaking();
+  assert.deepEqual(events, ['first-stopped', 'second-done']);
+});
+
 test('native transcript selection prefers the highest-confidence Bengali alternative', async () => {
   reset();
   const voice = await voicePromise;

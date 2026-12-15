@@ -189,6 +189,15 @@ describe('SettingsVoiceSection', () => {
     expect(rendered.getByText('ফোনে Reminder সেট করুন')).toBeOnTheScreen();
   });
 
+  it('explains wake-word Android version support and background restore limits', async () => {
+    const { view } = renderSection();
+    const rendered = await view;
+
+    expect(rendered.getByText(/সব সমর্থিত Android সংস্করণে অ্যাপ foreground-এ খুললে Hey Badboy আবার চালু হয়/)).toBeOnTheScreen();
+    expect(rendered.getByText(/reboot বা background auto-restore OS policy ও ডিভাইসভেদে সীমিত হতে পারে/)).toBeOnTheScreen();
+    expect(rendered.getByText(/Android 8 \(API 26\)\+/)).toBeOnTheScreen();
+  });
+
   it('shows Bangla voice status and runs Test Voice without failing silently', async () => {
     const { runVoiceSelfTest } = require('@/lib/assistant/voiceSelfTest');
     const { view } = renderSection();

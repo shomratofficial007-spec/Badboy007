@@ -7,9 +7,15 @@
 - Does not delete existing features, dependencies, or files.
 
 ## Important platform boundary
+The app supports Android 7.0+ (API 24 and above) and all new behavior must be compatible with every supported Android version using version-gated APIs and graceful fallbacks. The wake-word listener itself requires Android 8+ (API 26+) and gates its service/notification setup accordingly.
 Wake-word matching runs on recognized transcript text; it is not an always-on acoustic wake-word engine. The current `dictateOnce` session is finite and the existing code documents foreground-only behavior. Android audio background flags alone do not keep recognition alive after the app is backgrounded or the screen is locked.
 
 Reliable lock-screen/background wake-word operation needs a purpose-built Android native foreground service with a visible ongoing notification, correct microphone foreground-service permissions/types, lifecycle/restart handling, battery-optimization considerations, and physical-device testing. This PR does **not** claim that feature is complete or that Android permits silent/hidden always-on listening. Keep listening user-initiated and permission-based.
+
+## Wake-word reboot and background restore limits
+- The wake-word engine and boot receiver require Android 8 (API 26) or newer; the app itself supports Android 7.0+ (API 24+). Service, foreground-service type, and notification handling are version-gated so the listener works across Android versions and device brands where the wake-word feature is offered.
+- The boot receiver requests a best-effort restore after reboot or app update when wake word was enabled and microphone permission is still granted, but the OS may refuse it. Newer Android releases enforce stricter background foreground-service and microphone service-start limits (including from `BOOT_COMPLETED`), so auto-restore after reboot/background is **not guaranteed** on every device and must not be reported as verified without device-specific testing.
+- Start failures are caught and reported through the bridge error state (no process crash). Opening the app in the foreground still resumes the wake-word listener through the in-app lifecycle on all supported Android versions; that foreground resume is separate from reboot/background auto-restore.
 
 ## Required validation before APK sign-off
 1. Run repository CI, mobile tests, typecheck, and Android APK workflow.

@@ -60,6 +60,7 @@ export function runVoiceSelfTest(options: {
     sample.language,
     {
       onDone: () => options.onStatus('ok', 'টেস্ট সফল — কণ্ঠ শোনা গেছে।'),
+      onStopped: () => options.onStatus('failed', 'ভয়েস টেস্ট বাতিল হয়েছে।'),
       onError: (err) =>
         options.onStatus(
           'failed',

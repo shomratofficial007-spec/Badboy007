@@ -213,6 +213,13 @@ const MAX_SPEECH_REQUEST_BYTES = 64 * 1024;
 // Base64 expands audio by roughly 4/3. Keep the existing 6 MB encoded-audio
 // contract plus a small allowance for JSON metadata.
 const MAX_TRANSCRIPTION_REQUEST_BYTES = 6_100_000;
+/**
+ * Total Worker time budget shared by all transcription provider attempts.
+ * The mobile client timeout (`TRANSCRIPTION_TIMEOUT_MS`) stays above this so
+ * provider fallback cannot outlive the client request.
+ */
+export const TRANSCRIPTION_TOTAL_BUDGET_MS = 45_000;
+const TRANSCRIPTION_ATTEMPT_TIMEOUT_MS = 30_000;
 
 type JsonBodyReadResult =
   | { body: unknown }
@@ -383,9 +390,10 @@ async function tryGroqTranscription(options: {
   transcriptionPrompt?: string;
   whisperModel?: string;
   request: Request;
+  timeoutMs?: number;
 }): Promise<{ text: string; provider: "groq"; model: string } | null> {
   if (!options.groqApiKey || options.request.signal.aborted) return null;
-  const upstreamAbort = createUpstreamAbortSignal(options.request);
+  const upstreamAbort = createUpstreamAbortSignal(options.request, options.timeoutMs);
   try {
     const result = await transcribeAudioWithGroq({
       apiKey: options.groqApiKey,
@@ -415,9 +423,10 @@ async function tryGeminiTranscription(options: {
   format: string;
   lang?: string;
   request: Request;
+  timeoutMs?: number;
 }): Promise<{ text: string; provider: "gemini"; model: string } | null> {
   if (!options.geminiApiKey || options.request.signal.aborted) return null;
-  const upstreamAbort = createUpstreamAbortSignal(options.request);
+  const upstreamAbort = createUpstreamAbortSignal(options.request, options.timeoutMs);
   try {
     const result = await transcribeAudioWithGemini({
       apiKey: options.geminiApiKey,
@@ -488,25 +497,41 @@ async function handleTranscriptionRequest(request: Request, env: Env): Promise<R
   // Keep the language-specific transcription guidance isolated and directly testable.
   const transcriptionPrompt = buildTranscriptionPrompt(lang);
 
+  // Every provider attempt shares one total budget so multiple Gemini/Groq
+  // fallbacks cannot outlive the client's transcription timeout.
+  const deadline = Date.now() + TRANSCRIPTION_TOTAL_BUDGET_MS;
+  const nextAttemptTimeoutMs = (): number | null => {
+    if (request.signal.aborted) return null;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return null;
+    return Math.min(TRANSCRIPTION_ATTEMPT_TIMEOUT_MS, remaining);
+  };
+
   // Gemini multimodal audio transcribes colloquial Bangladeshi Bengali with much
   // lower word-error rates than Whisper; prefer it for Bengali when configured,
   // while keeping Groq Whisper primary for other languages or when Gemini is absent.
   const preferGeminiFirst = lang === "bn" && Boolean(geminiApiKey);
   if (preferGeminiFirst) {
-    const geminiResult = await tryGeminiTranscription({
-      geminiApiKey,
-      geminiModel: env.GEMINI_MODEL,
-      audioBase64,
-      format,
-      lang,
-      request,
-    });
-    if (geminiResult) return jsonResponse(geminiResult);
+    const timeoutMs = nextAttemptTimeoutMs();
+    if (timeoutMs !== null) {
+      const geminiResult = await tryGeminiTranscription({
+        geminiApiKey,
+        geminiModel: env.GEMINI_MODEL,
+        audioBase64,
+        format,
+        lang,
+        request,
+        timeoutMs,
+      });
+      if (geminiResult) return jsonResponse(geminiResult);
+    }
   }
 
   // Try each configured Groq key in turn (rotated start per request), so one
   // rate-limited Whisper key falls through to the next independent key.
   for (const groqApiKey of groqKeys) {
+    const timeoutMs = nextAttemptTimeoutMs();
+    if (timeoutMs === null) break;
     const groqResult = await tryGroqTranscription({
       groqApiKey,
       audioBase64,
@@ -515,21 +540,25 @@ async function handleTranscriptionRequest(request: Request, env: Env): Promise<R
       transcriptionPrompt,
       whisperModel: env.GROQ_WHISPER_MODEL,
       request,
+      timeoutMs,
     });
     if (groqResult) return jsonResponse(groqResult);
-    if (request.signal.aborted) break;
   }
 
   if (!preferGeminiFirst && geminiApiKey) {
-    const geminiResult = await tryGeminiTranscription({
-      geminiApiKey,
-      geminiModel: env.GEMINI_MODEL,
-      audioBase64,
-      format,
-      lang,
-      request,
-    });
-    if (geminiResult) return jsonResponse(geminiResult);
+    const timeoutMs = nextAttemptTimeoutMs();
+    if (timeoutMs !== null) {
+      const geminiResult = await tryGeminiTranscription({
+        geminiApiKey,
+        geminiModel: env.GEMINI_MODEL,
+        audioBase64,
+        format,
+        lang,
+        request,
+        timeoutMs,
+      });
+      if (geminiResult) return jsonResponse(geminiResult);
+    }
   }
 
   // Do not spend another provider request after the mobile client has cancelled.
@@ -538,6 +567,13 @@ async function handleTranscriptionRequest(request: Request, env: Env): Promise<R
       code: "TRANSCRIPTION_CANCELLED",
       error: "Speech transcription was cancelled by the client.",
     }, 499);
+  }
+
+  if (nextAttemptTimeoutMs() === null) {
+    return jsonResponse({
+      code: "TRANSCRIPTION_TIMEOUT",
+      error: "Speech transcription timed out. Try again.",
+    }, 504);
   }
 
   // No third whisper fallback: transcription runs on Groq Whisper
@@ -572,6 +608,12 @@ function resolveEdgeTtsVoice(language?: string): string | null {
   if (EDGE_TTS_VOICE_MAP[normalized]) return EDGE_TTS_VOICE_MAP[normalized];
   const langBase = normalized.split("-")[0];
   return EDGE_TTS_VOICE_MAP[langBase] ?? null;
+}
+
+/** Derive the BCP-47 SSML language tag from a validated Edge voice name. */
+function getEdgeVoiceSsmlLanguage(voice: string): string {
+  const match = /^([a-z]{2,3}-[A-Z]{2})-[A-Za-z0-9]+Neural$/.exec(voice);
+  return match?.[1] ?? "en-US";
 }
 
 /**
@@ -616,8 +658,9 @@ async function synthesizeEdgeTts(text: string, voice: string): Promise<Uint8Arra
         .replace(/"/g, "&quot;")
         .replace(/'/g, "&apos;");
       const reqId = "req-" + Date.now().toString(16);
+      const ssmlLanguage = getEdgeVoiceSsmlLanguage(voice);
       const ssml =
-        `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-US">` +
+        `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${ssmlLanguage}">` +
         `<voice name="${voice}">${escaped}</voice>` +
         `</speak>`;
       const ssmlMsg =

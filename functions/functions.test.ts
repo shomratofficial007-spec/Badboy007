@@ -1,5 +1,5 @@
 import assert from "node:assert";
-import test from "node:test";
+import test, { mock } from "node:test";
 import "./qa/transcriptionWer.test.ts";
 // Node ESM imports require .js extension when pointing to typescript files
 import worker, { handleApiRequest } from "./api/[[path]].ts";
@@ -643,6 +643,72 @@ test("onRequestPost - transcribe recovers via Groq when Gemini throws a network 
     assert.strictEqual(json.provider, "groq");
     assert.strictEqual(json.text, "নেটওয়ার্ক রিকভারি");
   } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("onRequestPost - transcribe shares one total provider budget and times out before the client deadline", async () => {
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  let abortedCalls = 0;
+
+  mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  try {
+    globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+      fetchCalls += 1;
+      return new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        const fail = () => {
+          abortedCalls += 1;
+          reject(new Error("upstream timed out"));
+        };
+        if (signal?.aborted) fail();
+        else signal?.addEventListener("abort", fail, { once: true });
+      });
+    }) as typeof globalThis.fetch;
+
+    const flush = async () => {
+      for (let turn = 0; turn < 5; turn += 1) {
+        await Promise.resolve();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      await Promise.resolve();
+    };
+
+    const pending = onRequestPost({
+      request: new Request("https://example.com/api/assistant/transcribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          audioBase64: Buffer.from("test-audio-bytes").toString("base64"),
+          format: "m4a",
+          language: "bn-BD",
+        }),
+      }),
+      env: {
+        GEMINI_API_KEY: "test-gemini-key",
+        GROQ_API_KEY: "groq-1",
+        GROQ_API_KEY_2: "groq-2",
+        GROQ_API_KEY_3: "groq-3",
+      },
+    } as any);
+
+    await flush();
+    assert.strictEqual(fetchCalls, 1, "Gemini-first attempt starts immediately");
+    mock.timers.tick(30_000);
+    await flush();
+    assert.strictEqual(fetchCalls, 2, "one Groq fallback still starts inside the shared budget");
+    mock.timers.tick(15_000);
+    await flush();
+
+    const response = await pending;
+    assert.strictEqual(response.status, 504);
+    const json = (await response.json()) as any;
+    assert.strictEqual(json.code, "TRANSCRIPTION_TIMEOUT");
+    assert.strictEqual(fetchCalls, 2, "remaining Groq keys do not start after the total budget expires");
+    assert.strictEqual(abortedCalls, 2);
+  } finally {
+    mock.timers.reset();
     globalThis.fetch = originalFetch;
   }
 });

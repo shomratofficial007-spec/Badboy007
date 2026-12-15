@@ -376,6 +376,7 @@ export default function DeveloperChatScreen() {
     setSpeakingMessageId(message.id);
     const started = speak(message.content, settings.voiceLanguage ?? 'bn-BD', {
       onDone: () => setSpeakingMessageId(null),
+      onStopped: () => setSpeakingMessageId(null),
       onError: () => {
         setSpeakingMessageId(null);
         setError('উত্তরটি শোনানো যায়নি। আবার চেষ্টা করুন।');

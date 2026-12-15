@@ -1364,6 +1364,12 @@ export interface SpeechLifecycleCallbacks {
   onStart?: () => void;
   onDone?: () => void;
   onError?: (error: unknown) => void;
+  /**
+   * Called once when an active utterance is interrupted by stopSpeaking(),
+   * including when a new speak() replaces the previous one. Without this,
+   * callers awaiting speech completion stayed pending forever after Stop.
+   */
+  onStopped?: () => void;
 }
 
 /** Bound playback watchdogs while allowing longer assistant replies to finish. */
@@ -1419,6 +1425,7 @@ let activeCloudFile: { delete: () => void; uri: string } | null = null;
 let activeWebAudio: HTMLAudioElement | null = null;
 let activeWebAudioUrl: string | null = null;
 let activeSpeechCleanup: (() => void) | null = null;
+let activeSpeechStoppedSettle: (() => void) | null = null;
 let speechRunId = 0;
 
 export function shouldStopSpeechWhenAppLeavesForeground(state: string): boolean {
@@ -1664,7 +1671,6 @@ export function speak(
   let settled = false;
   let localWatchdog: ReturnType<typeof setTimeout> | null = null;
   let cloudWatchdog: ReturnType<typeof setTimeout> | null = null;
-  let requestWatchdog: ReturnType<typeof setTimeout> | null = null;
   const playbackTimeout = getSpeechPlaybackTimeoutMs(clean.length);
   const isCurrent = () => runId === speechRunId;
   const clearWatchdogs = () => {
@@ -1672,7 +1678,6 @@ export function speak(
     if (cloudWatchdog) clearTimeout(cloudWatchdog);
     localWatchdog = null;
     cloudWatchdog = null;
-    // Keep the request timeout alive after Stop so an unabortable fetch still settles.
   };
   activeSpeechCleanup = clearWatchdogs;
   const cleanup = () => {
@@ -1681,7 +1686,18 @@ export function speak(
     releaseCloudPlayback();
     releaseWebPlayback();
     if (activeSpeechCleanup === clearWatchdogs) activeSpeechCleanup = null;
+    if (activeSpeechStoppedSettle === settleStopped) activeSpeechStoppedSettle = null;
   };
+  function settleStopped(): void {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    try {
+      callbacks.onStopped?.();
+    } catch {
+      // A caller callback must never break stopSpeaking cleanup for newer speech.
+    }
+  }
   const finish = () => {
     if (settled || !isCurrent()) return;
     settled = true;
@@ -1694,6 +1710,7 @@ export function speak(
     cleanup();
     callbacks.onError?.(error);
   };
+  activeSpeechStoppedSettle = settleStopped;
 
   const speakLocally = () => {
     if (!isCurrent() || settled) return;
@@ -1745,21 +1762,10 @@ export function speak(
         return;
       }
       // Lazy-load Expo-only modules so Node-based voice unit tests can import this file.
+      // requestSpeech owns the single cloud timeout/abort so there is no second
+      // competing watchdog with a different deadline or error message.
       const { requestSpeech } = require('./api') as typeof import('./api');
-      // A stalled free TTS provider must not leave the UI in a permanent speaking state.
-      const timeout = new Promise<never>((_resolve, reject) => {
-        requestWatchdog = setTimeout(
-          () => reject(new Error('Cloud speech request timed out.')),
-          23000,
-        );
-      });
-      let bytes: Uint8Array;
-      try {
-        bytes = await Promise.race([requestSpeech(clean, effectiveLang, cloudVoiceForText ?? undefined), timeout]);
-      } finally {
-        if (requestWatchdog) clearTimeout(requestWatchdog);
-        requestWatchdog = null;
-      }
+      const bytes = await requestSpeech(clean, effectiveLang, cloudVoiceForText ?? undefined);
       if (!isCurrent() || settled) return;
       if (typeof window !== 'undefined' && getPlatformOS() === 'web') {
         const audioBuffer = bytes.buffer.slice(
@@ -1808,6 +1814,11 @@ export function speak(
 }
 
 export function stopSpeaking(): void {
+  // Capture and settle the active utterance exactly once. Callers awaiting a
+  // speak() promise (for example a voice-turn reply or transcription turn)
+  // must not stay pending after Stop or when a new utterance replaces it.
+  const settleStopped = activeSpeechStoppedSettle;
+  activeSpeechStoppedSettle = null;
   // Invalidate pending network requests and delayed playback callbacks.
   speechRunId += 1;
   activeSpeechCleanup?.();
@@ -1829,6 +1840,13 @@ export function stopSpeaking(): void {
       window.speechSynthesis.cancel();
     } catch {
       // Ignore
+    }
+  }
+  if (settleStopped) {
+    try {
+      settleStopped();
+    } catch {
+      // Ignore callback errors from a stopped utterance.
     }
   }
 }

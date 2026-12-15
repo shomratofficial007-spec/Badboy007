@@ -110,6 +110,9 @@ const VOICE_RECORDING_OPTIONS = {
   isMeteringEnabled: true,
 };
 
+/** Failed recordings stay in cache only long enough for an in-app retry. */
+const VOICE_RETRY_TTL_MS = 5 * 60 * 1000;
+
 function newMessage(role: ChatMessage['role'], content = ''): ChatMessage {
   return {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -170,6 +173,7 @@ export default function ChatScreen() {
   const [wakeDetected, setWakeDetected] = useState(false);
   const [selectedLang, setSelectedLang] = useState<string>(settings.voiceLanguage);
   const [error, setError] = useState<string | null>(null);
+  const [pendingVoiceRetryUri, setPendingVoiceRetryUri] = useState<string | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<AgenticAttachmentInput[]>([]);
   const [attachmentBusy, setAttachmentBusy] = useState(false);
   const [agentRouteStatus, setAgentRouteStatus] = useState<AgentRouteStatus | null>(null);
@@ -196,6 +200,8 @@ export default function ChatScreen() {
   // One-shot timer that retries the failed native turn through the recorded
   // path; stopping the session must cancel it so it cannot open the microphone.
   const forceRecordedRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingVoiceRetryUriRef = useRef<string | null>(null);
+  const pendingVoiceRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const speechDetectedRef = useRef(false);
   const lastVoiceActivityAtRef = useRef(0);
   const voiceActivityFramesRef = useRef(0);
@@ -343,6 +349,40 @@ export default function ChatScreen() {
     ]).start();
   }, [listening, audioRecorderState.metering, barAnim1, barAnim2, barAnim3, barAnim4, corePulse]);
 
+  const releasePendingVoiceRetryFile = useCallback(() => {
+    if (pendingVoiceRetryTimerRef.current) {
+      clearTimeout(pendingVoiceRetryTimerRef.current);
+      pendingVoiceRetryTimerRef.current = null;
+    }
+    const pendingUri = pendingVoiceRetryUriRef.current;
+    pendingVoiceRetryUriRef.current = null;
+    if (pendingUri) {
+      void FileSystem.deleteAsync(pendingUri, { idempotent: true }).catch(() => undefined);
+    }
+    return pendingUri;
+  }, []);
+
+  const clearPendingVoiceRetry = useCallback(() => {
+    releasePendingVoiceRetryFile();
+    setPendingVoiceRetryUri(null);
+  }, [releasePendingVoiceRetryFile]);
+
+  const retainVoiceRecordingForRetry = useCallback((recordingUri: string) => {
+    // A newer failed turn replaces the previous pending recording; never leak cache files.
+    releasePendingVoiceRetryFile();
+    pendingVoiceRetryUriRef.current = recordingUri;
+    setPendingVoiceRetryUri(recordingUri);
+    pendingVoiceRetryTimerRef.current = setTimeout(() => {
+      pendingVoiceRetryTimerRef.current = null;
+      const expiredUri = pendingVoiceRetryUriRef.current;
+      pendingVoiceRetryUriRef.current = null;
+      if (expiredUri) {
+        void FileSystem.deleteAsync(expiredUri, { idempotent: true }).catch(() => undefined);
+      }
+      setPendingVoiceRetryUri(null);
+    }, VOICE_RETRY_TTL_MS);
+  }, [releasePendingVoiceRetryFile]);
+
   const speakVoiceReply = useCallback(async (text: string, voiceSessionAtEntry = false) => {
     // A voice turn can lose its active flag while the reply streams (user
     // stop / session-end cleanup sets it false). The entry capture keeps
@@ -374,6 +414,7 @@ export default function ChatScreen() {
       const started = speak(text, selectedLang, {
         onDone: settle,
         onError: settle,
+        onStopped: settle,
       }, settings.voiceIdentifier, { allowBackgroundPlayback: true });
       if (!started) settle();
     });
@@ -403,6 +444,7 @@ export default function ChatScreen() {
       const started = speak(text, selectedLang, {
         onDone: () => settle(false),
         onError: () => settle(true),
+        onStopped: () => settle(false),
       }, settings.voiceIdentifier);
       if (!started) settle(true);
     });
@@ -611,6 +653,8 @@ export default function ChatScreen() {
         // this stop because onDone may have re-armed the wake listener.
         await wakeWordLifecycle.enqueueStop().catch(() => undefined);
       }
+      // Any new capture replaces an older failed recording kept for retry.
+      clearPendingVoiceRetry();
       if (useNativeDictation) {
         // Android SpeechRecognizer is the single microphone owner in this path.
         // It supplies partial transcripts and its platform VAD; do not open Expo AudioRecorder too.
@@ -765,7 +809,7 @@ export default function ChatScreen() {
     } finally {
       voiceCaptureStartingRef.current = false;
     }
-  }, [audioRecorder, clearWakeFollowupTimer, ensureVoiceMicrophonePermission, resumeWakeWord, selectedLang, settings.autoSubmitVoice, setVoiceSession, wakeWordLifecycle]);
+  }, [audioRecorder, clearPendingVoiceRetry, clearWakeFollowupTimer, ensureVoiceMicrophonePermission, resumeWakeWord, selectedLang, settings.autoSubmitVoice, setVoiceSession, wakeWordLifecycle]);
 
   const pickChatAttachment = useCallback(async () => {
     if (attachmentBusy || (pendingAttachments?.length ?? 0) >= 4) return;
@@ -1077,6 +1121,7 @@ export default function ChatScreen() {
     setTranscribing(true);
     let recordingUri: string | null = null;
     let turnSubmitted = false;
+    let keepRecordingForRetry = false;
 
     try {
       if (audioRecorder.isRecording) await audioRecorder.stop();
@@ -1087,7 +1132,15 @@ export default function ChatScreen() {
       // Forward the selected locale so Bangla keeps the Worker's Gemini-first
       // quality path; getTranscriptionLanguageCode leaves unsupported bases
       // (for example Cantonese `yue`) to provider auto-detection.
-      const transcript = await transcribeRecordedAudio(recordingUri, selectedLang);
+      let transcript: string;
+      try {
+        transcript = await transcribeRecordedAudio(recordingUri, selectedLang);
+      } catch (cause) {
+        // Keep the cache recording on provider/network failure so the user can
+        // retry without recording the message again.
+        keepRecordingForRetry = true;
+        throw cause;
+      }
       if (!transcript.trim()) throw new Error('কোনো কথা শনাক্ত করা যায়নি। আবার চেষ্টা করুন।');
       await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
       setListening(false);
@@ -1103,7 +1156,11 @@ export default function ChatScreen() {
       );
     } finally {
       if (recordingUri) {
-        await FileSystem.deleteAsync(recordingUri, { idempotent: true }).catch(() => undefined);
+        if (keepRecordingForRetry) {
+          retainVoiceRecordingForRetry(recordingUri);
+        } else {
+          await FileSystem.deleteAsync(recordingUri, { idempotent: true }).catch(() => undefined);
+        }
       }
       await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
       setListening(false);
@@ -1127,7 +1184,32 @@ export default function ChatScreen() {
         await resumeWakeWord();
       }
     }
-  }, [audioRecorder, resumeWakeWord, sendMessage, setVoiceSession, settings.autoSubmitVoice, startVoiceCapture]);
+  }, [audioRecorder, resumeWakeWord, retainVoiceRecordingForRetry, sendMessage, setVoiceSession, settings.autoSubmitVoice, startVoiceCapture]);
+
+  const retryVoiceTranscription = useCallback(async () => {
+    const recordingUri = pendingVoiceRetryUriRef.current;
+    if (!recordingUri || transcriptionInFlightRef.current) return;
+    transcriptionInFlightRef.current = true;
+    setTranscribing(true);
+    setError(null);
+    try {
+      const transcript = await transcribeRecordedAudio(recordingUri, selectedLang);
+      if (!transcript.trim()) throw new Error('কোনো কথা শনাক্ত করা যায়নি। আবার চেষ্টা করুন।');
+      setDraft(transcript);
+      await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
+      setListening(false);
+      clearPendingVoiceRetry();
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : 'ভয়েস আবার পাঠানো যায়নি। ইন্টারনেট পরীক্ষা করে আবার চেষ্টা করুন।',
+      );
+    } finally {
+      setTranscribing(false);
+      transcriptionInFlightRef.current = false;
+    }
+  }, [clearPendingVoiceRetry, selectedLang]);
 
   useEffect(() => {
     if (!updateVoiceRecordingLifecycle(
@@ -1203,6 +1285,10 @@ export default function ChatScreen() {
         .catch(() => undefined);
     };
   }, [audioRecorder]);
+
+  useEffect(() => () => {
+    releasePendingVoiceRetryFile();
+  }, [releasePendingVoiceRetryFile]);
 
   useEffect(() => {
     // Release the web MediaRecorder microphone on unmount; the 30s cap would
@@ -1714,6 +1800,7 @@ export default function ChatScreen() {
     setSpeakingMessageId(message.id);
     const started = speak(message.content, selectedLang, {
       onDone: () => setSpeakingMessageId(null),
+      onStopped: () => setSpeakingMessageId(null),
       onError: () => {
         setSpeakingMessageId(null);
         setError('উত্তরটি শোনানো যায়নি। আবার চেষ্টা করুন।');
@@ -2046,6 +2133,38 @@ export default function ChatScreen() {
             });
           }}
         />
+      ) : null}
+
+      {pendingVoiceRetryUri && error ? (
+        <Pressable
+          testID="voice-retry"
+          accessibilityRole="button"
+          accessibilityLabel="ভয়েস আবার পাঠান"
+          disabled={transcribing}
+          onPress={() => void retryVoiceTranscription()}
+          style={{
+            alignSelf: 'flex-start',
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 6,
+            marginHorizontal: 14,
+            marginBottom: 6,
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            borderRadius: 10,
+            borderWidth: 1,
+            borderColor: colors.border,
+            backgroundColor: colors.secondary,
+            opacity: transcribing ? 0.6 : 1,
+          }}
+        >
+          {transcribing
+            ? <ActivityIndicator size="small" color={colors.primary} />
+            : <Feather name="refresh-cw" size={14} color={colors.primary} />}
+          <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700' }}>
+            {transcribing ? 'আবার পাঠানো হচ্ছে…' : 'আবার চেষ্টা করুন'}
+          </Text>
+        </Pressable>
       ) : null}
 
       <ChatComposer

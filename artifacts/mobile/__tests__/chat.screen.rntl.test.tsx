@@ -1,10 +1,11 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ExpoAudio from 'expo-audio';
+import * as FileSystem from 'expo-file-system/legacy';
 import React from 'react';
 import { Alert, Platform, Share } from 'react-native';
 
-import { deleteAttachment, transcribeAudio, uploadAgentAttachment } from '@/lib/assistant/api';
+import { deleteAttachment, transcribeAudio, transcribeRecordedAudio, uploadAgentAttachment } from '@/lib/assistant/api';
 import {
   blobToBase64,
   isBrowserRecordingSupported,
@@ -141,6 +142,7 @@ jest.mock('@/lib/assistant/browserRecording', () => {
 
 jest.mock('expo-file-system/legacy', () => ({
   readAsStringAsync: jest.fn(async () => ''),
+  deleteAsync: jest.fn(async () => {}),
   EncodingType: { Base64: 'base64' },
 }));
 
@@ -303,7 +305,10 @@ describe('ChatScreen UI', () => {
     jest.mocked(isBrowserRecordingSupported).mockReturnValue(false);
     jest.mocked(blobToBase64).mockResolvedValue('');
     jest.mocked(transcribeAudio).mockResolvedValue('');
+    jest.mocked(transcribeRecordedAudio).mockReset().mockResolvedValue('');
     jest.mocked(startBrowserRecording).mockReset();
+    mockAudioRecorder.isRecording = false;
+    mockAudioRecorder.uri = null;
     mockAssistantState.lastExpertReviewDraft = '';
     mockAssistantState.settingsUpdates = [];
     mockStreamAgenticReply.mockImplementation(
@@ -582,6 +587,55 @@ describe('ChatScreen UI', () => {
       } as never);
     }
   });
+
+  it('keeps a failed voice recording in cache and retries transcription without re-recording', async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = 'android';
+    const recordingUri = 'file:///cache/voice-failed.m4a';
+    try {
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(true);
+      jest.mocked(shouldUseNativeAndroidDictation).mockReturnValue(false);
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockResolvedValue({
+        granted: true,
+      } as never);
+      mockAudioRecorder.uri = recordingUri;
+      jest.mocked(transcribeRecordedAudio)
+        .mockRejectedValueOnce(new Error('নেটওয়ার্ক সমস্যা'))
+        .mockResolvedValueOnce('রিট্রাই করা কথা');
+
+      await render(
+        <AssistantMockProvider
+          initialSettings={{ voiceProcessingConsent: true, voiceInputEnabled: true }}
+        >
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+
+      await fireEvent.press(screen.getByLabelText('ভয়েস অন করুন'));
+      await waitFor(() => expect(mockAudioRecorder.record).toHaveBeenCalled());
+
+      await fireEvent.press(screen.getByLabelText('ভয়েস গ্রহণ বন্ধ করুন'));
+      await waitFor(() => {
+        expect(screen.getByText('নেটওয়ার্ক সমস্যা')).toBeOnTheScreen();
+        expect(screen.getByTestId('voice-retry')).toBeOnTheScreen();
+      });
+      expect(transcribeRecordedAudio).toHaveBeenCalledWith(recordingUri, 'bn-BD');
+      expect(FileSystem.deleteAsync).not.toHaveBeenCalledWith(recordingUri, { idempotent: true });
+
+      await fireEvent.press(screen.getByTestId('voice-retry'));
+      await waitFor(() =>
+        expect(screen.getByTestId('chat-input').props.value).toBe('রিট্রাই করা কথা'),
+      );
+      expect(transcribeRecordedAudio).toHaveBeenLastCalledWith(recordingUri, 'bn-BD');
+      await waitFor(() => expect(screen.queryByTestId('voice-retry')).not.toBeOnTheScreen());
+      expect(FileSystem.deleteAsync).toHaveBeenCalledWith(recordingUri, { idempotent: true });
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+      mockAudioRecorder.uri = null;
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(false);
+      jest.mocked(transcribeRecordedAudio).mockReset().mockResolvedValue('');
+    }
+  }, 15_000);
 
   it('transcribes a Firefox-style recording into the composer', async () => {
     const originalOS = Platform.OS;
