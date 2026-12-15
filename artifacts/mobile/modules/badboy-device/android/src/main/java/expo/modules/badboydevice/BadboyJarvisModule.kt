@@ -97,6 +97,32 @@ class BadboyJarvisModule : Module() {
       }
       BadboyScreenReaderService.readCurrentScreen(context.packageName) ?: throw IllegalStateException("No readable screen text is currently available.")
     }
+    AsyncFunction("startScreenMonitoring") { intervalSec: Int, durationMin: Int ->
+      val context = appContext.reactContext ?: throw IllegalStateException("Android context unavailable")
+      if (!isAccessibilityServiceEnabled(context)) {
+        throw SecurityException("Enable Badboy Screen Awareness in Android Accessibility settings first.")
+      }
+      if (!BadboyScreenReaderService.isServiceConnected()) {
+        throw IllegalStateException("Badboy Screen Reader is enabled in settings, but Android has not connected the service yet. Toggle it off and back on in Accessibility settings.")
+      }
+      BadboyScreenReaderService.startMonitoring(context, intervalSec, durationMin)
+    }
+    AsyncFunction("stopScreenMonitoring") {
+      val context = appContext.reactContext ?: throw IllegalStateException("Android context unavailable")
+      BadboyScreenReaderService.stopMonitoring(context)
+    }
+    Function("getScreenMonitoringStatus") {
+      val context = appContext.reactContext ?: return@Function emptyMap<String, Any>()
+      BadboyScreenReaderService.monitoringStatus(context)
+    }
+    AsyncFunction("readScreenMonitoringCaptures") {
+      val context = appContext.reactContext ?: throw IllegalStateException("Android context unavailable")
+      BadboyScreenReaderService.readMonitoringCaptures(context)
+    }
+    AsyncFunction("clearScreenMonitoringCaptures") {
+      val context = appContext.reactContext ?: throw IllegalStateException("Android context unavailable")
+      BadboyScreenReaderService.clearMonitoringCaptures(context)
+    }
   }
 }
 

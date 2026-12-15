@@ -15,6 +15,17 @@ const colors = {
 };
 const styles = {};
 const sectionCard = {};
+const idleMonitoring = {
+  monitoringStatus: { active: false, intervalSec: 60, endsAtMs: 0, remainingMs: 0, captureCount: 0 },
+  monitoringDurationMin: 5,
+  monitoringIntervalSec: 60,
+  onSelectMonitoringDuration: jest.fn(),
+  onSelectMonitoringInterval: jest.fn(),
+  onStartMonitoring: jest.fn(),
+  onStopMonitoring: jest.fn(),
+  onSendMonitoringCaptures: jest.fn(),
+  onClearMonitoringCaptures: jest.fn(),
+};
 
 describe('SettingsJarvisSection', () => {
   it('forwards bubble and screen-awareness actions for enabled state', async () => {
@@ -34,6 +45,7 @@ describe('SettingsJarvisSection', () => {
         onStopBubble={onStopBubble}
         onConfigureScreenAwareness={onConfigureScreenAwareness}
         onGrantOverlayPermission={jest.fn()}
+        {...idleMonitoring}
       />,
     );
 
@@ -65,6 +77,7 @@ describe('SettingsJarvisSection', () => {
         onStopBubble={jest.fn()}
         onConfigureScreenAwareness={jest.fn()}
         onGrantOverlayPermission={onGrantOverlayPermission}
+        {...idleMonitoring}
       />,
     );
 
@@ -73,5 +86,82 @@ describe('SettingsJarvisSection', () => {
     expect(view.getByText('Display over other apps · Not granted')).toBeOnTheScreen();
     await fireEvent.press(view.getByText('Grant Overlay Permission'));
     expect(onGrantOverlayPermission).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards monitoring duration, interval, start and send actions', async () => {
+    const onSelectMonitoringDuration = jest.fn();
+    const onSelectMonitoringInterval = jest.fn();
+    const onStartMonitoring = jest.fn();
+    const onSendMonitoringCaptures = jest.fn();
+    const onClearMonitoringCaptures = jest.fn();
+    const view = await render(
+      <SettingsJarvisSection
+        colors={colors}
+        styles={styles}
+        sectionCard={sectionCard}
+        settings={{ floatingAssistantEnabled: false } as never}
+        screenAwarenessEnabled
+        overlayPermissionGranted
+        recordSettingsSection={() => jest.fn()}
+        onStartBubble={jest.fn()}
+        onStopBubble={jest.fn()}
+        onConfigureScreenAwareness={jest.fn()}
+        onGrantOverlayPermission={jest.fn()}
+        monitoringStatus={{ active: false, intervalSec: 60, endsAtMs: 0, remainingMs: 0, captureCount: 2 }}
+        monitoringDurationMin={5}
+        monitoringIntervalSec={60}
+        onSelectMonitoringDuration={onSelectMonitoringDuration}
+        onSelectMonitoringInterval={onSelectMonitoringInterval}
+        onStartMonitoring={onStartMonitoring}
+        onStopMonitoring={jest.fn()}
+        onSendMonitoringCaptures={onSendMonitoringCaptures}
+        onClearMonitoringCaptures={onClearMonitoringCaptures}
+      />,
+    );
+
+    expect(view.getByText(/Screen Monitoring · বন্ধ · 2টি capture জমা আছে/)).toBeOnTheScreen();
+    await fireEvent.press(view.getByLabelText('Monitoring duration 15 minutes'));
+    await fireEvent.press(view.getByLabelText('Monitoring interval 120 seconds'));
+    expect(onSelectMonitoringDuration).toHaveBeenCalledWith(15);
+    expect(onSelectMonitoringInterval).toHaveBeenCalledWith(120);
+
+    await fireEvent.press(view.getByText('Start Monitoring'));
+    expect(onStartMonitoring).toHaveBeenCalledTimes(1);
+    await fireEvent.press(view.getByText('Chat-এ পাঠান'));
+    expect(onSendMonitoringCaptures).toHaveBeenCalledTimes(1);
+    await fireEvent.press(view.getByText('Captures Clear'));
+    expect(onClearMonitoringCaptures).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows remaining time and stop action while monitoring is active', async () => {
+    const onStopMonitoring = jest.fn();
+    const view = await render(
+      <SettingsJarvisSection
+        colors={colors}
+        styles={styles}
+        sectionCard={sectionCard}
+        settings={{ floatingAssistantEnabled: false } as never}
+        screenAwarenessEnabled
+        overlayPermissionGranted
+        recordSettingsSection={() => jest.fn()}
+        onStartBubble={jest.fn()}
+        onStopBubble={jest.fn()}
+        onConfigureScreenAwareness={jest.fn()}
+        onGrantOverlayPermission={jest.fn()}
+        monitoringStatus={{ active: true, intervalSec: 60, endsAtMs: 999, remainingMs: 125_000, captureCount: 3 }}
+        monitoringDurationMin={5}
+        monitoringIntervalSec={60}
+        onSelectMonitoringDuration={jest.fn()}
+        onSelectMonitoringInterval={jest.fn()}
+        onStartMonitoring={jest.fn()}
+        onStopMonitoring={onStopMonitoring}
+        onSendMonitoringCaptures={jest.fn()}
+        onClearMonitoringCaptures={jest.fn()}
+      />,
+    );
+
+    expect(view.getByText(/Screen Monitoring · চলছে — বাকি 2:05 · 3টি capture/)).toBeOnTheScreen();
+    await fireEvent.press(view.getByText('Stop Monitoring'));
+    expect(onStopMonitoring).toHaveBeenCalledTimes(1);
   });
 });

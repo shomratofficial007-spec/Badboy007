@@ -106,7 +106,7 @@ mock.module('../assets/images/badboy-settings-avatar.jpg', { defaultExport: {} }
 mock.module('expo-router', { namedExports: { useRouter: () => ({ back: () => {} }), useLocalSearchParams: () => ({}) } });
 
 mock.module(mobileModule('components/ProviderManagerSection'), { namedExports: { ProviderManagerSection: () => null } });
-mock.module(mobileModule('lib/assistant/jarvis'), { namedExports: { canDrawFloatingAssistant: () => false, openFloatingAssistantPermissionSettings: async () => {}, startFloatingAssistant: async () => {}, stopFloatingAssistant: async () => {}, isScreenAwarenessEnabled: () => false, openScreenAwarenessSettings: async () => { screenSettingsCalls += 1; } } });
+mock.module(mobileModule('lib/assistant/jarvis'), { namedExports: { canDrawFloatingAssistant: () => false, openFloatingAssistantPermissionSettings: async () => {}, startFloatingAssistant: async () => {}, stopFloatingAssistant: async () => {}, isScreenAwarenessEnabled: () => false, openScreenAwarenessSettings: async () => { screenSettingsCalls += 1; }, startScreenMonitoring: async () => {}, stopScreenMonitoring: async () => {}, getScreenMonitoringStatus: () => ({ active: false, intervalSec: 60, endsAtMs: 0, remainingMs: 0, captureCount: 0 }), readScreenMonitoringCaptures: async () => [], clearScreenMonitoringCaptures: async () => {} } });
 
 mock.module('react-native', {
   namedExports: {

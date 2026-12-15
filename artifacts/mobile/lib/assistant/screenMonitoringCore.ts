@@ -1,0 +1,95 @@
+/**
+ * Pure helpers for opt-in Screen Monitoring (user-started sessions with a
+ * user-set duration window and capture interval). Native capture/throttle
+ * decisions live in ScreenMonitoringPolicy.kt; this module owns the option
+ * lists, input clamping, and the bounded text built for Chat.
+ */
+
+export const SCREEN_MONITORING_DURATION_OPTIONS_MIN = [1, 5, 15, 30, 60] as const;
+export const SCREEN_MONITORING_INTERVAL_OPTIONS_SEC = [30, 60, 120, 300] as const;
+export const SCREEN_MONITORING_MIN_DURATION_MIN = 1;
+export const SCREEN_MONITORING_MAX_DURATION_MIN = 240;
+export const SCREEN_MONITORING_MIN_INTERVAL_SEC = 15;
+export const SCREEN_MONITORING_MAX_INTERVAL_SEC = 600;
+export const SCREEN_MONITORING_CONTEXT_MAX_LENGTH = 12_000;
+
+export type ScreenMonitoringCapture = {
+  capturedAtMs: number;
+  text: string;
+};
+
+export type ScreenMonitoringStatus = {
+  active: boolean;
+  intervalSec: number;
+  endsAtMs: number;
+  remainingMs: number;
+  captureCount: number;
+};
+
+export function clampMonitoringDurationMin(value: number): number {
+  if (!Number.isFinite(value)) return SCREEN_MONITORING_MIN_DURATION_MIN;
+  return Math.min(
+    SCREEN_MONITORING_MAX_DURATION_MIN,
+    Math.max(SCREEN_MONITORING_MIN_DURATION_MIN, Math.round(value)),
+  );
+}
+
+export function clampMonitoringIntervalSec(value: number): number {
+  if (!Number.isFinite(value)) return SCREEN_MONITORING_MIN_INTERVAL_SEC;
+  return Math.min(
+    SCREEN_MONITORING_MAX_INTERVAL_SEC,
+    Math.max(SCREEN_MONITORING_MIN_INTERVAL_SEC, Math.round(value)),
+  );
+}
+
+/** Local HH:MM:SS label for a capture timestamp (deterministic format). */
+export function formatCaptureTime(capturedAtMs: number): string {
+  const date = new Date(capturedAtMs);
+  if (Number.isNaN(date.getTime())) return '--:--:--';
+  const pad = (part: number) => String(part).padStart(2, '0');
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+/**
+ * Builds the bounded context text sent to Chat from stored captures. Keeps the
+ * newest captures that fit, drops consecutive duplicates, and never exceeds
+ * maxLength. Empty/blank captures produce an empty string.
+ */
+export function buildMonitoringContextText(
+  captures: readonly ScreenMonitoringCapture[],
+  maxLength = SCREEN_MONITORING_CONTEXT_MAX_LENGTH,
+): string {
+  const usable: ScreenMonitoringCapture[] = [];
+  for (const capture of captures) {
+    const text = `${capture?.text ?? ''}`.trim();
+    if (!text) continue;
+    const previous = usable[usable.length - 1];
+    if (previous && previous.text === text) continue;
+    usable.push({ capturedAtMs: capture.capturedAtMs, text });
+  }
+  if (!usable.length || maxLength <= 0) return '';
+
+  const header = 'Screen Monitoring-এ ধরা স্ক্রিনের লেখা (সময় অনুযায়ী):';
+  const blocks: string[] = [];
+  let used = header.length;
+  // Newest first so the freshest screen state survives truncation.
+  for (let index = usable.length - 1; index >= 0; index -= 1) {
+    const capture = usable[index];
+    const block = `[${formatCaptureTime(capture.capturedAtMs)}]\n${capture.text}`;
+    if (used + block.length + 2 > maxLength) break;
+    blocks.unshift(block);
+    used += block.length + 2;
+  }
+  if (!blocks.length) return '';
+  return `${header}\n\n${blocks.join('\n\n')}`.slice(0, maxLength);
+}
+
+/** Remaining session time as m:ss (or h:mm:ss past an hour), floored at 0:00. */
+export function formatMonitoringRemaining(remainingMs: number): string {
+  const totalSeconds = Math.max(0, Math.floor(remainingMs / 1_000));
+  const hours = Math.floor(totalSeconds / 3_600);
+  const minutes = Math.floor((totalSeconds % 3_600) / 60);
+  const seconds = totalSeconds % 60;
+  const pad = (part: number) => String(part).padStart(2, '0');
+  return hours > 0 ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${minutes}:${pad(seconds)}`;
+}
