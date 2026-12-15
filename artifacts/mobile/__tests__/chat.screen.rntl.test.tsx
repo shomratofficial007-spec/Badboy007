@@ -31,6 +31,8 @@ const mockRouter = {
   back: jest.fn(),
 };
 
+let mockRouteParams: Record<string, string> = {};
+
 const mockColors = {
   background: '#000',
   foreground: '#fff',
@@ -88,7 +90,7 @@ const mockWakeWordLifecycle = {
 
 jest.mock('expo-router', () => ({
   useRouter: () => mockRouter,
-  useLocalSearchParams: () => ({}),
+  useLocalSearchParams: () => mockRouteParams,
 }));
 
 jest.mock('react-native-safe-area-context', () => ({
@@ -305,6 +307,7 @@ import ChatScreen from '@/app/(tabs)/index';
 describe('ChatScreen UI', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockRouteParams = {};
     jest.mocked(isBrowserRecordingSupported).mockReturnValue(false);
     jest.mocked(blobToBase64).mockResolvedValue('');
     jest.mocked(transcribeAudio).mockResolvedValue('');
@@ -1067,5 +1070,75 @@ describe('ChatScreen UI', () => {
       jest.useRealTimers();
       (Platform as { OS: string }).OS = originalOS;
     }
+  });
+
+  it('deep-link screen context without type is dropped with a warning (fail loud)', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      mockRouteParams = { screen_context: 'dropped-no-type-text' };
+      await render(
+        <AssistantMockProvider>
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('dropping deep-link context'));
+      expect(screen.getByTestId('chat-input').props.value).not.toContain('dropped-no-type-text');
+      expect(mockRouter.replace).toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('deep-link screen context with invalid type is dropped with a warning (fail loud)', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      mockRouteParams = { screen_context: 'dropped-invalid-type-text', screen_context_type: 'foo' };
+      await render(
+        <AssistantMockProvider>
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('dropping deep-link context'));
+      expect(screen.getByTestId('chat-input').props.value).not.toContain('dropped-invalid-type-text');
+      expect(mockRouter.replace).toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('deep-link multi provenance applies tail keep policy', async () => {
+    const coreMock = jest.requireMock('@/lib/assistant/screenContextCore') as {
+      buildScreenContextDraft: jest.Mock;
+    };
+    mockRouteParams = { screen_context: 'oldest capture\nnewest capture state', screen_context_type: 'multi' };
+    await render(
+      <AssistantMockProvider>
+        <ChatScreen />
+      </AssistantMockProvider>,
+    );
+    expect(coreMock.buildScreenContextDraft).toHaveBeenCalledWith(
+      'oldest capture\nnewest capture state',
+      4000,
+      { keep: 'tail' },
+    );
+    expect(screen.getByTestId('chat-input').props.value).toContain('newest capture state');
+  });
+
+  it('deep-link single provenance applies head keep policy', async () => {
+    const coreMock = jest.requireMock('@/lib/assistant/screenContextCore') as {
+      buildScreenContextDraft: jest.Mock;
+    };
+    mockRouteParams = { screen_context: 'single snapshot title\nbody line', screen_context_type: 'single' };
+    await render(
+      <AssistantMockProvider>
+        <ChatScreen />
+      </AssistantMockProvider>,
+    );
+    expect(coreMock.buildScreenContextDraft).toHaveBeenCalledWith(
+      'single snapshot title\nbody line',
+      4000,
+      { keep: 'head' },
+    );
+    expect(screen.getByTestId('chat-input').props.value).toContain('single snapshot title');
   });
 });
