@@ -104,9 +104,6 @@ export function shouldContinueVoiceSession(
 
 /**
  * Conservative final-transcript gate for automatic voice submission.
- * It rejects missing/one-character/punctuation-only results and obvious repeated-character
- * artifacts, while accepting Bengali, English, and mixed-script phrases. It is not
- * a semantic speech classifier; acoustic validation remains a device-level requirement.
  */
 export function isVoiceTranscriptEligibleForAutoSubmit(
   transcript: string,
@@ -117,12 +114,8 @@ export function isVoiceTranscriptEligibleForAutoSubmit(
   const normalized = transcript.normalize('NFKC').trim();
   if (!normalized || normalized.length > 4000) return false;
   const spokenCharacters = normalized.match(/[\p{L}\p{N}]/gu) ?? [];
-  // Bengali short acknowledgements such as "না" and "হ্যাঁ" include vowel
-  // marks that are not Unicode letters, so letter count alone rejects them.
   const shortAcknowledgements = new Set(['না', 'হ্যাঁ', 'জি', 'হুম']);
   if (spokenCharacters.length < 2 && !shortAcknowledgements.has(normalized.toLocaleLowerCase())) return false;
-  // Filter common recognizer artifacts such as "aaaaaa" without rejecting repeated
-  // words or valid short Bengali/English responses.
   if (/^(.)\1{3,}$/u.test(spokenCharacters.join('').toLowerCase())) return false;
   return true;
 }
@@ -153,7 +146,6 @@ export async function resolveVoiceSubmission(
   try {
     return (await submit()) ? { status: 'sent' } : { status: 'not-sent' };
   } catch (error) {
-    // Calling submit() inside try also catches synchronous throws before a Promise is returned.
     return { status: 'failed', error };
   }
 }
