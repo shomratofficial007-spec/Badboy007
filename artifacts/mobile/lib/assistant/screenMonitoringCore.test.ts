@@ -112,6 +112,29 @@ test('a single oversized newest capture is clipped to the Chat budget, not dropp
   assert.ok(small.includes('[09:05:03]\nc9-l00-'));
 });
 
+test('redaction expansion is measured before selection, so Chat keeps the newest tail', () => {
+  const t = new Date(2026, 11, 14, 9, 5, 3).getTime();
+  // Raw lines carry a 10-digit number that redaction expands to
+  // "[phone/account number]" (+12 chars/line). Measured raw, two captures
+  // would fit the budget and Chat would truncate the newest one's tail;
+  // measured post-redaction, only the newest capture fits whole.
+  const captures = [0, 1, 2].map((index) => ({
+    capturedAtMs: t + index * 60_000,
+    text: Array.from({ length: 37 }, (_, line) =>
+      `c${index}-l${String(line).padStart(2, '0')} call 4155550132 ${'x'.repeat(20)}`).join('\n'),
+  }));
+
+  const monitoringText = buildMonitoringContextText(captures);
+  assert.ok(monitoringText.length <= SCREEN_MONITORING_CONTEXT_MAX_LENGTH);
+  assert.ok(monitoringText.includes('[phone/account number]'));
+  assert.ok(!monitoringText.includes('4155550132'));
+
+  const draft = buildScreenContextDraft(monitoringText);
+  assert.ok(draft.length <= CHAT_DRAFT_MAX_LENGTH);
+  assert.ok(draft.includes('c2-l36 call [phone/account number]'));
+  assert.ok(!draft.includes('c0-l00'));
+});
+
 test('buildMonitoringContextText returns empty for no usable captures', () => {
   assert.equal(buildMonitoringContextText([]), '');
   assert.equal(buildMonitoringContextText([{ capturedAtMs: 1, text: '  ' }]), '');

@@ -5,7 +5,11 @@
  * lists, input clamping, and the bounded text built for Chat.
  */
 
-import { CHAT_DRAFT_MAX_LENGTH, SCREEN_CONTEXT_PROMPT_PREFIX } from './screenContextCore';
+import {
+  CHAT_DRAFT_MAX_LENGTH,
+  normalizeVisibleScreenText,
+  SCREEN_CONTEXT_PROMPT_PREFIX,
+} from './screenContextCore';
 
 export const SCREEN_MONITORING_DURATION_OPTIONS_MIN = [1, 5, 15, 30, 60] as const;
 export const SCREEN_MONITORING_INTERVAL_OPTIONS_SEC = [30, 60, 120, 300] as const;
@@ -20,9 +24,12 @@ export const SCREEN_MONITORING_MAX_INTERVAL_SEC = 600;
  * CHAT_DRAFT_MAX_LENGTH, keeping only the beginning. Budgeting monitoring to
  * the remaining draft space (prompt prefix already subtracted) guarantees the
  * newest captures — selected first, displayed chronologically — are not
- * truncated away at the tail by Chat. Chat normalization only shrinks text
- * (redaction, whitespace collapse, duplicate-line removal), so a monitoring
- * text within this budget survives the transfer intact.
+ * truncated away at the tail by Chat. buildMonitoringContextText normalizes
+ * each capture before measuring, so the budget is spent on the post-redaction
+ * text Chat will actually receive (redaction can expand short values, e.g. a
+ * 10-digit number becomes "[phone/account number]"); the only normalization
+ * Chat still applies afterwards is cross-capture duplicate-line removal,
+ * which can only shrink the text further.
  */
 export const SCREEN_MONITORING_CONTEXT_MAX_LENGTH =
   CHAT_DRAFT_MAX_LENGTH - SCREEN_CONTEXT_PROMPT_PREFIX.length;
@@ -79,7 +86,9 @@ export function buildMonitoringContextText(
 ): string {
   const usable: ScreenMonitoringCapture[] = [];
   for (const capture of captures) {
-    const text = `${capture?.text ?? ''}`.trim();
+    // Normalize before measuring: Chat re-normalizes on receipt, and
+    // redaction can expand raw text, so raw lengths are not the budget cost.
+    const text = normalizeVisibleScreenText(`${capture?.text ?? ''}`);
     if (!text) continue;
     const previous = usable[usable.length - 1];
     if (previous && previous.text === text) continue;
