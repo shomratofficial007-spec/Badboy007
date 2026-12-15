@@ -6,6 +6,7 @@ import {
   computeScreenContextBudget,
   normalizeVisibleScreenText,
   redactSensitiveScreenText,
+  resolveScreenContextKeepPolicy,
   SCREEN_CONTEXT_PROMPT_PREFIX,
 } from './screenContextCore';
 
@@ -109,6 +110,35 @@ test('draft boundary at available-1 / available / available+1 for head and tail 
   assert.equal(tailDraft.length, CHAT_DRAFT_MAX_LENGTH);
   assert.ok(tailDraft.endsWith('Z'));
   assert.ok(tailDraft.startsWith(SCREEN_CONTEXT_PROMPT_PREFIX));
+});
+
+test('deep-link multi provenance resolves to tail keep policy', () => {
+  assert.equal(resolveScreenContextKeepPolicy('multi'), 'tail');
+  assert.equal(resolveScreenContextKeepPolicy(['multi']), 'tail');
+});
+
+test('deep-link single provenance resolves to head keep policy', () => {
+  assert.equal(resolveScreenContextKeepPolicy('single'), 'head');
+  assert.equal(resolveScreenContextKeepPolicy(['single']), 'head');
+});
+
+test('deep-link absent or invalid provenance resolves to null (fail loud, no silent default)', () => {
+  assert.equal(resolveScreenContextKeepPolicy(undefined), null);
+  assert.equal(resolveScreenContextKeepPolicy(''), null);
+  assert.equal(resolveScreenContextKeepPolicy('tail'), null);
+  assert.equal(resolveScreenContextKeepPolicy(['bogus']), null);
+  assert.equal(resolveScreenContextKeepPolicy([]), null);
+});
+
+test('separator is reserved only when joining: empty user text keeps the full budget', () => {
+  const longText = 'b'.repeat(5_000);
+  const noJoin = buildScreenContextDraft(longText, CHAT_DRAFT_MAX_LENGTH, { keep: 'tail' });
+  assert.equal(noJoin.length, CHAT_DRAFT_MAX_LENGTH);
+  const withSeparatorReserved = buildScreenContextDraft(longText, CHAT_DRAFT_MAX_LENGTH, {
+    keep: 'tail',
+    reservedLength: 2,
+  });
+  assert.equal(withSeparatorReserved.length, CHAT_DRAFT_MAX_LENGTH - 2);
 });
 
 test('reserved length keeps user text plus appended context within the draft limit', () => {

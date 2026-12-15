@@ -52,6 +52,29 @@ export const CHAT_DRAFT_MAX_LENGTH = 4_000;
 export type ScreenContextKeepPolicy = 'head' | 'tail';
 
 /**
+ * Provenance of screen context arriving via deep link, declared by the
+ * producer as the `screen_context_type` route param:
+ * - 'multi': chronological multi-capture context (Settings monitoring send)
+ * - 'single': one live/manual snapshot (floating assistant, Jarvis capture)
+ */
+export type ScreenContextProvenance = 'multi' | 'single';
+
+/**
+ * Maps deep-link provenance to the keep policy the consumer must apply at
+ * the call site. Returns null for absent/invalid provenance: callers must
+ * fail loud (drop the context and log) instead of silently guessing a
+ * policy, so a forwarder that loses the param cannot flip the behavior.
+ */
+export function resolveScreenContextKeepPolicy(
+  provenance: string | string[] | undefined,
+): ScreenContextKeepPolicy | null {
+  const value = Array.isArray(provenance) ? provenance[0] : provenance;
+  if (value === 'multi') return 'tail';
+  if (value === 'single') return 'head';
+  return null;
+}
+
+/**
  * Single place that converts the Chat draft limit into the space available
  * for screen-context text: total limit minus the prompt prefix (measured at
  * runtime, never hardcoded) minus anything already reserved in the draft
@@ -77,6 +100,10 @@ export function normalizeVisibleScreenText(value: string): string {
     .map((line) => line.replace(/\s+/g, ' ').trim())
     .filter(Boolean);
   const unique = [...new Set(lines)];
+  // Pre-existing 4,500-char head cap on every normalized text. Monitoring is
+  // unaffected (captures are normalized per capture and the assembled text
+  // is bounded by the draft budget), but a live/manual single capture longer
+  // than this loses its tail here, before any draft keep-policy applies.
   return unique.join('\n').slice(0, 4_500).trim();
 }
 
@@ -91,8 +118,12 @@ export type ScreenContextDraftOptions = {
  * Build a bounded Chat draft for screen-awareness context without exceeding
  * composer limits. `keep: 'tail'` preserves the newest end (chronological
  * monitoring context); the default 'head' preserves a single snapshot's
- * first lines. When `reservedLength` is given, the result is shortened so
- * prefix + context + reserved still fits within maxLength.
+ * first lines. Single-snapshot head-keep is intentional: spatial order on
+ * one screen is top-to-bottom, so an oversized snapshot loses its bottom
+ * lines rather than its title/top. When `reservedLength` is given, the
+ * result is shortened so prefix + context + reserved still fits within
+ * maxLength; the caller reserves a separator only when joining texts, so
+ * with empty user text the full budget is available (reservedLength 0).
  */
 export function buildScreenContextDraft(
   rawScreenContext: string,
