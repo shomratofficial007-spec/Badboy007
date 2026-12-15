@@ -87,6 +87,7 @@ import {
 import {
   buildScreenContextDraft,
   CHAT_DRAFT_MAX_LENGTH,
+  resolveScreenContextKeepPolicy,
   type ScreenContextKeepPolicy,
 } from '@/lib/assistant/screenContextCore';
 import {
@@ -132,7 +133,7 @@ export default function ChatScreen() {
   const router = useRouter();
   const routeParams = useLocalSearchParams<{
     screen_context?: string | string[];
-    screen_context_keep?: string | string[];
+    screen_context_type?: string | string[];
   }>();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerModal, setDrawerModal] = useState<'search' | 'history' | 'options' | 'newChat' | 'tools' | null>(null);
@@ -229,8 +230,9 @@ export default function ChatScreen() {
   // 'head' for a single snapshot's first lines (live/manual capture),
   // 'tail' for chronological multi-capture context (Settings monitoring
   // send, the only multi-capture producer) so the newest capture survives.
-  // The deep-link keep param is only the transport provenance between tabs;
-  // the policy itself is decided at each applyScreenContextDraft call site.
+  // The deep-link screen_context_type param is only the transport
+  // provenance between tabs; the policy itself is decided at each
+  // applyScreenContextDraft call site (absent provenance fails loud there).
   const applyScreenContextDraft = useCallback((rawContext: string, keepPolicy: ScreenContextKeepPolicy): boolean => {
     const formatted = buildScreenContextDraft(rawContext, CHAT_DRAFT_MAX_LENGTH, { keep: keepPolicy });
     if (!formatted) return false;
@@ -267,11 +269,14 @@ export default function ChatScreen() {
             // its newest tail instead of being cut at the end.
             setDraft((current) => {
               const existingText = current.trim();
+              // Separator is reserved (and inserted) only when joining texts;
+              // with empty existing text the context gets the full budget.
               const appended = buildScreenContextDraft(rawContext, CHAT_DRAFT_MAX_LENGTH, {
                 keep: 'tail',
-                reservedLength: existingText.length + 2,
+                reservedLength: existingText ? existingText.length + 2 : 0,
               });
-              return appended ? `${existingText}\n\n${appended}` : existingText;
+              if (!appended) return existingText;
+              return existingText ? `${existingText}\n\n${appended}` : appended;
             });
             setError(null);
           },
@@ -291,16 +296,27 @@ export default function ChatScreen() {
   useEffect(() => {
     const incoming = Array.isArray(routeParams.screen_context) ? routeParams.screen_context[0] : routeParams.screen_context;
     if (!incoming) return;
-    const keepParam = Array.isArray(routeParams.screen_context_keep)
-      ? routeParams.screen_context_keep[0]
-      : routeParams.screen_context_keep;
-    if (!applyScreenContextDraft(incoming, keepParam === 'tail' ? 'tail' : 'head')) return;
-    void Promise.resolve()
-      .then(() => router.replace('/(tabs)' as never))
-      .catch((cause) => {
-        console.warn('Could not clear the Jarvis deep-link route:', cause);
-      });
-  }, [applyScreenContextDraft, routeParams.screen_context, routeParams.screen_context_keep, router]);
+    const clearDeepLink = () => {
+      void Promise.resolve()
+        .then(() => router.replace('/(tabs)' as never))
+        .catch((cause) => {
+          console.warn('Could not clear the Jarvis deep-link route:', cause);
+        });
+    };
+    // Provenance is mandatory: absent/invalid screen_context_type fails loud
+    // (drop + log + clear) instead of silently guessing a keep policy, so a
+    // forwarder that loses the param cannot flip head/tail behavior.
+    const keepPolicy = resolveScreenContextKeepPolicy(routeParams.screen_context_type);
+    if (!keepPolicy) {
+      console.warn(
+        '[screen-context] dropping deep-link context: missing/invalid screen_context_type (expected multi|single)',
+      );
+      clearDeepLink();
+      return;
+    }
+    if (!applyScreenContextDraft(incoming, keepPolicy)) return;
+    clearDeepLink();
+  }, [applyScreenContextDraft, routeParams.screen_context, routeParams.screen_context_type, router]);
 
   useEffect(() => { setSelectedLang(settings.voiceLanguage); }, [settings.voiceLanguage]);
   useEffect(() => {

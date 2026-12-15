@@ -891,11 +891,12 @@ export default function SettingsScreen() {
         Alert.alert('কোনো capture নেই', 'Monitoring চালু করে কিছু capture হলে তবেই Chat-এ পাঠানো যাবে।');
         return;
       }
-      // Chronological multi-capture context: Chat must keep the newest tail.
+      // Chronological multi-capture context: Chat must keep the newest tail,
+      // so provenance 'multi' resolves to tail at the Chat call site.
       const openChat = () => {
         router.push({
           pathname: '/(tabs)',
-          params: { screen_context: result.text, screen_context_keep: 'tail' },
+          params: { screen_context: result.text, screen_context_type: 'multi' },
         } as never);
       };
       if (result.droppedCount > 0 || result.clipped) {

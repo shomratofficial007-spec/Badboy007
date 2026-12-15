@@ -287,6 +287,11 @@ jest.mock('@/lib/assistant/screenContextCore', () => {
   const PREFIX = 'এই স্ক্রিনের তথ্য বিশ্লেষণ করো। সংবেদনশীল তথ্য বাদ দিয়ে প্রয়োজনীয় বিষয় ব্যাখ্যা করো:\n\n';
   return {
     CHAT_DRAFT_MAX_LENGTH: 4000,
+    SCREEN_CONTEXT_PROMPT_PREFIX: PREFIX,
+    resolveScreenContextKeepPolicy: jest.fn((value: string | string[] | undefined) => {
+      const resolved = Array.isArray(value) ? value[0] : value;
+      return resolved === 'multi' ? 'tail' : resolved === 'single' ? 'head' : null;
+    }),
     normalizeVisibleScreenText: jest.fn((value: string) => value.trim()),
     buildScreenContextDraft: jest.fn((value: string) => {
       const trimmed = value.trim();
