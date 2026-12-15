@@ -1,3 +1,6 @@
+# Mobile checks are a required status check on main (ruleset "main n").
+# Docs-only PRs still need this workflow to REPORT on the head commit, so
+# path-filtered skips block merging — touching this file re-triggers it.
 name: Mobile checks
 
 on:

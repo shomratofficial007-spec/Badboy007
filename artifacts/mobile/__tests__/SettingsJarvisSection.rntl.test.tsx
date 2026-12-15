@@ -32,12 +32,13 @@ describe('SettingsJarvisSection', () => {
     const onStartBubble = jest.fn();
     const onStopBubble = jest.fn();
     const onConfigureScreenAwareness = jest.fn();
+    const onScreenContextAutoSendChange = jest.fn();
     const view = await render(
       <SettingsJarvisSection
         colors={colors}
         styles={styles}
         sectionCard={sectionCard}
-        settings={{ floatingAssistantEnabled: true } as never}
+        settings={{ floatingAssistantEnabled: true, screenContextAutoSend: true } as never}
         screenAwarenessEnabled
         overlayPermissionGranted
         recordSettingsSection={() => jest.fn()}
@@ -45,11 +46,15 @@ describe('SettingsJarvisSection', () => {
         onStopBubble={onStopBubble}
         onConfigureScreenAwareness={onConfigureScreenAwareness}
         onGrantOverlayPermission={jest.fn()}
+        onScreenContextAutoSendChange={onScreenContextAutoSendChange}
         {...idleMonitoring}
       />,
     );
 
     expect(view.getByText('Screen Awareness · Enabled')).toBeOnTheScreen();
+    expect(view.getByText('Screen Context Auto-send')).toBeOnTheScreen();
+    const autoSendSwitch = view.getByLabelText('Screen Context Auto-send');
+    expect(autoSendSwitch.props.value).toBe(true);
     expect(view.getByText('Display over other apps · Granted')).toBeOnTheScreen();
     expect(view.queryByText('Grant Overlay Permission')).toBeNull();
     expect(view.getByText(/Floating bubble: On/)).toBeOnTheScreen();
@@ -69,7 +74,7 @@ describe('SettingsJarvisSection', () => {
         colors={colors}
         styles={styles}
         sectionCard={sectionCard}
-        settings={{ floatingAssistantEnabled: false } as never}
+        settings={{ floatingAssistantEnabled: false, screenContextAutoSend: false } as never}
         screenAwarenessEnabled={false}
         overlayPermissionGranted={false}
         recordSettingsSection={() => jest.fn()}
@@ -77,6 +82,7 @@ describe('SettingsJarvisSection', () => {
         onStopBubble={jest.fn()}
         onConfigureScreenAwareness={jest.fn()}
         onGrantOverlayPermission={onGrantOverlayPermission}
+        onScreenContextAutoSendChange={jest.fn()}
         {...idleMonitoring}
       />,
     );
@@ -84,6 +90,7 @@ describe('SettingsJarvisSection', () => {
     expect(view.getByText('Screen Awareness · Not enabled')).toBeOnTheScreen();
     expect(view.getByText(/Floating bubble: Off/)).toBeOnTheScreen();
     expect(view.getByText('Display over other apps · Not granted')).toBeOnTheScreen();
+    expect(view.getByLabelText('Screen Context Auto-send').props.value).toBe(false);
     await fireEvent.press(view.getByText('Grant Overlay Permission'));
     expect(onGrantOverlayPermission).toHaveBeenCalledTimes(1);
   });

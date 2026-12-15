@@ -1,6 +1,7 @@
 import { Feather } from '@expo/vector-icons';
 import { Pressable, Text, View } from 'react-native';
 
+import { SettingSwitch } from '@/components/settings/SettingSwitch';
 import type { AssistantSettings } from '@/lib/assistant/types';
 import {
   formatMonitoringRemaining,
@@ -24,6 +25,7 @@ type Props = {
   onStopBubble: () => void;
   onConfigureScreenAwareness: () => void;
   onGrantOverlayPermission: () => void;
+  onScreenContextAutoSendChange: (value: boolean) => void;
   onSelectMonitoringDuration: (durationMin: number) => void;
   onSelectMonitoringInterval: (intervalSec: number) => void;
   onStartMonitoring: () => void;
@@ -48,6 +50,7 @@ export function SettingsJarvisSection({
   onStopBubble,
   onConfigureScreenAwareness,
   onGrantOverlayPermission,
+  onScreenContextAutoSendChange,
   monitoringStatus,
   monitoringDurationMin,
   monitoringIntervalSec,
@@ -67,7 +70,7 @@ export function SettingsJarvisSection({
         <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Jarvis Assistant & Quick Access</Text>
       </View>
       <Text style={[styles.body, { color: colors.mutedForeground }]}>
-        অন্য অ্যাপের উপর Badboy bubble দেখাবে। Bubble ট্যাপ করলে Chat খুলবে; long-press করলে অনুমোদিত Screen Awareness service থেকে দৃশ্যমান লেখা সংগ্রহ করে Chat draft-এ দেবে। নিচে Screen Monitoring চালু করলে তুমি-set করা সময় পর্যন্ত মাঝে মাঝে স্ক্রিনের লেখা phone-এই জমা হবে — নিজে পাঠালে তবেই AI-তে যাবে।
+        অন্য অ্যাপের উপর Badboy bubble দেখাবে। Bubble ট্যাপ করলে Chat খুলবে; long-press করলে অনুমোদিত Screen Awareness service থেকে দৃশ্যমান লেখা সংগ্রহ করবে। Default-এ লেখা Chat draft-এ আসে — নিচের Auto-send toggle ON করলেই শুধু সরাসরি AI-তে পাঠাবে। Screen Monitoring চালু করলে তুমি-set করা সময় পর্যন্ত মাঝে মাঝে স্ক্রিনের লেখা phone-এই জমা হবে — নিজে পাঠালে তবেই AI-তে যাবে।
       </Text>
       <Text style={[styles.label, { color: colors.foreground, marginTop: 10 }]}>Display over other apps · {overlayPermissionGranted ? 'Granted' : 'Not granted'}</Text>
       {!overlayPermissionGranted ? (
@@ -162,7 +165,15 @@ export function SettingsJarvisSection({
           <Feather name="trash-2" size={14} color={colors.secondaryForeground} /><Text style={{ color: colors.secondaryForeground, fontWeight: '700' }}>Captures Clear</Text>
         </Pressable>
       </View>
-      <Text style={[styles.smallNote, { color: colors.mutedForeground }]}>Floating bubble: {settings.floatingAssistantEnabled ? 'On' : 'Off'}. পরিচিত sensitive pattern best-effort redacted হয়, সবকিছু ধরা নিশ্চিত নয়—Send করার আগে draft নিজে যাচাই করবে।</Text>
+      <View style={[styles.rule, { backgroundColor: colors.border }]} />
+      <SettingSwitch
+        colors={colors}
+        title="Screen Context Auto-send"
+        subtitle="ON হলে long-press-এ পড়া স্ক্রিনের লেখা draft ছাড়াই সরাসরি AI-তে পাঠাবে (খালি composer-এ)। OFF (default) হলে আগের মতো draft-এ আসবে, তুমি দেখে Send করবে।"
+        value={settings.screenContextAutoSend}
+        onValueChange={onScreenContextAutoSendChange}
+      />
+      <Text style={[styles.smallNote, { color: colors.mutedForeground }]}>Floating bubble: {settings.floatingAssistantEnabled ? 'On' : 'Off'}. পরিচিত sensitive pattern best-effort redacted হয়, সবকিছু ধরা নিশ্চিত নয়—draft মোডে Send করার আগে নিজে যাচাই করবে; Auto-send ON হলে লেখা যাচাই ছাড়াই যাবে।</Text>
     </View>
   );
 }

@@ -17,7 +17,14 @@ test('default assistant settings preserve Badboy identity, Bangla voice and priv
   assert.equal(DEFAULT_SETTINGS.autoSpeakReplies, false);
   assert.equal(DEFAULT_SETTINGS.wakeWordEnabled, true);
   assert.equal(DEFAULT_SETTINGS.autoSubmitVoice, true);
-  assert.equal(DEFAULT_SETTINGS.voiceIdentifier, null);
+  // Screen-context auto-send is opt-in only; fresh installs keep the draft flow.
+  assert.equal(DEFAULT_SETTINGS.screenContextAutoSend, false);
+  assert.equal(mergeAssistantSettings({}).screenContextAutoSend, false);
+  assert.equal(mergeAssistantSettings({ screenContextAutoSend: true }).screenContextAutoSend, true);
+  // Fresh installs preselect the standard Badboy cloud voice (female Bangla preset).
+  assert.equal(DEFAULT_SETTINGS.voiceIdentifier, 'edge:bn-BD-NabanitaNeural');
+  assert.equal(DEFAULT_SETTINGS.voiceIdentifiersByLanguage?.bn, 'edge:bn-BD-NabanitaNeural');
+  assert.equal(DEFAULT_SETTINGS.voiceIdentifiersByLanguage?.en, 'edge:en-US-AriaNeural');
 });
 
 test('mergeAssistantSettings migrates retired OpenAI provider and GPT models to Server AI/Groq', () => {

@@ -52,6 +52,8 @@ export interface AssistantSettings {
   autoSpeakReplies: boolean;
   wakeWordEnabled: boolean;
   floatingAssistantEnabled: boolean;
+  /** When ON, captured screen context is sent to AI directly instead of landing in the Chat draft. Default OFF. */
+  screenContextAutoSend: boolean;
   autoSubmitVoice: boolean;
   voiceLanguage: string;
   voiceIdentifier?: string | null;
@@ -95,9 +97,17 @@ export const DEFAULT_SETTINGS: AssistantSettings = {
   autoSpeakReplies: false,
   wakeWordEnabled: true,
   floatingAssistantEnabled: false,
+  screenContextAutoSend: false,
   autoSubmitVoice: true,
   voiceLanguage: 'bn-BD',
-  voiceIdentifier: null,
+  // Standard Badboy cloud voice for fresh installs (Owner decision,
+  // 2026-12-14): the first female preset of the default language. Users can
+  // change it any time in Settings; existing installs keep their saved choice.
+  voiceIdentifier: 'edge:bn-BD-NabanitaNeural',
+  voiceIdentifiersByLanguage: {
+    bn: 'edge:bn-BD-NabanitaNeural',
+    en: 'edge:en-US-AriaNeural',
+  },
   roadmap: {
     webDevelopment: true,
     appDevelopment: true,

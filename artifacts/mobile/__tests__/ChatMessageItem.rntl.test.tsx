@@ -106,6 +106,23 @@ describe('ChatMessageItem', () => {
     );
   });
 
+  it('plays YouTube inside the app when onPlayYouTubeInApp is provided', async () => {
+    const onOpenYouTube = jest.fn();
+    const onPlayYouTubeInApp = jest.fn();
+    await render(
+      <ChatMessageItem
+        {...baseProps}
+        item={{ ...assistantMessage, content: 'play demo song on youtube' }}
+        onOpenYouTube={onOpenYouTube}
+        onPlayYouTubeInApp={onPlayYouTubeInApp}
+      />,
+    );
+
+    await fireEvent.press(screen.getByLabelText('YouTube-এ demo খুলুন'));
+    expect(onPlayYouTubeInApp).toHaveBeenCalledWith('demo');
+    expect(onOpenYouTube).not.toHaveBeenCalled();
+  });
+
   it('renders attachment chips and hides listen when voice output is off', async () => {
     await render(
       <ChatMessageItem

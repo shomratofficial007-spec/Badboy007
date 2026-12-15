@@ -2,25 +2,48 @@ import { fireEvent, render } from '@testing-library/react-native';
 import React from 'react';
 
 import { SettingsVoiceSection } from '@/components/settings/SettingsVoiceSection';
-import type { AvailableSpeechVoice } from '@/lib/assistant/voice';
 
 jest.mock('@expo/vector-icons', () => ({ Feather: () => null }));
 
-jest.mock('@/lib/assistant/voice', () => ({
-  VOICE_LANGUAGES: [
-    { code: 'bn-BD', label: 'বাংলা (বাংলাদেশ)' },
-    { code: 'en-US', label: 'English (US)' },
-  ],
-  rememberVoiceForLanguage: jest.fn((preferences, language, identifier) => ({
-    ...preferences,
-    [language]: identifier,
-  })),
-  selectVoiceForLanguage: jest.fn(() => ({
-    voiceIdentifier: 'voice-1',
-    preferences: { 'bn-BD': 'voice-1' },
-  })),
-  speak: jest.fn(),
-  stopSpeaking: jest.fn(),
+jest.mock('@/lib/assistant/voice', () => {
+  const catalog = [
+    { id: 'edge:bn-BD-NabanitaNeural', edgeVoice: 'bn-BD-NabanitaNeural', language: 'bn-BD', gender: 'female', label: 'মহিলা কণ্ঠ · Nabanita' },
+    { id: 'edge:bn-BD-PradeepNeural', edgeVoice: 'bn-BD-PradeepNeural', language: 'bn-BD', gender: 'male', label: 'পুরুষ কণ্ঠ · Pradeep' },
+    { id: 'edge:en-US-AriaNeural', edgeVoice: 'en-US-AriaNeural', language: 'en-US', gender: 'female', label: 'Female · Aria' },
+    { id: 'edge:en-US-GuyNeural', edgeVoice: 'en-US-GuyNeural', language: 'en-US', gender: 'male', label: 'Male · Guy' },
+  ];
+  return {
+    VOICE_LANGUAGES: [
+      { code: 'bn-BD', label: 'বাংলা (বাংলাদেশ)' },
+      { code: 'en-US', label: 'English (US)' },
+    ],
+    BADBOY_VOICE_CATALOG: catalog,
+    badboyVoicePresetsForLanguage: jest.fn((language: string) => {
+      const base = language.toLowerCase().split(/[-_]/)[0];
+      const inGroup = catalog.filter((preset) => preset.language.toLowerCase().split(/[-_]/)[0] === base);
+      return {
+        female: inGroup.filter((preset) => preset.gender === 'female').slice(0, 3),
+        male: inGroup.filter((preset) => preset.gender === 'male').slice(0, 3),
+      };
+    }),
+    rememberVoiceForLanguage: jest.fn((preferences, language, identifier) => ({
+      ...preferences,
+      [language]: identifier,
+    })),
+    selectVoiceForLanguage: jest.fn(() => ({
+      voiceIdentifier: 'voice-1',
+      preferences: { 'bn-BD': 'voice-1' },
+    })),
+    speak: jest.fn(),
+    stopSpeaking: jest.fn(),
+  };
+});
+
+jest.mock('@/lib/assistant/voiceSelfTest', () => ({
+  describeBanglaVoiceAvailability: jest.fn(() => 'বাংলা Badboy voice আছে (mock)।'),
+  runVoiceSelfTest: jest.fn(({ onStatus }) => {
+    onStatus('ok', 'টেস্ট সফল — কণ্ঠ শোনা গেছে।');
+  }),
 }));
 
 const colors = {
@@ -39,11 +62,6 @@ const colors = {
   destructive: '#f44',
 };
 
-const voices: AvailableSpeechVoice[] = [
-  { identifier: 'voice-1', name: 'বাংলা ভয়েস', language: 'bn-BD' },
-  { identifier: 'voice-2', name: 'English Voice', language: 'en-US' },
-];
-
 const settings = {
   voiceProcessingConsent: true,
   voiceInputEnabled: true,
@@ -52,7 +70,7 @@ const settings = {
   autoSubmitVoice: false,
   wakeWordEnabled: false,
   voiceLanguage: 'bn-BD',
-  voiceIdentifier: 'voice-1',
+  voiceIdentifier: 'edge:bn-BD-NabanitaNeural',
   voiceIdentifiersByLanguage: {},
 };
 
@@ -61,8 +79,6 @@ function renderSection(overrides: Record<string, unknown> = {}) {
     colors,
     settings,
     languageSearch: '',
-    availableVoices: voices,
-    voiceListLoading: false,
     reminderTitle: 'কাজ',
     reminderBody: 'বিস্তারিত',
     reminderAt: '2026-12-06T10:00',
@@ -89,7 +105,10 @@ describe('SettingsVoiceSection', () => {
     const rendered = await view;
 
     expect(rendered.getByText('Voice Control Center')).toBeOnTheScreen();
-    expect(rendered.getByText('বাংলা ভয়েস')).toBeOnTheScreen();
+    expect(rendered.getByText('মহিলা কণ্ঠ · Female')).toBeOnTheScreen();
+    expect(rendered.getAllByText('মহিলা কণ্ঠ · Nabanita').length).toBeGreaterThan(0);
+    expect(rendered.getAllByText('পুরুষ কণ্ঠ · Pradeep').length).toBeGreaterThan(0);
+    expect(rendered.queryByText('ডিফল্ট / Cloud voice')).toBeNull();
 
     const switches = [
       'Voice Processing Consent',
@@ -113,18 +132,22 @@ describe('SettingsVoiceSection', () => {
       voiceIdentifiersByLanguage: { 'bn-BD': 'voice-1' },
     });
 
-    await fireEvent.press(rendered.getByText('বাংলা ভয়েস'));
+    await fireEvent.press(rendered.getAllByText('মহিলা কণ্ঠ · Nabanita')[0]);
     expect(props.updateSettings).toHaveBeenCalledWith({
-      voiceIdentifier: 'voice-1',
-      voiceIdentifiersByLanguage: { 'bn-BD': 'voice-1' },
+      voiceIdentifier: 'edge:bn-BD-NabanitaNeural',
+      voiceIdentifiersByLanguage: { 'bn-BD': 'edge:bn-BD-NabanitaNeural' },
     });
-    await fireEvent.press(rendered.getByLabelText('নমুনা শুনুন: বাংলা ভয়েস'));
-    expect(props.updateSettings).toHaveBeenCalledWith({ voiceIdentifier: 'voice-1' });
-    await fireEvent.press(rendered.getByText('ডিফল্ট / Cloud voice'));
+    await fireEvent.press(rendered.getAllByLabelText('নমুনা শুনুন: মহিলা কণ্ঠ · Nabanita')[0]);
+
+    await fireEvent.changeText(rendered.getByLabelText('Badboy voice খুঁজুন'), 'aria');
+    expect(rendered.getByText('Female · Aria')).toBeOnTheScreen();
+    await fireEvent.press(rendered.getByText('Female · Aria'));
     expect(props.updateSettings).toHaveBeenCalledWith({
-      voiceIdentifier: null,
-      voiceIdentifiersByLanguage: { 'bn-BD': null },
+      voiceLanguage: 'en-US',
+      voiceIdentifier: 'edge:en-US-AriaNeural',
+      voiceIdentifiersByLanguage: { 'en-US': 'edge:en-US-AriaNeural' },
     });
+
     await fireEvent.press(rendered.getByText('নমুনা বন্ধ করুন'));
 
     await fireEvent.press(rendered.getByText('YouTube'));
@@ -146,15 +169,13 @@ describe('SettingsVoiceSection', () => {
     expect(props.onCalendarDraft).toHaveBeenCalledTimes(1);
   });
 
-  it('renders loading, empty voices, disabled reminder and error states', async () => {
+  it('renders preset groups, disabled reminder and error states', async () => {
     const { view } = renderSection({
       settings: {
         ...settings,
         voiceIdentifier: null,
         languageSearch: '',
       },
-      availableVoices: [],
-      voiceListLoading: false,
       reminderTitle: '',
       reminderBody: '',
       reminderAt: '',
@@ -162,8 +183,19 @@ describe('SettingsVoiceSection', () => {
     });
     const rendered = await view;
 
-    expect(rendered.getByText('এই ভাষার কোনো installed voice পাওয়া যায়নি। ডিফল্ট voice ব্যবহার হবে। Android-এর Text-to-Speech settings থেকে voice install করতে পারো।')).toBeOnTheScreen();
+    expect(rendered.getByText('মহিলা কণ্ঠ · Female')).toBeOnTheScreen();
+    expect(rendered.getByText('পুরুষ কণ্ঠ · Male')).toBeOnTheScreen();
     expect(rendered.getByText('ডিভাইস কাজ ব্যর্থ')).toBeOnTheScreen();
     expect(rendered.getByText('ফোনে Reminder সেট করুন')).toBeOnTheScreen();
+  });
+
+  it('shows Bangla voice status and runs Test Voice without failing silently', async () => {
+    const { runVoiceSelfTest } = require('@/lib/assistant/voiceSelfTest');
+    const { view } = renderSection();
+    const rendered = await view;
+    expect(rendered.getByText('বাংলা Badboy voice আছে (mock)।')).toBeOnTheScreen();
+    await fireEvent.press(rendered.getByLabelText('Test Voice'));
+    expect(runVoiceSelfTest).toHaveBeenCalled();
+    expect(rendered.getByText('টেস্ট সফল — কণ্ঠ শোনা গেছে।')).toBeOnTheScreen();
   });
 });

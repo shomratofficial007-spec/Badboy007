@@ -16,7 +16,7 @@ import {
 } from 'react-native';
 import { useAssistant } from '@/context/AssistantContext';
 import { useOwnerAuth } from '@/context/OwnerAuthContext';
-import { VOICE_LANGUAGES, getAvailableSpeechVoices, rememberVoiceForLanguage, selectVoiceForLanguage, speak, stopSpeaking, type AvailableSpeechVoice } from '@/lib/assistant/voice';
+import { VOICE_LANGUAGES, rememberVoiceForLanguage, selectVoiceForLanguage, speak, stopSpeaking } from '@/lib/assistant/voice';
 import { disconnectGithubOAuth, getGithubOAuthConfig, getGithubOAuthStatus, startGithubOAuth, streamDeveloperAnalysis, streamReply } from '@/lib/assistant/api';
 import {
   addDeveloperProjectMemory,
@@ -132,8 +132,6 @@ export default function SettingsScreen() {
   const [telegramBusy, setTelegramBusy] = useState(false);
   const [telegramError, setTelegramError] = useState<string | null>(null);
   const [languageSearch, setLanguageSearch] = useState('');
-  const [availableVoices, setAvailableVoices] = useState<AvailableSpeechVoice[]>([]);
-  const [voiceListLoading, setVoiceListLoading] = useState(false);
   const [reminderTitle, setReminderTitle] = useState('');
   const [reminderBody, setReminderBody] = useState('');
   const [reminderAt, setReminderAt] = useState('');
@@ -267,13 +265,6 @@ export default function SettingsScreen() {
 
   useEffect(() => {
     let active = true;
-    setVoiceListLoading(true);
-    void getAvailableSpeechVoices()
-      .then((voices) => { if (active) setAvailableVoices(voices); })
-      .catch(() => {
-        // The voice list is optional; the default voice is used when it cannot be loaded.
-      })
-      .finally(() => { if (active) setVoiceListLoading(false); });
     hasTelegramBot().then((connected) => {
       if (active) setTelegramConnected(connected);
     }).catch(() => {
@@ -465,7 +456,7 @@ export default function SettingsScreen() {
           }
         } else if (action === 'open_device_settings') {
           const settingId = res.outputData.settingId;
-          const allowedSettings = ['wifi', 'bluetooth', 'sound', 'app', 'notifications'];
+          const allowedSettings = ['wifi', 'bluetooth', 'sound', 'app', 'notifications', 'battery'];
           if (typeof settingId !== 'string' || !allowedSettings.includes(settingId)) {
             failAction('The requested Android Settings screen is not in the verified allowlist.');
             return;
@@ -981,8 +972,9 @@ export default function SettingsScreen() {
   const [activeSettingsCategory, setActiveSettingsCategory] = useState<string | null>(null);
   const [settingsSearchQuery, setSettingsSearchQuery] = useState('');
   // OAuth state is declared after activeSettingsCategory on purpose: the
-  // Node settings-screen harness overrides hooks by index (52 = the category
-  // state above), and later hooks must not shift earlier indices.
+  // Node settings-screen harness overrides hooks by index (50 = the category
+  // state above; updated when the system voice-list state was removed),
+  // and later hooks must not shift earlier indices.
   const [githubOAuthEnabled, setGithubOAuthEnabled] = useState(false);
   const [githubConnectedLogin, setGithubConnectedLogin] = useState<string | null>(null);
   // Overlay permission state also lives after the index-52 category hook (see
@@ -1195,6 +1187,7 @@ export default function SettingsScreen() {
           onStopBubble={() => { void handleStopBubble(); }}
           onConfigureScreenAwareness={() => { void handleConfigureScreenAwareness(); }}
           onGrantOverlayPermission={() => { void handleGrantOverlayPermission(); }}
+          onScreenContextAutoSendChange={(value) => { void updateSettings({ screenContextAutoSend: value }); }}
           monitoringStatus={monitoringStatus}
           monitoringDurationMin={monitoringDurationMin}
           monitoringIntervalSec={monitoringIntervalSec}
@@ -1214,8 +1207,6 @@ export default function SettingsScreen() {
         colors={colors}
         settings={settings}
         languageSearch={languageSearch}
-        availableVoices={availableVoices}
-        voiceListLoading={voiceListLoading}
         reminderTitle={reminderTitle}
         reminderBody={reminderBody}
         reminderAt={reminderAt}

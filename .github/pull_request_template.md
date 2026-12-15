@@ -25,6 +25,9 @@
       risks and received explicit permission before proceeding.
 - [ ] Any existing bug found while building this feature is fixed here without
       introducing a regression.
+- [ ] I read `docs/FEATURE-KNOWLEDGE.md` before starting, and **updated it
+      (matching section + Update Log row) in this PR** if this change adds,
+      changes, or removes a feature — so the next agent auto-learns it.
 
 ## Tests
 

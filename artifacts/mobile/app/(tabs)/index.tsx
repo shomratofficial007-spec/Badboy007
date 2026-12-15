@@ -29,9 +29,15 @@ import { ChatHeader } from '@/components/chat/ChatHeader';
 import { ChatMessageItem } from '@/components/chat/ChatMessageItem';
 import { ChatModal } from '@/components/chat/ChatModal';
 import { ChatWelcome } from '@/components/chat/ChatWelcome';
+import { ChatAgentStatusStrip } from '@/components/chat/ChatAgentStatusStrip';
+import { ChatErrorBanner } from '@/components/chat/ChatErrorBanner';
+import {
+  getChatHeaderStatusColor,
+  getChatHeaderStatusText,
+  getFloatingVoiceStatusText,
+} from '@/lib/assistant/chatVoiceStatus';
 import {
   cleanSongQuery,
-  getYouTubeUrls,
   isGeneralMusicRequest,
 } from '@/lib/assistant/youtube';
 import { useAssistant } from '@/context/AssistantContext';
@@ -90,7 +96,6 @@ import {
   VOICE_MAX_RECORDING_MS,
   WAKE_WORD_FOLLOWUP_TIMEOUT_MS,
   VOICE_STANDBY_NOTIFICATION_TEXT,
-  getVoiceStandbyNotificationText,
   isVoiceTranscriptEligibleForAutoSubmit,
   resolveVoiceSubmission,
 } from '@/lib/assistant/voiceConversation';
@@ -159,6 +164,9 @@ export default function ChatScreen() {
     };
   }, []);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+  // Text currently being spoken in a voice turn, shown on the bubble so the
+  // user sees the reply being read aloud in background conversations.
+  const [speakingText, setSpeakingText] = useState('');
   const [wakeDetected, setWakeDetected] = useState(false);
   const [selectedLang, setSelectedLang] = useState<string>(settings.voiceLanguage);
   const [error, setError] = useState<string | null>(null);
@@ -215,6 +223,19 @@ export default function ChatScreen() {
     if (!formatted) return false;
     const existing = draftRef.current.trim();
     if (!existing || existing === formatted.trim()) {
+      // Auto-send (Settings toggle, default OFF): with an empty composer the
+      // captured context goes straight to AI. Any send rejection (busy,
+      // offline) falls back to the draft so captured text is never lost.
+      // A non-empty composer always uses the append/replace confirmation.
+      if (!existing && settings.screenContextAutoSend) {
+        setError(null);
+        void sendMessageRef.current(formatted)
+          .then((sent) => {
+            if (!sent) setDraft(formatted);
+          })
+          .catch(() => setDraft(formatted));
+        return true;
+      }
       setDraft(formatted);
       setError(null);
       Alert.alert('Screen context প্রস্তুত', 'দৃশ্যমান লেখা Chat draft-এ যোগ হয়েছে। পাঠানোর আগে দেখে নাও।');
@@ -242,7 +263,7 @@ export default function ChatScreen() {
       ],
     );
     return true;
-  }, []);
+  }, [settings.screenContextAutoSend]);
 
   useEffect(() => {
     const incoming = Array.isArray(routeParams.screen_context) ? routeParams.screen_context[0] : routeParams.screen_context;
@@ -334,35 +355,58 @@ export default function ChatScreen() {
     stopDictationRef.current?.();
     stopDictationRef.current = null;
     await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
+    // Mark the in-flight speech so the toggle equalizer keeps animating and
+    // the bubble shows "বলছি: <reply>" while the AI is actually speaking —
+    // previously voice-turn speech set no speaking state, so both froze.
+    setSpeakingMessageId('voice-reply');
+    setSpeakingText(text);
     await new Promise<void>((resolve) => {
+      let settled = false;
+      const settle = () => {
+        if (settled) return;
+        settled = true;
+        setSpeakingMessageId(null);
+        setSpeakingText('');
+        resolve();
+      };
+      // Voice turns run in the background bubble by design: allow playback
+      // to continue there instead of being stopped on AppState change.
       const started = speak(text, selectedLang, {
-        onDone: () => resolve(),
-        onError: () => resolve(),
-      }, settings.voiceIdentifier);
-      if (!started) resolve();
+        onDone: settle,
+        onError: settle,
+      }, settings.voiceIdentifier, { allowBackgroundPlayback: true });
+      if (!started) settle();
     });
   }, [selectedLang, settings.voiceIdentifier, settings.voiceOutputEnabled]);
 
   const speakReplyMessage = useCallback(async (messageId: string, text: string) => {
     if (!settings.voiceOutputEnabled || !text.trim()) return;
+    // Same audio-session handling as speakVoiceReply: after a manual voice
+    // turn the session is still in recording mode, where Android TTS stays
+    // silent (verified on device). Switch to playback BEFORE speaking, or
+    // the reply is generated but never heard — the exact bug reported
+    // 2026-12-14 ("voice dile ney, reply dei kintu pore sonay na").
+    await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
     await new Promise<void>((resolve) => {
+      let settled = false;
+      const settle = (failed: boolean) => {
+        if (settled) return;
+        settled = true;
+        setSpeakingMessageId(null);
+        if (failed) {
+          // Never fail silently: the user must know why nothing was heard.
+          setError('কণ্ঠে পড়া যায়নি। Settings → Voice থেকে অন্য voice সিলেক্ট করে আবার চেষ্টা করুন।');
+        }
+        resolve();
+      };
       setSpeakingMessageId(messageId);
       const started = speak(text, selectedLang, {
-        onDone: () => {
-          setSpeakingMessageId(null);
-          resolve();
-        },
-        onError: () => {
-          setSpeakingMessageId(null);
-          resolve();
-        },
+        onDone: () => settle(false),
+        onError: () => settle(true),
       }, settings.voiceIdentifier);
-      if (!started) {
-        setSpeakingMessageId(null);
-        resolve();
-      }
+      if (!started) settle(true);
     });
-  }, [selectedLang, settings.voiceIdentifier, settings.voiceOutputEnabled]);
+  }, [selectedLang, setError, settings.voiceIdentifier, settings.voiceOutputEnabled]);
 
   const resumeWakeWord = useCallback(async () => {
     if (!voiceSessionActiveRef.current || voiceSessionModeRef.current !== null) return;
@@ -546,6 +590,19 @@ export default function ChatScreen() {
     voiceCaptureStartingRef.current = true;
     clearWakeFollowupTimer();
     try {
+      // Permission and recorder preparation run BEFORE the wake listener
+      // releases the microphone — neither opens the mic. Previously both
+      // waited until after the stop, so capture only started seconds after
+      // the user began speaking and the first words were clipped
+      // (reported on device, 2026-12-14). Now recording can start the
+      // instant the wake AudioRecord releases.
+      const permissionGranted = await ensureVoiceMicrophonePermission();
+      if (!permissionGranted) throw new Error(getVoiceErrorMessage('permission_denied'));
+      const useNativeDictation = !forceRecorded && shouldUseNativeAndroidDictation(Platform.OS, selectedLang, isDictationAvailable());
+      if (!useNativeDictation) {
+        await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+        await audioRecorder.prepareToRecordAsync();
+      }
       if (mode !== 'wake' || forceRecorded) {
         // The offline wake listener owns an AudioRecord; stop it before the
         // conversation recorder opens so only one component owns the mic.
@@ -554,9 +611,7 @@ export default function ChatScreen() {
         // this stop because onDone may have re-armed the wake listener.
         await wakeWordLifecycle.enqueueStop().catch(() => undefined);
       }
-      const permissionGranted = await ensureVoiceMicrophonePermission();
-      if (!permissionGranted) throw new Error(getVoiceErrorMessage('permission_denied'));
-      if (!forceRecorded && shouldUseNativeAndroidDictation(Platform.OS, selectedLang, isDictationAvailable())) {
+      if (useNativeDictation) {
         // Android SpeechRecognizer is the single microphone owner in this path.
         // It supplies partial transcripts and its platform VAD; do not open Expo AudioRecorder too.
         voiceConfidenceRef.current = null;
@@ -660,8 +715,8 @@ export default function ChatScreen() {
         });
         return;
       }
-      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
-      await audioRecorder.prepareToRecordAsync();
+      // Audio session + recorder were already prepared above, before the
+      // wake listener released the microphone.
       transcriptionInFlightRef.current = false;
       speechDetectedRef.current = false;
       lastVoiceActivityAtRef.current = 0;
@@ -806,7 +861,6 @@ export default function ChatScreen() {
     if (awaitingSongName) {
       setAwaitingSongName(false);
       const cleanTitle = cleanSongQuery(text);
-      const { url, appUrl } = getYouTubeUrls(cleanTitle);
       answer = {
         ...answer,
         content: `"${cleanTitle}" গানটি ইউটিউবে প্লে করা হচ্ছে...`,
@@ -821,11 +875,11 @@ export default function ChatScreen() {
         suppressAutoSpeakForNextReplyRef.current = false;
         await speakVoiceReply(answer.content, speakForced);
       }
-      // Playback handoff: open YouTube now instead of restarting voice
-      // capture first — capture would keep the mic listening in Badboy while
-      // the song plays in YouTube. The wake-word lifecycle resumes capture
-      // when the user returns to Badboy.
-      await openYouTubeUrl(url, appUrl);
+      // Playback handoff: play inside the app now instead of restarting
+      // voice capture first — capture would keep the mic listening over the
+      // song. The in-app player offers an explicit "open in YouTube app"
+      // fallback; the wake-word lifecycle resumes capture on return.
+      router.push({ pathname: '/youtube-player', params: { q: cleanTitle } } as never);
       return true;
     }
 
@@ -1182,8 +1236,15 @@ export default function ChatScreen() {
       stopDictationRef.current?.();
       stopDictationRef.current = null;
       stopSpeaking();
+      setSpeakingMessageId(null);
+      setSpeakingText('');
       setListening(false);
       await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
+      // Manual voice off must not leave wake-word standby dead: when the
+      // wake setting is on, re-arm Hey Badboy standby immediately so the
+      // next "Hey Badboy" works without reopening anything.
+      voiceSessionActiveRef.current = true;
+      void resumeWakeWord().catch(() => undefined);
       return;
     }
 
@@ -1489,9 +1550,13 @@ export default function ChatScreen() {
       appStateSubscription.remove();
       subscription.remove();
       statusSubscription.remove();
-      // The lifecycle queue places this stop after any in-flight start while a
-      // new effect's start is placed after the stop.
-      void wakeWordLifecycle.cleanup(generation);
+      // Detach only, never stop: the wake service lifetime follows the
+      // wakeWordEnabled setting (the disabled branch above still stops it),
+      // not this screen's mount state. Stopping on unmount killed
+      // background wake listening whenever the app was swiped away. The
+      // native service is START_STICKY and restarts itself from
+      // onTaskRemoved; a re-mounted effect re-activates and re-checks status.
+      wakeWordLifecycle.detach(generation);
     };
   }, [ensureVoiceMicrophonePermission, settings.floatingAssistantEnabled, settings.voiceProcessingConsent, settings.wakeWordEnabled, settings.voiceInputEnabled, setVoiceSession, wakeWordLifecycle]);
 
@@ -1680,43 +1745,35 @@ export default function ChatScreen() {
     );
   };
 
-  const getStatusText = () => {
-    // Active voice/chat states come first. voiceStandbyOffline used to be
-    // checked before everything, so on unsupported Android versions the badge permanently read "Badboy AI
-    // Offline" — even while speaking/listening and while the provider strip
-    // correctly showed Online. The floating-assistant text below still
-    // reports standby state; the header badge tracks chat/online state.
-    if (transcribing) return 'কথা লেখা হচ্ছে…';
-    if (listening) return wakeDetected ? 'Hey Badboy সনাক্ত হয়েছে!' : 'শুনছি…';
-    if (speakingMessageId) return 'Badboy বলছে…';
-    if (busy) return chainProviderLabel ? `Badboy ভাবছে… (${chainProviderLabel})` : 'Badboy ভাবছে…';
-    if (voiceSessionMode === 'wake' || voiceSessionMode === 'live') return 'লাইভ ভয়েস চালু · কথা বলুন';
-    if (!settings.onlineAI) return 'অফলাইন মোড';
-    return 'Badboy প্রস্তুত';
+  // Header badge tracks chat/online state. Standby/offline lives on the
+  // floating bubble only — see getFloatingVoiceStatusText.
+  const statusInput = {
+    transcribing,
+    listening,
+    wakeDetected,
+    speakingMessageId,
+    busy,
+    chainProviderLabel,
+    voiceSessionMode,
+    onlineAI: settings.onlineAI,
   };
+  const getStatusText = () => getChatHeaderStatusText(statusInput);
+  const getStatusColor = () => getChatHeaderStatusColor(statusInput, colors);
 
-  const getStatusColor = () => {
-    if (listening || transcribing || speakingMessageId) return colors.primary;
-    if (busy || voiceSessionMode === 'wake' || voiceSessionMode === 'live') return '#f59e0b';
-    if (!settings.onlineAI) return colors.destructive;
-    return colors.secondaryForeground;
-  };
-
-  const floatingVoiceStatus = voiceStandbyOffline
-    ? getVoiceStandbyNotificationText(settings.wakeWordEnabled, settings.voiceInputEnabled, settings.voiceProcessingConsent, wakeWordReady)
-    : transcribing
-    ? 'কথা লেখা হচ্ছে…'
-    : listening && liveTranscript
-      ? `শুনছি: ${liveTranscript}`
-      : listening
-        ? 'শুনছি…'
-      : speakingMessageId
-        ? 'বলছি…'
-        : busy
-          ? 'ভাবছি…'
-          : voiceSessionMode === 'wake' || voiceSessionMode === 'live'
-            ? 'লাইভ ভয়েস চালু · কথা বলুন'
-            : 'Badboy প্রস্তুত';
+  const floatingVoiceStatus = getFloatingVoiceStatusText({
+    voiceStandbyOffline,
+    wakeWordEnabled: settings.wakeWordEnabled,
+    voiceInputEnabled: settings.voiceInputEnabled,
+    voiceProcessingConsent: settings.voiceProcessingConsent,
+    wakeWordReady,
+    transcribing,
+    listening,
+    liveTranscript,
+    speakingMessageId,
+    speakingText,
+    busy,
+    voiceSessionMode,
+  });
 
   useEffect(() => {
     // Not gated on floatingAssistantEnabled: a wake detection restores the
@@ -1759,6 +1816,9 @@ export default function ChatScreen() {
       speakingMessageId={speakingMessageId}
       onOpenYouTube={(webUrl, appUrl) => {
         void openYouTubeUrl(webUrl, appUrl);
+      }}
+      onPlayYouTubeInApp={(query) => {
+        router.push({ pathname: '/youtube-player', params: { q: query } } as never);
       }}
       onPlayMessage={(message) => {
         void playMessage(message);
@@ -1969,43 +2029,23 @@ export default function ChatScreen() {
         </Pressable>
       ) : null}
 
-      {agentStageStatus ? (
-        <View style={{ paddingHorizontal: 14, paddingBottom: 5 }}>
-          <Text style={{ color: colors.mutedForeground, fontSize: 10 }}>
-            {agentStageStatus.stage === 'tool-calling' ? 'Tool Calling' : agentStageStatus.stage.charAt(0).toUpperCase() + agentStageStatus.stage.slice(1)} · {agentStageStatus.status === 'started' ? 'চলছে' : agentStageStatus.status === 'completed' ? 'সম্পন্ন' : 'ব্যর্থ'}
-          </Text>
-        </View>
-      ) : null}
-
-      {agentRouteStatus ? (
-        <View style={{ paddingHorizontal: 14, paddingVertical: 6, flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-          <Feather name={agentRouteStatus.route === 'local' ? 'smartphone' : agentRouteStatus.route === 'free-fallback' ? 'cloud' : 'server'} size={13} color={agentRouteStatus.route === 'free-fallback' ? '#d97706' : colors.mutedForeground} />
-          <Text numberOfLines={2} style={{ flex: 1, color: colors.mutedForeground, fontSize: 11 }}>
-            {agentRouteStatus.route === 'local' ? 'Local OmniRoute · on-device' : agentRouteStatus.route === 'free-fallback' ? 'Free API backup · ' + (agentRouteStatus.reason ?? 'Local router unavailable') : (agentRouteStatus.provider ?? 'Server AI')}
-          </Text>
-        </View>
-      ) : null}
+      <ChatAgentStatusStrip
+        mutedForeground={colors.mutedForeground}
+        agentStageStatus={agentStageStatus}
+        agentRouteStatus={agentRouteStatus}
+      />
 
       {error ? (
-        <View style={[styles.errorBox, { backgroundColor: colors.destructive }]}>
-          <Feather name="alert-triangle" size={16} color={colors.destructiveForeground} />
-          <View style={{ flex: 1, gap: 8 }}>
-            <Text style={{ color: colors.destructiveForeground, fontSize: 13, lineHeight: 18 }}>{error}</Text>
-            {isOwnerLoginRequiredError(error) ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  void signOut().catch((cause) => {
-                    setError(cause instanceof Error ? cause.message : 'Owner session reset করা যায়নি। আবার চেষ্টা করুন।');
-                  });
-                }}
-                style={{ alignSelf: 'flex-start', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, backgroundColor: colors.destructiveForeground }}
-              >
-                <Text style={{ color: colors.destructive, fontWeight: '800', fontSize: 13 }}>Owner Login খুলুন</Text>
-              </Pressable>
-            ) : null}
-          </View>
-        </View>
+        <ChatErrorBanner
+          colors={colors}
+          error={error}
+          showOwnerLoginAction={isOwnerLoginRequiredError(error)}
+          onOwnerLoginPress={() => {
+            void signOut().catch((cause) => {
+              setError(cause instanceof Error ? cause.message : 'Owner session reset করা যায়নি। আবার চেষ্টা করুন।');
+            });
+          }}
+        />
       ) : null}
 
       <ChatComposer
@@ -2038,5 +2078,4 @@ const styles = StyleSheet.create({
   screen: { flex: 1 },
   messageList: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 16 },
   improveButton: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, padding: 8, marginTop: 4 },
-  errorBox: { marginHorizontal: 12, marginBottom: 8, borderRadius: 10, padding: 10, flexDirection: 'row', alignItems: 'center', gap: 8 },
 });

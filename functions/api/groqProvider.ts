@@ -80,6 +80,18 @@ export type GroqAudioTranscriptionResult =
   | { ok: true; text: string; model: string }
   | { ok: false; status: number; model: string };
 
+/**
+ * Resolve the configured Groq Whisper model (env `GROQ_WHISPER_MODEL`).
+ * Defaults to whisper-large-v3 (best multilingual accuracy). The faster
+ * whisper-large-v3-turbo can be selected by the deployment without a code
+ * change. Anything that is not a plain whisper-* id falls back to the
+ * default, mirroring getGroqChatModel's env hygiene.
+ */
+export function resolveGroqWhisperModel(configuredModel?: string): string {
+  const candidate = configuredModel?.trim() || DEFAULT_GROQ_WHISPER_MODEL;
+  return /^whisper-[a-z0-9-]+$/.test(candidate) ? candidate : DEFAULT_GROQ_WHISPER_MODEL;
+}
+
 function base64ToUint8Array(base64: string): Uint8Array {
   const binaryString = atob(base64);
   const bytes = new Uint8Array(binaryString.length);
@@ -100,10 +112,12 @@ export async function transcribeAudioWithGroq(options: {
   transcriptionPrompt?: string;
   signal?: AbortSignal;
   fetcher?: typeof fetch;
+  model?: string;
 }): Promise<GroqAudioTranscriptionResult> {
   const apiKey = options.apiKey.trim();
+  const model = resolveGroqWhisperModel(options.model);
   if (!apiKey) {
-    return { ok: false, status: 400, model: DEFAULT_GROQ_WHISPER_MODEL };
+    return { ok: false, status: 400, model };
   }
 
   const format = options.format.toLowerCase();
@@ -113,7 +127,7 @@ export async function transcribeAudioWithGroq(options: {
 
   const formData = new FormData();
   formData.append("file", audioBlob, `audio.${format}`);
-  formData.append("model", DEFAULT_GROQ_WHISPER_MODEL);
+  formData.append("model", model);
   formData.append("response_format", "json");
   formData.append("temperature", "0");
   if (options.lang) formData.append("language", options.lang);
@@ -128,13 +142,13 @@ export async function transcribeAudioWithGroq(options: {
   });
 
   if (!response.ok) {
-    return { ok: false, status: response.status, model: DEFAULT_GROQ_WHISPER_MODEL };
+    return { ok: false, status: response.status, model };
   }
 
   const result = (await response.json()) as { text?: unknown };
   const text = typeof result.text === "string" ? result.text.trim() : "";
   if (!text) {
-    return { ok: false, status: 502, model: DEFAULT_GROQ_WHISPER_MODEL };
+    return { ok: false, status: 502, model };
   }
-  return { ok: true, text, model: DEFAULT_GROQ_WHISPER_MODEL };
+  return { ok: true, text, model };
 }

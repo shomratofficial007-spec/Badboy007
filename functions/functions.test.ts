@@ -250,7 +250,7 @@ test("onRequestPost - rejects malformed voiceLanguage prompt text", async () => 
 test("onRequestPost - streams response when valid request and API key provided", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (url: string) => {
-    assert.ok(url.includes("openrouter.ai"));
+    assert.ok(new URL(String(url)).hostname === "api.groq.com", String(url));
     const mockSSE =
       'data: {"choices":[{"delta":{"content":"নমস্কার"}}]}\n\n' +
       'data: {"choices":[{"delta":{"content":"!"}}]}\n\n' +
@@ -269,7 +269,7 @@ test("onRequestPost - streams response when valid request and API key provided",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: "হাই" }),
       }),
-      env: { OPENROUTER_API_KEY: "test-secret-key" },
+      env: { GROQ_API_KEY: "test-groq-secret-key" },
     } as any;
 
     const response = await onRequestPost(context);
@@ -308,7 +308,7 @@ test("onRequestPost - chat reply language honors every selected voice locale", a
           voiceLanguage: "fr_FR",
         }),
       }),
-      env: { OPENROUTER_API_KEY: "test-secret-key" },
+      env: { GROQ_API_KEY: "test-groq-secret-key" },
     } as any);
     assert.strictEqual(response.status, 200);
     assert.match(systemPrompt, /fr-FR/);
@@ -867,49 +867,34 @@ test("onRequestPost - unknown TTS locale falls back locally instead of selecting
   }
 });
 
-test("onRequestPost - advances through fallback models on retryable 404, 429, 500, 503 errors and network failures", async () => {
+test("onRequestPost - advances through Groq keys on retryable 429, network failure and 503 errors", async () => {
   const originalFetch = globalThis.fetch;
-  const attemptedModels: string[] = [];
+  const attemptedKeys: string[] = [];
 
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
-    assert.ok(url.includes("openrouter.ai/api/v1/chat/completions"));
-    const body = JSON.parse(String(init?.body || "{}"));
-    const model = body.model;
-    attemptedModels.push(model);
+    assert.ok(url.includes("api.groq.com/openai/v1/chat/completions"));
+    attemptedKeys.push(new Headers(init?.headers).get("Authorization") ?? "");
 
-    if (model === "openrouter/free") {
-      // Primary model fails with 429 Rate Limit
+    if (attemptedKeys.length === 1) {
       return new Response(JSON.stringify({ error: { message: "Rate limit reached", code: 429 } }), {
         status: 429,
         headers: { "Content-Type": "application/json" },
       });
     }
-
-    if (model === "nvidia/nemotron-3-ultra-550b-a55b:free") {
-      // Second fallback fails with 503 Service Unavailable
-      return new Response(JSON.stringify({ error: { message: "Service unavailable", code: 503 } }), {
-        status: 503,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-    if (model === "nvidia/nemotron-3.5-lightning:free") {
-      // First fallback simulates an upstream network error
+    if (attemptedKeys.length === 2) {
       throw new Error("Simulated network timeout/disconnect");
     }
-
-    if (model === "recursive/flint-v1.1:free") {
-      // Final fallback succeeds with streaming SSE
+    if (attemptedKeys.length === 3) {
+      // Final Groq key succeeds with streaming SSE
       const mockSSE =
-        'data: {"choices":[{"delta":{"content":"Flint fallback response"}}]}\n\n' +
+        'data: {"choices":[{"delta":{"content":"Groq rotation response"}}]}\n\n' +
         "data: [DONE]\n\n";
       return new Response(mockSSE, {
         status: 200,
         headers: { "Content-Type": "text/event-stream" },
       });
     }
-
-    throw new Error(`Unexpected model attempted: ${model}`);
+    throw new Error(`Unexpected extra attempt: ${attemptedKeys.length}`);
   }) as typeof globalThis.fetch;
 
   try {
@@ -919,7 +904,11 @@ test("onRequestPost - advances through fallback models on retryable 404, 429, 50
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: "Hello Fallback" }),
       }),
-      env: { OPENROUTER_API_KEY: "test-secret-key" },
+      env: {
+        GROQ_API_KEY: "test-groq-key-1",
+        GROQ_API_KEY_2: "test-groq-key-2",
+        GROQ_API_KEY_3: "test-groq-key-3",
+      },
     } as any;
 
     const response = await onRequestPost(context);
@@ -927,39 +916,40 @@ test("onRequestPost - advances through fallback models on retryable 404, 429, 50
     assert.strictEqual(response.headers.get("Content-Type"), "text/event-stream");
 
     const text = await response.text();
-    assert.ok(text.includes('data: {"content":"Flint fallback response"}'));
+    assert.ok(text.includes('data: {"content":"Groq rotation response"}'));
     assert.ok(text.includes("data: [DONE]"));
 
-    // Verify exact sequence of models attempted
-    assert.deepStrictEqual(attemptedModels, [
-      "openrouter/free",
-      "nvidia/nemotron-3.5-lightning:free",
-      "nvidia/nemotron-3-ultra-550b-a55b:free",
-      "recursive/flint-v1.1:free",
-    ]);
+    // Every configured Groq key was attempted exactly once (rotation order varies).
+    assert.deepStrictEqual(new Set(attemptedKeys), new Set([
+      "Bearer test-groq-key-1",
+      "Bearer test-groq-key-2",
+      "Bearer test-groq-key-3",
+    ]));
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 
 
-test("onRequestPost - falls back from all OpenRouter 429 models to Gemini streaming", async () => {
+test("onRequestPost - falls back to the next Groq key when the first is rate limited", async () => {
   const originalFetch = globalThis.fetch;
-  const attemptedOpenRouterModels: string[] = [];
+  const attemptedKeys: string[] = [];
   let geminiCalled = false;
   globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
     const target = String(url);
-    if (target.includes("openrouter.ai/api/v1/chat/completions")) {
-      attemptedOpenRouterModels.push(JSON.parse(String(init?.body)).model);
-      return new Response(JSON.stringify({ error: { message: "Rate limit reached" } }), { status: 429 });
+    if (new URL(target).hostname === "api.groq.com") {
+      attemptedKeys.push(new Headers(init?.headers).get("Authorization") ?? "");
+      if (attemptedKeys.length === 1) {
+        return new Response(JSON.stringify({ error: { message: "Rate limit reached" } }), { status: 429 });
+      }
+      return new Response(
+        'data: {"choices":[{"delta":{"content":"Groq second key stream"}}]}\n\ndata: [DONE]\n\n',
+        { status: 200, headers: { "Content-Type": "text/event-stream" } },
+      );
     }
     if (new URL(target).hostname === "generativelanguage.googleapis.com") {
       geminiCalled = true;
-      assert.equal(new Headers(init?.headers).get("x-goog-api-key"), "test-gemini-key");
-      return new Response(
-        'data: {"candidates":[{"content":{"parts":[{"text":"Gemini fallback stream"}]}}]}\n\n',
-        { status: 200, headers: { "Content-Type": "text/event-stream" } },
-      );
+      throw new Error("Gemini must not be consulted by the Groq-only chat route");
     }
     throw new Error("Unexpected provider URL: " + target);
   }) as typeof globalThis.fetch;
@@ -968,22 +958,27 @@ test("onRequestPost - falls back from all OpenRouter 429 models to Gemini stream
       request: new Request("https://example.com/api/assistant/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: "Hello Gemini fallback" }),
+        body: JSON.stringify({ message: "Hello Groq keys" }),
       }),
-      env: { OPENROUTER_API_KEY: "test-openrouter-key", GEMINI_API_KEY: "test-gemini-key" },
+      env: {
+        GROQ_API_KEY: "test-groq-key-1",
+        GROQ_API_KEY_2: "test-groq-key-2",
+        GEMINI_API_KEY: "test-gemini-key",
+      },
     } as any);
     assert.equal(response.status, 200);
     const output = await response.text();
-    assert.match(output, /Gemini fallback stream/);
+    assert.match(output, /Groq second key stream/);
     assert.match(output, /data: \[DONE\]/);
-    assert.equal(geminiCalled, true);
-    assert.equal(attemptedOpenRouterModels.length, 5);
+    assert.equal(geminiCalled, false);
+    assert.equal(attemptedKeys.length, 2);
+    assert.notEqual(attemptedKeys[0], attemptedKeys[1]);
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 
-test("onRequestPost - falls back from rate-limited Gemini to Groq Groq-compatible streaming", async () => {
+test("onRequestPost - uses Groq directly without consulting rate-limited Gemini", async () => {
   const originalFetch = globalThis.fetch;
   let geminiCalled = false;
   let groqCalled = false;
@@ -1017,21 +1012,17 @@ test("onRequestPost - falls back from rate-limited Gemini to Groq Groq-compatibl
     } as any);
     assert.equal(response.status, 200);
     assert.match(await response.text(), /Groq fallback stream/);
-    assert.equal(geminiCalled, true);
+    assert.equal(geminiCalled, false);
     assert.equal(groqCalled, true);
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 
-test("onRequestPost - supports Gemini-only chat without requiring OpenRouter", async () => {
+test("onRequestPost - returns 503 for Gemini-only chat on the Groq-only route", async () => {
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = (async (url: string | URL) => {
-    assert.equal(new URL(String(url)).hostname, "generativelanguage.googleapis.com");
-    return new Response(
-      'data: {"candidates":[{"content":{"parts":[{"text":"Gemini-only response"}]}}]}\n\n',
-      { status: 200, headers: { "Content-Type": "text/event-stream" } },
-    );
+  globalThis.fetch = (async () => {
+    throw new Error("No provider must be called without a Groq key");
   }) as typeof globalThis.fetch;
   try {
     const response = await onRequestPost({
@@ -1042,20 +1033,21 @@ test("onRequestPost - supports Gemini-only chat without requiring OpenRouter", a
       }),
       env: { GEMINI_API_KEY: "test-gemini-key" },
     } as any);
-    assert.equal(response.status, 200);
-    assert.match(await response.text(), /Gemini-only response/);
+    assert.equal(response.status, 503);
+    const json = (await response.json()) as any;
+    assert.equal(json.code, "AI_NOT_CONFIGURED");
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 
-test("onRequestPost - returns final error when all fallback models fail with 500/504 errors", async () => {
+test("onRequestPost - returns final error when all Groq keys fail with 500/504 errors", async () => {
   const originalFetch = globalThis.fetch;
-  const attemptedModels: string[] = [];
+  const attemptedKeys: string[] = [];
 
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
-    const body = JSON.parse(String(init?.body || "{}"));
-    attemptedModels.push(body.model);
+    assert.ok(new URL(String(url)).hostname === "api.groq.com", String(url));
+    attemptedKeys.push(new Headers(init?.headers).get("Authorization") ?? "");
     return new Response(JSON.stringify({ error: "Upstream gateway failure" }), {
       status: 504,
       headers: { "Content-Type": "application/json" },
@@ -1069,7 +1061,11 @@ test("onRequestPost - returns final error when all fallback models fail with 500
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: "All models fail" }),
       }),
-      env: { OPENROUTER_API_KEY: "test-secret-key" },
+      env: {
+        GROQ_API_KEY: "test-groq-key-1",
+        GROQ_API_KEY_2: "test-groq-key-2",
+        GROQ_API_KEY_3: "test-groq-key-3",
+      },
     } as any;
 
     const response = await onRequestPost(context);
@@ -1077,14 +1073,13 @@ test("onRequestPost - returns final error when all fallback models fail with 500
     const json = (await response.json()) as any;
     assert.strictEqual(json.code, "AI_PROVIDER_REQUEST_FAILED");
 
-    // Must have attempted all 5 models in sequence
-    assert.deepStrictEqual(attemptedModels, [
-      "openrouter/free",
-      "nvidia/nemotron-3.5-lightning:free",
-      "nvidia/nemotron-3-ultra-550b-a55b:free",
-      "recursive/flint-v1.1:free",
-      "particle-ai/particle-1:free",
-    ]);
+    // Every configured Groq key was attempted exactly once (rotation order varies).
+    assert.deepStrictEqual(new Set(attemptedKeys), new Set([
+      "Bearer test-groq-key-1",
+      "Bearer test-groq-key-2",
+      "Bearer test-groq-key-3",
+    ]));
+    assert.equal(attemptedKeys.length, 3);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -1412,13 +1407,12 @@ test("personal auth verify route accepts only the configured Worker secret", asy
   assert.deepEqual(await accepted.json(), { authenticated: true });
 });
 
-test("onRequestPost - stops fallback when an upstream returns HTTP 200 without a response body", async () => {
+test("onRequestPost - does not retry a second key when the only Groq key returns HTTP 200 without a response body", async () => {
   const originalFetch = globalThis.fetch;
-  const attemptedModels: string[] = [];
+  const attemptedKeys: string[] = [];
 
   globalThis.fetch = (async (_url: string, init?: RequestInit) => {
-    const body = JSON.parse(String(init?.body || "{}"));
-    attemptedModels.push(body.model);
+    attemptedKeys.push(new Headers(init?.headers).get("Authorization") ?? "");
     return new Response(null, { status: 200 });
   }) as typeof globalThis.fetch;
 
@@ -1429,14 +1423,14 @@ test("onRequestPost - stops fallback when an upstream returns HTTP 200 without a
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: "Missing upstream stream body" }),
       }),
-      env: { OPENROUTER_API_KEY: "test-secret-key" },
+      env: { GROQ_API_KEY: "test-groq-key" },
     } as any;
 
     const response = await onRequestPost(context);
     assert.strictEqual(response.status, 502);
     const json = await response.json() as any;
     assert.strictEqual(json.code, "AI_PROVIDER_REQUEST_FAILED");
-    assert.deepStrictEqual(attemptedModels, ["openrouter/free"]);
+    assert.deepStrictEqual(attemptedKeys, ["Bearer test-groq-key"]);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -2209,9 +2203,9 @@ test("developer analysis reports native engine failures and finalizes its task",
 test("assistant chat reports empty, truncated and malformed upstream streams without a false completion marker", async () => {
   const originalFetch = globalThis.fetch;
   const cases = [
-    { name: "empty", body: "data: [DONE]\n\n", expected: /OpenRouter returned an empty response/ },
+    { name: "empty", body: "data: [DONE]\n\n", expected: /Groq returned an empty response/ },
     { name: "truncated", body: 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n', expected: /stream ended before the completion marker/ },
-    { name: "malformed", body: "data: {broken-json}\n\n", expected: /OpenRouter stream interrupted/ },
+    { name: "malformed", body: "data: {broken-json}\n\n", expected: /Groq stream interrupted/ },
   ];
 
   try {
@@ -2226,7 +2220,7 @@ test("assistant chat reports empty, truncated and malformed upstream streams wit
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ message: "hello" }),
         }),
-        env: { OPENROUTER_API_KEY: "test-key" },
+        env: { GROQ_API_KEY: "test-groq-key" },
       } as any);
       assert.equal(response.status, 200, scenario.name);
       const stream = await response.text();
@@ -2299,11 +2293,11 @@ test("assistant chat converts an upstream provider error event into a stream err
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: "hello" }),
       }),
-      env: { OPENROUTER_API_KEY: "test-openrouter-key" },
+      env: { GROQ_API_KEY: "test-groq-key" },
     } as any);
     assert.equal(response.status, 200);
     const stream = await response.text();
-    assert.match(stream, /OpenRouter stream interrupted/);
+    assert.match(stream, /Groq stream interrupted/);
     assert.doesNotMatch(stream, /data: \[DONE\]/);
   } finally {
     globalThis.fetch = originalFetch;
@@ -2332,22 +2326,25 @@ test("Worker fetch wrapper applies security headers to every API response path",
 });
 
 
-test("onRequestPost - falls back from all OpenRouter HTTP 502 model failures to Gemini streaming", async () => {
+test("onRequestPost - falls back to the next Groq key after HTTP 502 failures", async () => {
   const originalFetch = globalThis.fetch;
   let geminiCalled = false;
-  const attemptedModels: string[] = [];
+  const attemptedKeys: string[] = [];
   globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
     const target = String(url);
-    if (target.includes("openrouter.ai/api/v1/chat/completions")) {
-      attemptedModels.push(JSON.parse(String(init?.body || "{}")).model);
-      return new Response(JSON.stringify({ error: "Bad gateway" }), { status: 502 });
+    if (new URL(target).hostname === "api.groq.com") {
+      attemptedKeys.push(new Headers(init?.headers).get("Authorization") ?? "");
+      if (attemptedKeys.length === 1) {
+        return new Response(JSON.stringify({ error: "Bad gateway" }), { status: 502 });
+      }
+      return new Response(
+        'data: {"choices":[{"delta":{"content":"Groq recovered after 502"}}]}\n\ndata: [DONE]\n\n',
+        { status: 200, headers: { "Content-Type": "text/event-stream" } },
+      );
     }
     if (new URL(target).hostname === "generativelanguage.googleapis.com") {
       geminiCalled = true;
-      return new Response(
-        'data: {"candidates":[{"content":{"parts":[{"text":"Gemini recovered after OpenRouter 502"}]}}]}\n\n',
-        { status: 200, headers: { "Content-Type": "text/event-stream" } },
-      );
+      throw new Error("Gemini must not be consulted by the Groq-only chat route");
     }
     throw new Error("Unexpected provider URL: " + target);
   }) as typeof globalThis.fetch;
@@ -2359,12 +2356,17 @@ test("onRequestPost - falls back from all OpenRouter HTTP 502 model failures to 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: "Test 502 recovery" }),
       }),
-      env: { OPENROUTER_API_KEY: "test-openrouter-key", GEMINI_API_KEY: "test-gemini-key" },
+      env: {
+        GROQ_API_KEY: "test-groq-key-1",
+        GROQ_API_KEY_2: "test-groq-key-2",
+        GEMINI_API_KEY: "test-gemini-key",
+      },
     } as any);
     assert.equal(response.status, 200);
-    assert.match(await response.text(), /Gemini recovered after OpenRouter 502/);
-    assert.equal(geminiCalled, true);
-    assert.equal(attemptedModels.length, 5);
+    assert.match(await response.text(), /Groq recovered after 502/);
+    assert.equal(geminiCalled, false);
+    assert.equal(attemptedKeys.length, 2);
+    assert.notEqual(attemptedKeys[0], attemptedKeys[1]);
   } finally {
     globalThis.fetch = originalFetch;
   }

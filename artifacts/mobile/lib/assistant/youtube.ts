@@ -52,6 +52,59 @@ export function cleanSongQuery(raw: string): string {
   return cleaned.length > 0 ? cleaned : raw.trim();
 }
 
+const YOUTUBE_VIDEO_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/;
+
+export function isValidYouTubeVideoId(value: string): boolean {
+  return YOUTUBE_VIDEO_ID_PATTERN.test(value);
+}
+
+/**
+ * Extracts the first video id from YouTube search-results HTML. Search pages
+ * embed results as `"videoId":"xxxxxxxxxxx"` JSON fragments; the first match
+ * is the top result. Returns null when nothing parseable is found so callers
+ * can fall back to showing the results page itself.
+ */
+export function extractFirstYouTubeVideoId(html: string): string | null {
+  if (!html) return null;
+  const match = html.match(/"videoId":"([A-Za-z0-9_-]{11})"/);
+  return match?.[1] ?? null;
+}
+
+export function buildYouTubeEmbedUrl(videoId: string): string {
+  return `https://www.youtube-nocookie.com/embed/${videoId}?autoplay=1&rel=0&playsinline=1`;
+}
+
+/**
+ * Resolves a search query to its top video id by fetching the public search
+ * results page. Fails closed (null) on network/parse errors — callers fall
+ * back to opening the results page in-app or in the YouTube app.
+ */
+export async function fetchFirstYouTubeVideoId(
+  query: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string | null> {
+  const { url } = getYouTubeUrls(query);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8_000);
+  try {
+    const response = await fetchImpl(url, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36',
+        'Accept-Language': 'bn,en-US;q=0.9,en;q=0.8',
+      },
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+    const html = await response.text();
+    return extractFirstYouTubeVideoId(html);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function getYouTubeUrls(query: string): { url: string; appUrl: string } {
   const cleanQuery = cleanSongQuery(query);
   const encoded = encodeURIComponent(cleanQuery);

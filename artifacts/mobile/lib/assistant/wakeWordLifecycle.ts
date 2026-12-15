@@ -34,9 +34,16 @@ export function createWakeWordLifecycle(options: WakeWordLifecycleOptions) {
   const queue = createSerialTaskQueue();
   let generation = 0;
   let startPending = false;
+  // Set by detach(): a start that completes after its effect detached must
+  // NOT stop the native service — the service lifetime now follows the
+  // wake-word setting, not any single screen mount (2026-12-14 fix: swiping
+  // the app away used to kill background wake listening via cleanup stop).
+  let keepServiceOnStale = false;
 
-  const enqueueStop = (): Promise<void> =>
-    queue.enqueue(() => options.stop()).then(() => undefined);
+  const enqueueStop = (): Promise<void> => {
+    keepServiceOnStale = false;
+    return queue.enqueue(() => options.stop()).then(() => undefined);
+  };
 
   return {
     /** Starts a new effect generation and invalidates all older work. */
@@ -124,8 +131,12 @@ export function createWakeWordLifecycle(options: WakeWordLifecycleOptions) {
             const value = await options.start();
             if (candidate !== generation) {
               // This queued task still owns the native boundary, so release
-              // the microphone before the next queued task runs.
-              await options.stop().catch(() => undefined);
+              // the microphone before the next queued task runs — unless the
+              // owning effect detached without stopping (service must stay
+              // alive for background wake listening; see detach()).
+              if (!keepServiceOnStale) {
+                await options.stop().catch(() => undefined);
+              }
               return { status: 'skipped', reason: 'stale' };
             }
             return { status: 'started', value };
@@ -151,6 +162,22 @@ export function createWakeWordLifecycle(options: WakeWordLifecycleOptions) {
       generation += 1;
       startPending = false;
       await enqueueStop().catch(() => undefined);
+    },
+
+    /**
+     * Invalidates an effect generation WITHOUT stopping the native service.
+     * Used when a screen unmounts (e.g. the app is swiped away): wake
+     * listening is owned by the wakeWordEnabled setting, not by screen
+     * lifetime, so background detection must keep running. Turning the
+     * setting off still stops the service via enqueueStop() at the call
+     * site. A start already in flight completes without the stale-stop
+     * release (see keepServiceOnStale above).
+     */
+    detach(candidate: number): void {
+      if (candidate !== generation) return;
+      generation += 1;
+      startPending = false;
+      keepServiceOnStale = true;
     },
   };
 }

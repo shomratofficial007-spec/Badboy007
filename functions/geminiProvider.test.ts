@@ -33,42 +33,13 @@ describe("direct provider routing coverage", () => {
     { role: "user" as const, content: "Hello." },
   ];
 
-  it("returns the Gemini stream after exhausting OpenRouter model fallbacks", async () => {
+  it("returns the Groq stream directly without consulting OpenRouter or Gemini", async () => {
     const originalFetch = globalThis.fetch;
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
-      const url = new URL(String(input));
-      if (url.hostname === "openrouter.ai") {
-        return new Response(JSON.stringify({ error: { message: "rate limited" } }), { status: 429 });
-      }
-      if (url.hostname === "generativelanguage.googleapis.com") {
-        return new Response(
-          'data: {"candidates":[{"content":{"parts":[{"text":"direct Gemini"}]}}]}\n\n',
-          { status: 200, headers: { "Content-Type": "text/event-stream" } },
-        );
-      }
-      throw new Error("Unexpected provider host: " + url.hostname);
-    }) as typeof fetch;
-    try {
-      const routed = await fetchChatWithProviderFallbacks({
-        OPENROUTER_API_KEY: "test-openrouter-key",
-        GEMINI_API_KEY: "test-gemini-key",
-      } as never, messages);
-      assert.equal(routed.provider, "gemini");
-      assert.equal(routed.model, "gemini-3.5-flash-lite");
-      assert.match(await routed.response.text(), /direct Gemini/);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it("returns the Groq stream when Gemini is rate limited", async () => {
-    const originalFetch = globalThis.fetch;
+    let groqCalled = false;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
-      if (url.hostname === "generativelanguage.googleapis.com") {
-        return new Response(JSON.stringify({ error: { message: "quota exceeded" } }), { status: 429 });
-      }
       if (url.hostname === "api.groq.com") {
+        groqCalled = true;
         assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer test-groq-key");
         return new Response(
           'data: {"choices":[{"delta":{"content":"direct Groq"}}]}\n\ndata: [DONE]\n\n',
@@ -79,12 +50,32 @@ describe("direct provider routing coverage", () => {
     }) as typeof fetch;
     try {
       const routed = await fetchChatWithProviderFallbacks({
+        OPENROUTER_API_KEY: "test-openrouter-key",
         GEMINI_API_KEY: "test-gemini-key",
         GROQ_API_KEY: "test-groq-key",
       } as never, messages);
       assert.equal(routed.provider, "groq");
       assert.equal(routed.model, "qwen/qwen3.8-27b");
       assert.match(await routed.response.text(), /direct Groq/);
+      assert.equal(groqCalled, true);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("throws when no Groq key is configured, even if other providers are set", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      throw new Error("No provider must be called without a Groq key");
+    }) as typeof fetch;
+    try {
+      await assert.rejects(
+        fetchChatWithProviderFallbacks({
+          OPENROUTER_API_KEY: "test-openrouter-key",
+          GEMINI_API_KEY: "test-gemini-key",
+        } as never, messages),
+        /No Groq chat AI provider is configured/,
+      );
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -92,41 +83,47 @@ describe("direct provider routing coverage", () => {
 });
 
 
-describe("server chat cross-provider fallback (Node coverage suite)", () => {
-  it("uses Gemini after all OpenRouter free models are rate limited", async () => {
+describe("server chat Groq-only routing (Node coverage suite)", () => {
+  it("falls through to the next Groq key when the first is rate limited", async () => {
     const originalFetch = globalThis.fetch;
-    const attemptedModels: string[] = [];
+    const attemptedKeys: string[] = [];
     let geminiCalled = false;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
-      if (url.hostname === "openrouter.ai") {
-        attemptedModels.push(JSON.parse(String(init?.body)).model);
-        return new Response(JSON.stringify({ error: { message: "rate limited" } }), { status: 429 });
+      if (url.hostname === "api.groq.com") {
+        const authorization = new Headers(init?.headers).get("Authorization") ?? "";
+        attemptedKeys.push(authorization);
+        if (attemptedKeys.length === 1) {
+          return new Response(JSON.stringify({ error: { message: "rate limited" } }), { status: 429 });
+        }
+        return new Response(
+          'data: {"choices":[{"delta":{"content":"Groq second key"}}]}\n\ndata: [DONE]\n\n',
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
       }
       if (url.hostname === "generativelanguage.googleapis.com") {
         geminiCalled = true;
-        return new Response(
-          'data: {"candidates":[{"content":{"parts":[{"text":"Gemini fallback"}]}}]}\n\n',
-          { status: 200, headers: { "Content-Type": "text/event-stream" } },
-        );
+        throw new Error("Gemini must not be consulted by the Groq-only chat route");
       }
       throw new Error("Unexpected provider host: " + url.hostname);
     }) as typeof fetch;
     try {
       const response = await chatRequest({
-        OPENROUTER_API_KEY: "test-openrouter-key",
+        GROQ_API_KEY: "test-groq-key-1",
+        GROQ_API_KEY_2: "test-groq-key-2",
         GEMINI_API_KEY: "test-gemini-key",
       });
       assert.equal(response.status, 200);
-      assert.match(await response.text(), /Gemini fallback/);
-      assert.equal(attemptedModels.length, 5);
-      assert.equal(geminiCalled, true);
+      assert.match(await response.text(), /Groq second key/);
+      assert.equal(attemptedKeys.length, 2);
+      assert.notEqual(attemptedKeys[0], attemptedKeys[1]);
+      assert.equal(geminiCalled, false);
     } finally {
       globalThis.fetch = originalFetch;
     }
   });
 
-  it("uses Groq when Gemini returns 429", async () => {
+  it("uses Groq directly and never consults Gemini", async () => {
     const originalFetch = globalThis.fetch;
     let geminiCalled = false;
     let groqCalled = false;
@@ -143,7 +140,7 @@ describe("server chat cross-provider fallback (Node coverage suite)", () => {
         assert.equal(body.model, "qwen/qwen3.8-27b");
         assert.equal(body.stream, true);
         return new Response(
-          'data: {"choices":[{"delta":{"content":"Groq fallback"}}]}\n\ndata: [DONE]\n\n',
+          'data: {"choices":[{"delta":{"content":"Groq direct"}}]}\n\ndata: [DONE]\n\n',
           { status: 200, headers: { "Content-Type": "text/event-stream" } },
         );
       }
@@ -155,50 +152,55 @@ describe("server chat cross-provider fallback (Node coverage suite)", () => {
         GROQ_API_KEY: "test-groq-key",
       });
       assert.equal(response.status, 200);
-      assert.match(await response.text(), /Groq fallback/);
-      assert.equal(geminiCalled, true);
+      assert.match(await response.text(), /Groq direct/);
+      assert.equal(geminiCalled, false);
       assert.equal(groqCalled, true);
     } finally {
       globalThis.fetch = originalFetch;
     }
   });
 
-  it("serves Gemini-only chat without an OpenRouter key", async () => {
+  it("returns 503 when only Gemini is configured (Groq-only route)", async () => {
     const originalFetch = globalThis.fetch;
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
-      assert.equal(new URL(String(input)).hostname, "generativelanguage.googleapis.com");
-      return new Response(
-        'data: {"candidates":[{"content":{"parts":[{"text":"Gemini only"}]}}]}\n\n',
-        { status: 200, headers: { "Content-Type": "text/event-stream" } },
-      );
+    globalThis.fetch = (async () => {
+      throw new Error("No provider must be called without a Groq key");
     }) as typeof fetch;
     try {
       const response = await chatRequest({ GEMINI_API_KEY: "test-gemini-key" });
-      assert.equal(response.status, 200);
-      assert.match(await response.text(), /Gemini only/);
+      assert.equal(response.status, 503);
+      const payload = await response.json() as { code: string };
+      assert.equal(payload.code, "AI_NOT_CONFIGURED");
     } finally {
       globalThis.fetch = originalFetch;
     }
   });
 
-  it("does not try Groq after a non-retryable Gemini 400 response", async () => {
+  it("tries the next Groq key after a Groq 400 from the first key", async () => {
     const originalFetch = globalThis.fetch;
-    let groqCalled = false;
+    let groqAttempts = 0;
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = new URL(String(input));
-      if (url.hostname === "generativelanguage.googleapis.com") {
-        return new Response(JSON.stringify({ error: { message: "invalid request" } }), { status: 400 });
+      if (url.hostname === "api.groq.com") {
+        groqAttempts += 1;
+        if (groqAttempts === 1) {
+          return new Response(JSON.stringify({ error: { message: "invalid request" } }), { status: 400 });
+        }
+        return new Response(
+          'data: {"choices":[{"delta":{"content":"Groq recovered"}}]}\n\ndata: [DONE]\n\n',
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
       }
-      if (url.hostname === "api.groq.com") groqCalled = true;
       throw new Error("Unexpected provider host: " + url.hostname);
     }) as typeof fetch;
     try {
       const response = await chatRequest({
         GEMINI_API_KEY: "test-gemini-key",
-        GROQ_API_KEY: "test-groq-key",
+        GROQ_API_KEY: "test-groq-key-1",
+        GROQ_API_KEY_2: "test-groq-key-2",
       });
-      assert.equal(response.status, 502);
-      assert.equal(groqCalled, false);
+      assert.equal(response.status, 200);
+      assert.match(await response.text(), /Groq recovered/);
+      assert.equal(groqAttempts, 2);
     } finally {
       globalThis.fetch = originalFetch;
     }

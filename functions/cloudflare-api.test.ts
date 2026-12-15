@@ -82,7 +82,7 @@ test("chat rejects malformed payloads before calling the provider", async () => 
 
   const response = await handleApiRequest(
     request("/api/assistant/chat", "POST", { message: "   " }),
-    { OPENROUTER_API_KEY: "test-secret" },
+    { GROQ_API_KEY: "test-groq-secret" },
   );
   assert.equal(response.status, 400);
   assert.equal(called, false);
@@ -115,11 +115,11 @@ test("chat forwards a valid request and returns real streamed content in client 
       personality: "শান্ত",
       developerMode: false,
     }),
-    { OPENROUTER_API_KEY: "  test-secret  " },
+    { GROQ_API_KEY: "  test-groq-secret  " },
   );
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /text\/event-stream/);
-  assert.equal(sentBody?.model, "openrouter/free");
+  assert.equal(sentBody?.model, "qwen/qwen3.8-27b");
   assert.equal(sentBody?.stream, true);
   const messages = sentBody?.messages as Array<{ role: string; content: string }>;
   assert.equal(messages[1]?.content, "হ্যালো");
@@ -127,44 +127,50 @@ test("chat forwards a valid request and returns real streamed content in client 
   const streamText = await response.text();
   assert.match(streamText, /data: {"content":"হ্যালো"}/);
   assert.match(streamText, /data: \[DONE\]/);
-  assert.equal(streamText.includes("test-secret"), false);
+  assert.equal(streamText.includes("test-groq-secret"), false);
 });
 
 
-test("chat falls back from OpenRouter 429 to Gemini streaming", async () => {
-  const attemptedModels: string[] = [];
+test("chat falls back to the next Groq key when the first is rate limited", async () => {
+  const attemptedKeys: string[] = [];
   let geminiCalled = false;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
-    if (url.hostname === "openrouter.ai") {
-      attemptedModels.push(JSON.parse(String(init?.body)).model);
-      return new Response(JSON.stringify({ error: { message: "rate limited" } }), { status: 429 });
+    if (url.hostname === "api.groq.com") {
+      attemptedKeys.push(new Headers(init?.headers).get("Authorization") ?? "");
+      if (attemptedKeys.length === 1) {
+        return new Response(JSON.stringify({ error: { message: "rate limited" } }), { status: 429 });
+      }
+      return new Response(
+        'data: {"choices":[{"delta":{"content":"Groq second key"}}]}\n\ndata: [DONE]\n\n',
+        { status: 200, headers: { "Content-Type": "text/event-stream" } },
+      );
     }
     if (url.hostname === "generativelanguage.googleapis.com") {
       geminiCalled = true;
-      return new Response(
-        'data: {"candidates":[{"content":{"parts":[{"text":"Gemini fallback"}]}}]}\n\n',
-        { status: 200, headers: { "Content-Type": "text/event-stream" } },
-      );
+      throw new Error("Gemini must not be consulted by the Groq-only chat route");
     }
     throw new Error("Unexpected provider host: " + url.hostname);
   }) as typeof fetch;
 
   const response = await handleApiRequest(
     request("/api/assistant/chat", "POST", { message: "হ্যালো" }),
-    { OPENROUTER_API_KEY: "test-openrouter-key", GEMINI_API_KEY: "test-gemini-key" },
+    { GROQ_API_KEY: "test-groq-key-1", GROQ_API_KEY_2: "test-groq-key-2", GEMINI_API_KEY: "test-gemini-key" },
   );
   assert.equal(response.status, 200);
-  assert.match(await response.text(), /Gemini fallback/);
-  assert.equal(attemptedModels.length, 5);
-  assert.equal(geminiCalled, true);
+  assert.match(await response.text(), /Groq second key/);
+  assert.equal(attemptedKeys.length, 2);
+  assert.notEqual(attemptedKeys[0], attemptedKeys[1]);
+  assert.equal(geminiCalled, false);
 });
 
-test("chat falls back from Gemini 429 to Groq streaming", async () => {
+test("chat uses Groq directly without consulting Gemini", async () => {
   let groqCalled = false;
+  let geminiCalled = false;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
     if (url.hostname === "generativelanguage.googleapis.com") {
+      geminiCalled = true;
       return new Response(JSON.stringify({ error: { message: "Gemini quota exceeded" } }), { status: 429 });
     }
     if (url.hostname === "api.groq.com") {
@@ -188,23 +194,21 @@ test("chat falls back from Gemini 429 to Groq streaming", async () => {
   assert.equal(response.status, 200);
   assert.match(await response.text(), /Groq fallback/);
   assert.equal(groqCalled, true);
+  assert.equal(geminiCalled, false);
 });
 
-test("chat works with Gemini only when OpenRouter is not configured", async () => {
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    assert.equal(new URL(String(input)).hostname, "generativelanguage.googleapis.com");
-    return new Response(
-      'data: {"candidates":[{"content":{"parts":[{"text":"Gemini only"}]}}]}\n\n',
-      { status: 200, headers: { "Content-Type": "text/event-stream" } },
-    );
+test("chat returns 503 when only Gemini is configured (Groq-only route)", async () => {
+  globalThis.fetch = (async () => {
+    throw new Error("No provider must be called without a Groq key");
   }) as typeof fetch;
 
   const response = await handleApiRequest(
     request("/api/assistant/chat", "POST", { message: "হ্যালো" }),
     { GEMINI_API_KEY: "test-gemini-key" },
   );
-  assert.equal(response.status, 200);
-  assert.match(await response.text(), /Gemini only/);
+  assert.equal(response.status, 503);
+  const payload = await response.json() as { code: string };
+  assert.equal(payload.code, "AI_NOT_CONFIGURED");
 });
 
 test("chat converts provider rate limits into a clear 429 response", async () => {
@@ -216,7 +220,7 @@ test("chat converts provider rate limits into a clear 429 response", async () =>
 
   const response = await handleApiRequest(
     request("/api/assistant/chat", "POST", { message: "হ্যালো" }),
-    { OPENROUTER_API_KEY: "test-secret" },
+    { GROQ_API_KEY: "test-groq-secret" },
   );
   assert.equal(response.status, 429);
   const payload = await response.json() as { code: string; error: string };

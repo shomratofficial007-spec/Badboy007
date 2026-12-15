@@ -20,142 +20,110 @@ async function withFetch(
   }
 }
 
-async function run(): Promise<void> {
-  await withFetch(async (input) => {
-    const url = new URL(String(input));
-    if (url.hostname === "openrouter.ai") {
-      return new Response(JSON.stringify({ error: { message: "rate limited" } }), { status: 429 });
-    }
-    if (url.hostname === "generativelanguage.googleapis.com") {
-      return new Response(
-        'data: {"candidates":[{"content":{"parts":[{"text":"Gemini fallback"}]}}]}\n\n',
-        { status: 200, headers: { "Content-Type": "text/event-stream" } },
-      );
-    }
-    throw new Error("Unexpected provider host: " + url.hostname);
-  }, async () => {
-    const routed = await fetchChatWithProviderFallbacks({
-      OPENROUTER_API_KEY: "test-openrouter-key",
-      GEMINI_API_KEY: "test-gemini-key",
-    } as never, messages);
-    assert.equal(routed.provider, "gemini");
-    assert.match(await routed.response.text(), /Gemini fallback/);
-  });
+const groqSse = (text: string) => new Response(
+  `data: {"choices":[{"delta":{"content":"${text}"}}]}\n\ndata: [DONE]\n\n`,
+  { status: 200, headers: { "Content-Type": "text/event-stream" } },
+);
 
+async function run(): Promise<void> {
+  // Groq-only route (Owner decision, 2026-12-14): only the three server
+  // Groq keys are tried, in rotated order. OpenRouter/Gemini env keys must
+  // never be consulted by this function anymore.
   await withFetch(async (input, init) => {
     const url = new URL(String(input));
-    if (url.hostname === "generativelanguage.googleapis.com") {
-      return new Response(JSON.stringify({ error: { message: "quota exceeded" } }), { status: 429 });
-    }
     if (url.hostname === "api.groq.com") {
       assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer test-groq-key");
       const body = JSON.parse(String(init?.body));
       assert.equal(body.model, "qwen/qwen3.8-27b");
       assert.equal(body.stream, true);
-      return new Response(
-        'data: {"choices":[{"delta":{"content":"Groq fallback"}}]}\n\ndata: [DONE]\n\n',
-        { status: 200, headers: { "Content-Type": "text/event-stream" } },
-      );
+      return groqSse("Groq direct");
     }
     throw new Error("Unexpected provider host: " + url.hostname);
   }, async () => {
     const routed = await fetchChatWithProviderFallbacks({
+      OPENROUTER_API_KEY: "test-openrouter-key",
       GEMINI_API_KEY: "test-gemini-key",
       GROQ_API_KEY: "test-groq-key",
       GROQ_MODEL: "invalid model name",
     } as never, messages);
     assert.equal(routed.provider, "groq");
     assert.equal(routed.model, "qwen/qwen3.8-27b");
-    assert.match(await routed.response.text(), /Groq fallback/);
+    assert.match(await routed.response.text(), /Groq direct/);
   });
 
-  await withFetch(async (input) => {
+  await withFetch(async (input, init) => {
     const url = new URL(String(input));
-    if (url.hostname === "generativelanguage.googleapis.com") {
-      return new Response(JSON.stringify({ error: { message: "invalid request" } }), { status: 400 });
+    if (url.hostname !== "api.groq.com") {
+      throw new Error("Unexpected provider host: " + url.hostname);
     }
-    throw new Error("A non-retryable Gemini error must not call another provider.");
+    const authorization = new Headers(init?.headers).get("Authorization") ?? "";
+    if (authorization === "Bearer test-groq-key-1") {
+      return new Response(JSON.stringify({ error: { message: "rate limited" } }), { status: 429 });
+    }
+    return groqSse("Groq second key");
   }, async () => {
     const routed = await fetchChatWithProviderFallbacks({
+      GROQ_API_KEY: "test-groq-key-1",
+      GROQ_API_KEY_2: "test-groq-key-2",
       GEMINI_API_KEY: "test-gemini-key",
-      GROQ_API_KEY: "test-groq-key",
     } as never, messages);
-    assert.equal(routed.provider, "gemini");
-    assert.equal(routed.response.status, 400);
+    assert.equal(routed.provider, "groq");
+    assert.match(await routed.response.text(), /Groq second key/);
+  });
+
+  await withFetch(async (input, init) => {
+    const url = new URL(String(input));
+    if (url.hostname !== "api.groq.com") {
+      throw new Error("Unexpected provider host: " + url.hostname);
+    }
+    const authorization = new Headers(init?.headers).get("Authorization") ?? "";
+    if (authorization === "Bearer test-groq-key-1") throw new Error("Groq network failure");
+    return groqSse("Groq after network error");
+  }, async () => {
+    const routed = await fetchChatWithProviderFallbacks({
+      GROQ_API_KEY: "test-groq-key-1",
+      GROQ_API_KEY_2: "test-groq-key-2",
+    } as never, messages);
+    assert.equal(routed.provider, "groq");
+    assert.match(await routed.response.text(), /Groq after network error/);
   });
 
   await withFetch(async (input) => {
     const url = new URL(String(input));
-    if (url.hostname === "generativelanguage.googleapis.com") throw new Error("Gemini network failure");
     if (url.hostname === "api.groq.com") {
-      return new Response(
-        'data: {"choices":[{"delta":{"content":"Groq after Gemini network error"}}]}\n\ndata: [DONE]\n\n',
-        { status: 200, headers: { "Content-Type": "text/event-stream" } },
-      );
+      return new Response(JSON.stringify({ error: { message: "quota exceeded" } }), { status: 429 });
     }
     throw new Error("Unexpected provider host: " + url.hostname);
   }, async () => {
     const routed = await fetchChatWithProviderFallbacks({
-      GEMINI_API_KEY: "test-gemini-key",
       GROQ_API_KEY: "test-groq-key",
     } as never, messages);
     assert.equal(routed.provider, "groq");
-    assert.match(await routed.response.text(), /Groq after Gemini network error/);
-  });
-
-  await withFetch(async (input) => {
-    const url = new URL(String(input));
-    if (url.hostname === "openrouter.ai") throw new Error("OpenRouter network failure");
-    if (url.hostname === "generativelanguage.googleapis.com") {
-      return new Response(
-        'data: {"candidates":[{"content":{"parts":[{"text":"Gemini after OpenRouter network error"}]}}]}\n\n',
-        { status: 200, headers: { "Content-Type": "text/event-stream" } },
-      );
-    }
-    throw new Error("Unexpected provider host: " + url.hostname);
-  }, async () => {
-    const routed = await fetchChatWithProviderFallbacks({
-      OPENROUTER_API_KEY: "test-openrouter-key",
-      GEMINI_API_KEY: "test-gemini-key",
-    } as never, messages);
-    assert.equal(routed.provider, "gemini");
-    assert.match(await routed.response.text(), /Gemini after OpenRouter network error/);
-  });
-
-  await withFetch(async (input) => {
-    const url = new URL(String(input));
-    if (url.hostname === "generativelanguage.googleapis.com") {
-      return new Response(JSON.stringify({ error: { message: "quota exceeded" } }), { status: 429 });
-    }
-    if (url.hostname === "api.groq.com") throw new Error("Groq network failure");
-    throw new Error("Unexpected provider host: " + url.hostname);
-  }, async () => {
-    const routed = await fetchChatWithProviderFallbacks({
-      GEMINI_API_KEY: "test-gemini-key",
-      GROQ_API_KEY: "test-groq-key",
-    } as never, messages);
-    assert.equal(routed.provider, "gemini");
     assert.equal(routed.response.status, 429);
   });
 
-  await withFetch(async (input) => {
-    const url = new URL(String(input));
-    if (url.hostname === "openrouter.ai") {
-      return new Response(JSON.stringify({ error: { message: "rate limited" } }), { status: 429 });
-    }
-    throw new Error("An aborted request must not start Gemini fallback.");
+  await withFetch(async () => {
+    throw new Error("An aborted request must not call any provider.");
   }, async () => {
-    const routed = await fetchChatWithProviderFallbacks({
-      OPENROUTER_API_KEY: "test-openrouter-key",
-      GEMINI_API_KEY: "test-gemini-key",
-    } as never, messages, AbortSignal.abort());
-    assert.equal(routed.provider, "openrouter");
-    assert.equal(routed.response.status, 429);
+    await assert.rejects(
+      fetchChatWithProviderFallbacks({
+        GROQ_API_KEY: "test-groq-key",
+      } as never, messages, AbortSignal.abort()),
+      /All configured chat AI providers are unavailable/,
+    );
   });
 
   await assert.rejects(
+    fetchChatWithProviderFallbacks({
+      OPENROUTER_API_KEY: "test-openrouter-key",
+      GEMINI_API_KEY: "test-gemini-key",
+    } as never, messages),
+    /No Groq chat AI provider is configured/,
+  );
+
+  await assert.rejects(
     fetchChatWithProviderFallbacks({} as never, messages),
-    /No chat AI provider is configured/,
+    /No Groq chat AI provider is configured/,
   );
 }
 

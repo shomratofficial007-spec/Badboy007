@@ -315,6 +315,21 @@ class BadboyWakeWordService : Service() {
   var len=2;while(len<=n){val a=-2*PI/len;val wr0=cos(a);val wi0=sin(a);var s=0
    while(s<n){var wr=1.0;var wi=0.0;for(k in 0 until len/2){val u=s+k;val q=u+len/2;val tr=r[q]*wr-v[q]*wi;val ti=r[q]*wi+v[q]*wr;r[q]=r[u]-tr;v[q]=v[u]-ti;r[u]+=tr;v[u]+=ti;val nw=wr*wr0-wi*wi0;wi=wr*wi0+wi*wr0;wr=nw};s+=len};len=len shl 1}
  }
+ override fun onTaskRemoved(rootIntent: Intent?) {
+  super.onTaskRemoved(rootIntent)
+  // The user swiped the app away from recents. The service is START_STICKY
+  // and this restart keeps background wake listening alive even on OEM
+  // builds that stop foreground services when their task is removed.
+  // Only restart when wake or terminal was actually running (saved state);
+  // an explicit user stop stays stopped.
+  runCatching {
+   val saved = CombinedServiceState.load(this)
+   if (saved.wakeWordRunning || saved.terminalRunning) {
+    val restart = Intent(this, BadboyWakeWordService::class.java).setAction(ACTION_START_WAKE)
+    if (Build.VERSION.SDK_INT >= 26) startForegroundService(restart) else startService(restart)
+   }
+  }
+ }
  override fun onDestroy(){
   stopRequested=true
   running=false
