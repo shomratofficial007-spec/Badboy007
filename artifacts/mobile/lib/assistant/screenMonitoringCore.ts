@@ -5,13 +5,27 @@
  * lists, input clamping, and the bounded text built for Chat.
  */
 
+import { CHAT_DRAFT_MAX_LENGTH, SCREEN_CONTEXT_PROMPT_PREFIX } from './screenContextCore';
+
 export const SCREEN_MONITORING_DURATION_OPTIONS_MIN = [1, 5, 15, 30, 60] as const;
 export const SCREEN_MONITORING_INTERVAL_OPTIONS_SEC = [30, 60, 120, 300] as const;
 export const SCREEN_MONITORING_MIN_DURATION_MIN = 1;
 export const SCREEN_MONITORING_MAX_DURATION_MIN = 240;
 export const SCREEN_MONITORING_MIN_INTERVAL_SEC = 15;
 export const SCREEN_MONITORING_MAX_INTERVAL_SEC = 600;
-export const SCREEN_MONITORING_CONTEXT_MAX_LENGTH = 12_000;
+/**
+ * Chat-budgeted monitoring context length. The text built here is forwarded
+ * to Chat as screen context, where buildScreenContextDraft prepends
+ * SCREEN_CONTEXT_PROMPT_PREFIX and caps the whole draft at
+ * CHAT_DRAFT_MAX_LENGTH, keeping only the beginning. Budgeting monitoring to
+ * the remaining draft space (prompt prefix already subtracted) guarantees the
+ * newest captures — selected first, displayed chronologically — are not
+ * truncated away at the tail by Chat. Chat normalization only shrinks text
+ * (redaction, whitespace collapse, duplicate-line removal), so a monitoring
+ * text within this budget survives the transfer intact.
+ */
+export const SCREEN_MONITORING_CONTEXT_MAX_LENGTH =
+  CHAT_DRAFT_MAX_LENGTH - SCREEN_CONTEXT_PROMPT_PREFIX.length;
 
 export type ScreenMonitoringCapture = {
   capturedAtMs: number;
@@ -52,8 +66,12 @@ export function formatCaptureTime(capturedAtMs: number): string {
 
 /**
  * Builds the bounded context text sent to Chat from stored captures. Keeps the
- * newest captures that fit, drops consecutive duplicates, and never exceeds
- * maxLength. Empty/blank captures produce an empty string.
+ * newest captures that fit within maxLength (by default the Chat draft budget,
+ * SCREEN_MONITORING_CONTEXT_MAX_LENGTH), drops consecutive duplicates, and
+ * displays the kept captures chronologically. A single newest capture that
+ * alone exceeds the budget is clipped to fit instead of being dropped, so the
+ * latest screen state always survives. Empty/blank captures produce an empty
+ * string.
  */
 export function buildMonitoringContextText(
   captures: readonly ScreenMonitoringCapture[],
@@ -75,8 +93,23 @@ export function buildMonitoringContextText(
   // Newest first so the freshest screen state survives truncation.
   for (let index = usable.length - 1; index >= 0; index -= 1) {
     const capture = usable[index];
-    const block = `[${formatCaptureTime(capture.capturedAtMs)}]\n${capture.text}`;
-    if (used + block.length + 2 > maxLength) break;
+    const timestamp = `[${formatCaptureTime(capture.capturedAtMs)}]\n`;
+    const block = `${timestamp}${capture.text}`;
+    if (used + block.length + 2 > maxLength) {
+      // Clip a single oversized newest capture to the remaining budget
+      // (header + separator + timestamp overhead included) rather than
+      // dropping the latest screen state entirely. Older captures that do
+      // not fit whole are dropped, never partially kept.
+      if (!blocks.length) {
+        const availableText = maxLength - used - 2 - timestamp.length;
+        if (availableText > 0) {
+          const clipped = `${timestamp}${capture.text.slice(0, availableText)}`;
+          blocks.unshift(clipped);
+          used += clipped.length + 2;
+        }
+      }
+      break;
+    }
     blocks.unshift(block);
     used += block.length + 2;
   }

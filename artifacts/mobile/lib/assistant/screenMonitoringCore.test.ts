@@ -8,6 +8,11 @@ import {
   formatMonitoringRemaining,
   SCREEN_MONITORING_CONTEXT_MAX_LENGTH,
 } from './screenMonitoringCore';
+import {
+  buildScreenContextDraft,
+  CHAT_DRAFT_MAX_LENGTH,
+  SCREEN_CONTEXT_PROMPT_PREFIX,
+} from './screenContextCore';
 
 test('clamps user-set monitoring duration and interval to safe bounds', () => {
   assert.equal(clampMonitoringDurationMin(0), 1);
@@ -44,6 +49,67 @@ test('buildMonitoringContextText respects maxLength, keeping newest captures', (
   assert.ok(text.length <= 1_000);
   assert.ok(text.includes('Screen 19'));
   assert.ok(!text.includes('Screen 0 '));
+});
+
+/** Distinct-line capture (~1,800 chars) whose lines survive Chat normalization. */
+function distinctLineCapture(label: string, lines = 37): string {
+  return Array.from({ length: lines }, (_, index) =>
+    `${label}-l${String(index).padStart(2, '0')}-${'x'.repeat(40)}`).join('\n');
+}
+
+test('monitoring budget fits the Chat draft including the prompt prefix', () => {
+  assert.equal(
+    SCREEN_MONITORING_CONTEXT_MAX_LENGTH,
+    CHAT_DRAFT_MAX_LENGTH - SCREEN_CONTEXT_PROMPT_PREFIX.length,
+  );
+});
+
+test('full transfer to Chat keeps the newest capture intact at the tail', () => {
+  const t = new Date(2026, 11, 14, 9, 5, 3).getTime();
+  // Three distinct ~1,800-char captures: all fit a 12,000 budget, but only
+  // the newest two fit the 4,000-char Chat draft. Chat keeps the beginning,
+  // so the monitoring text must already drop the oldest capture.
+  const captures = [0, 1, 2].map((index) => ({
+    capturedAtMs: t + index * 60_000,
+    text: distinctLineCapture(`c${index}`),
+  }));
+  for (const capture of captures) assert.ok(capture.text.length > 1_700 && capture.text.length < 1_900);
+
+  const monitoringText = buildMonitoringContextText(captures);
+  assert.ok(monitoringText.length <= SCREEN_MONITORING_CONTEXT_MAX_LENGTH);
+  assert.ok(!monitoringText.includes('c0-l00-'));
+
+  const draft = buildScreenContextDraft(monitoringText);
+  assert.ok(draft.length <= CHAT_DRAFT_MAX_LENGTH);
+  assert.ok(draft.startsWith(SCREEN_CONTEXT_PROMPT_PREFIX));
+  // Middle capture present, newest capture present through its last line.
+  assert.ok(draft.includes('c1-l00-'));
+  assert.ok(draft.includes('c2-l00-'));
+  assert.ok(draft.includes('c2-l36-'));
+});
+
+test('a single oversized newest capture is clipped to the Chat budget, not dropped', () => {
+  const t = new Date(2026, 11, 14, 9, 5, 3).getTime();
+  const text = buildMonitoringContextText([
+    { capturedAtMs: t, text: distinctLineCapture('old', 37) },
+    { capturedAtMs: t + 60_000, text: distinctLineCapture('c9', 200) },
+  ]);
+  assert.ok(text.length > 0);
+  assert.ok(text.length <= SCREEN_MONITORING_CONTEXT_MAX_LENGTH);
+  assert.ok(text.includes('[09:06:03]\nc9-l00-'));
+  assert.ok(!text.includes('old-l00-'));
+
+  const draft = buildScreenContextDraft(text);
+  assert.ok(draft.length <= CHAT_DRAFT_MAX_LENGTH);
+  assert.ok(draft.includes('c9-l00-'));
+
+  // Same clipping under an explicit small budget.
+  const small = buildMonitoringContextText(
+    [{ capturedAtMs: t, text: distinctLineCapture('c9', 200) }],
+    200,
+  );
+  assert.ok(small.length > 0 && small.length <= 200);
+  assert.ok(small.includes('[09:05:03]\nc9-l00-'));
 });
 
 test('buildMonitoringContextText returns empty for no usable captures', () => {
