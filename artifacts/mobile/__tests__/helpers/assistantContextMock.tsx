@@ -13,7 +13,7 @@ type AssistantMockValue = {
   memories: MemoryNote[];
   settings: AssistantSettings;
   storageError: string | null;
-  setMessages: (messages: ChatMessage[]) => void;
+  setMessages: (messages: ChatMessage[] | ((current: ChatMessage[]) => ChatMessage[])) => void;
   updateSettings: (update: Partial<AssistantSettings>) => void;
   saveMemory: (title: string, content: string) => Promise<void>;
   updateMemory: (id: string, title: string, content: string) => Promise<void>;
@@ -43,10 +43,12 @@ export function AssistantMockProvider({
   children,
   initialMessages = [],
   initialSettings,
+  storageError = null,
 }: {
   children: React.ReactNode;
   initialMessages?: ChatMessage[];
   initialSettings?: Partial<AssistantSettings>;
+  storageError?: string | null;
 }) {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const [settings, setSettings] = useState<AssistantSettings>({
@@ -61,7 +63,7 @@ export function AssistantMockProvider({
       messages,
       memories: [],
       settings,
-      storageError: null,
+      storageError,
       setMessages,
       updateSettings: (update) => {
         mockAssistantState.settingsUpdates.push(update);
@@ -78,7 +80,7 @@ export function AssistantMockProvider({
       },
       clearExpertReviewDraft: () => setExpertReviewDraft(''),
     }),
-    [messages, settings, expertReviewDraft],
+    [messages, settings, expertReviewDraft, storageError],
   );
 
   return (

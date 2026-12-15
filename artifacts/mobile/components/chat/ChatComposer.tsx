@@ -17,6 +17,8 @@ interface ChatComposerProps {
   draft: string;
   onChangeDraft: (value: string) => void;
   onSend: () => void;
+  /** When provided and busy, the primary action switches to Stop generating. */
+  onStopGenerating?: () => void;
   onPickAttachment: () => void;
   pendingAttachments: AgenticAttachmentInput[];
   onRemoveAttachment: (attachment: AgenticAttachmentInput) => void;
@@ -41,6 +43,7 @@ export function ChatComposer({
   draft,
   onChangeDraft,
   onSend,
+  onStopGenerating,
   onPickAttachment,
   pendingAttachments,
   onRemoveAttachment,
@@ -66,7 +69,11 @@ export function ChatComposer({
     listening || transcribing || voiceSessionMode === 'manual' || voiceSessionMode === 'wake' || voiceSessionMode === 'live';
   const voiceDisabled =
     !voiceInputEnabled || !voiceProcessingConsent || voiceSessionMode === 'wake' || voiceSessionMode === 'live';
-  const primaryAction = getComposerPrimaryAction(draft, pendingAttachments?.length ?? 0);
+  const primaryAction = getComposerPrimaryAction(
+    draft,
+    pendingAttachments?.length ?? 0,
+    busy && Boolean(onStopGenerating),
+  );
   const liveVoiceActive = voiceSessionMode === 'wake' || voiceSessionMode === 'live';
   const liveVoiceDisabled =
     !voiceInputEnabled ||
@@ -147,7 +154,29 @@ export function ChatComposer({
           <Feather name="mic" size={18} color={colors.foreground} />
         )}
       </Pressable>
-      {primaryAction === 'send' ? (
+      {primaryAction === 'stop' && onStopGenerating ? (
+        <>
+          <Pressable
+            onPress={onStopGenerating}
+            accessibilityRole="button"
+            accessibilityLabel="উত্তর তৈরি বন্ধ করুন"
+            testID="chat-stop"
+            style={[styles.roundButton, { backgroundColor: colors.secondary }]}
+          >
+            <Feather name="square" size={16} color={colors.foreground} />
+          </Pressable>
+          {liveVoiceActive ? (
+            <Pressable
+              onPress={onToggleLiveVoice}
+              accessibilityRole="button"
+              accessibilityLabel="লাইভ ভয়েস কথোপকথন বন্ধ করুন"
+              style={[styles.roundButton, { backgroundColor: colors.primary }]}
+            >
+              <Feather name="phone-off" size={18} color={colors.primaryForeground} />
+            </Pressable>
+          ) : null}
+        </>
+      ) : primaryAction === 'send' ? (
         <>
           <Pressable
             onPress={onSend}

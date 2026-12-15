@@ -71,6 +71,7 @@ import { getActiveCustomSkillContext } from '@/lib/assistant/skillStorage';
 import { loadEnabledPluginIds } from '@/lib/assistant/pluginStorage';
 import { getDeveloperModeSkillContext } from '@/lib/assistant/developerModeSkill';
 import { createStreamChunkBuffer } from '@/lib/assistant/streamChunkBuffer';
+import { buildConversationTranscript } from '@/lib/assistant/chatTranscript';
 import { createWakeWordLifecycle } from '@/lib/assistant/wakeWordLifecycle';
 import { runWakeWordRetry } from '@/lib/assistant/wakeWordRetry';
 import { createChatLatencyTracker } from '@/lib/assistant/chatLatencyMetrics';
@@ -130,7 +131,7 @@ export default function ChatScreen() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerModal, setDrawerModal] = useState<'search' | 'history' | 'options' | 'newChat' | 'tools' | null>(null);
   const [chatSearch, setChatSearch] = useState('');
-  const { messages, setMessages, settings, updateSettings, setExpertReviewDraft } = useAssistant();
+  const { messages, setMessages, settings, updateSettings, setExpertReviewDraft, storageError, clearChat: clearPersistedChat } = useAssistant();
   const { signOut } = useOwnerAuth();
   const [draft, setDraft] = useState('');
   const draftRef = useRef(draft);
@@ -181,6 +182,13 @@ export default function ChatScreen() {
   const listRef = useRef<FlatList<ChatMessage>>(null);
   const isNearLatestMessageRef = useRef(true);
   const stopDictationRef = useRef<(() => void) | null>(null);
+  // The active streaming generation (send or regenerate) can be cancelled from
+  // the composer Stop button; the ref also blocks a fast double-submit race.
+  const activeGenerationRef = useRef<AbortController | null>(null);
+  const generationBusyRef = useRef(false);
+  // Incremented when the conversation is cleared/replaced so an in-flight or
+  // late-settling generation can never repopulate the new transcript.
+  const conversationEpochRef = useRef(0);
   const voiceConfidenceRef = useRef<number | null>(null);
   const voiceTranscriptSubmittedRef = useRef(false);
   const sendMessageRef = useRef<(rawText: string) => Promise<boolean>>(async () => false);
@@ -827,10 +835,17 @@ export default function ChatScreen() {
     });
   }, [setError]);
 
+  const releaseGeneration = useCallback((controller: AbortController) => {
+    if (activeGenerationRef.current === controller) {
+      activeGenerationRef.current = null;
+      generationBusyRef.current = false;
+    }
+  }, []);
+
   const sendMessage = useCallback(async (rawText: string): Promise<boolean> => {
     const text = rawText.trim();
     if (!text && !(pendingAttachments?.length ?? 0)) return false;
-    if (busy || attachmentBusy) {
+    if (busy || attachmentBusy || generationBusyRef.current) {
       setError('AI আগের উত্তর শেষ করছে। একটু পরে আবার চেষ্টা করুন।');
       return false;
     }
@@ -840,6 +855,13 @@ export default function ChatScreen() {
       setError('অফলাইন মোড চালু আছে। বার্তা AI-তে পাঠানো হচ্ছে না।');
       return false;
     }
+    // Synchronous lock closes the double-submit window before React state
+    // updates, while the AbortController powers the composer Stop action.
+    const controller = new AbortController();
+    const generationEpoch = conversationEpochRef.current;
+    const isActiveConversation = () => conversationEpochRef.current === generationEpoch;
+    generationBusyRef.current = true;
+    activeGenerationRef.current = controller;
     // Capture voice-session ownership now: session-end paths (Stop button,
     // dictation onDone) clear voiceSessionActiveRef while this reply is
     // still streaming, and the finally block must still speak the answer
@@ -851,74 +873,97 @@ export default function ChatScreen() {
     setAgentRouteStatus(null);
     setAgentStageStatus(null);
 
-    const userMessage = newMessage('user', text || 'এই সংযুক্তিগুলো বিশ্লেষণ করো।');
+    let userMessage = newMessage('user', text || 'এই সংযুক্তিগুলো বিশ্লেষণ করো।');
     let answer = newMessage('assistant');
-    let working = [...messages, userMessage, answer];
-    setMessages(working);
+    setMessages((current) => {
+      if (!isActiveConversation()) return current;
+      return [...current, userMessage, answer];
+    });
     setBusy(true);
     setChainProviderLabel(null);
 
     if (awaitingSongName) {
-      setAwaitingSongName(false);
-      const cleanTitle = cleanSongQuery(text);
-      answer = {
-        ...answer,
-        content: `"${cleanTitle}" গানটি ইউটিউবে প্লে করা হচ্ছে...`,
-      };
-      setMessages([...messages, userMessage, answer]);
-      setBusy(false);
-      if (voiceSessionAtEntry) {
-        // Same entry-flag contract as the streaming finally block below: the
-        // live ref may already be cleared by a session-end path, and a stop
-        // pressed during the turn must suppress this reply (and clear the flag).
-        const speakForced = !suppressAutoSpeakForNextReplyRef.current;
-        suppressAutoSpeakForNextReplyRef.current = false;
-        await speakVoiceReply(answer.content, speakForced);
+      try {
+        setAwaitingSongName(false);
+        const cleanTitle = cleanSongQuery(text);
+        answer = {
+          ...answer,
+          content: `"${cleanTitle}" গানটি ইউটিউবে প্লে করা হচ্ছে...`,
+        };
+        const songAnswer = answer;
+        if (isActiveConversation()) {
+          setMessages((current) => current.map((message) => message.id === songAnswer.id ? songAnswer : message));
+          setBusy(false);
+          setChainProviderLabel(null);
+        }
+        releaseGeneration(controller);
+        if (isActiveConversation() && voiceSessionAtEntry) {
+          // Same entry-flag contract as the streaming finally block below: the
+          // live ref may already be cleared by a session-end path, and a stop
+          // pressed during the turn must suppress this reply (and clear the flag).
+          const speakForced = !suppressAutoSpeakForNextReplyRef.current;
+          suppressAutoSpeakForNextReplyRef.current = false;
+          await speakVoiceReply(answer.content, speakForced);
+        }
+        // Playback handoff: play inside the app now instead of restarting
+        // voice capture first — capture would keep the mic listening over the
+        // song. The in-app player offers an explicit "open in YouTube app"
+        // fallback; the wake-word lifecycle resumes capture on return.
+        if (isActiveConversation()) {
+          router.push({ pathname: '/youtube-player', params: { q: cleanTitle } } as never);
+        }
+        return true;
+      } finally {
+        releaseGeneration(controller);
       }
-      // Playback handoff: play inside the app now instead of restarting
-      // voice capture first — capture would keep the mic listening over the
-      // song. The in-app player offers an explicit "open in YouTube app"
-      // fallback; the wake-word lifecycle resumes capture on return.
-      router.push({ pathname: '/youtube-player', params: { q: cleanTitle } } as never);
-      return true;
     }
 
     if (isGeneralMusicRequest(text)) {
-      setAwaitingSongName(true);
-      answer = {
-        ...answer,
-        content: 'কোন গান শুনতে চাও?',
-      };
-      setMessages([...messages, userMessage, answer]);
-      setBusy(false);
-      if (voiceSessionAtEntry) {
-        const speakForced = !suppressAutoSpeakForNextReplyRef.current;
-        suppressAutoSpeakForNextReplyRef.current = false;
-        await speakVoiceReply(answer.content, speakForced);
-        const activeMode = voiceSessionModeRef.current;
-        if (activeMode && !voiceTurnFinalizingRef.current && shouldContinueVoiceSession(activeMode, settings.autoSubmitVoice)) await startVoiceCapture(activeMode);
+      try {
+        setAwaitingSongName(true);
+        answer = {
+          ...answer,
+          content: 'কোন গান শুনতে চাও?',
+        };
+        const questionAnswer = answer;
+        if (isActiveConversation()) {
+          setMessages((current) => current.map((message) => message.id === questionAnswer.id ? questionAnswer : message));
+          setBusy(false);
+          setChainProviderLabel(null);
+        }
+        releaseGeneration(controller);
+        if (!isActiveConversation()) return true;
+        if (voiceSessionAtEntry) {
+          const speakForced = !suppressAutoSpeakForNextReplyRef.current;
+          suppressAutoSpeakForNextReplyRef.current = false;
+          await speakVoiceReply(answer.content, speakForced);
+          const activeMode = voiceSessionModeRef.current;
+          if (activeMode && !voiceTurnFinalizingRef.current && shouldContinueVoiceSession(activeMode, settings.autoSubmitVoice)) await startVoiceCapture(activeMode);
+        }
+        if (!voiceSessionActiveRef.current && isDictationAvailable() && settings.voiceProcessingConsent) {
+          setTimeout(() => {
+            setListening(true);
+            stopDictationRef.current = dictateOnce({
+              lang: selectedLang,
+              onTranscript: (songName) => {
+                setDraft(songName.slice(0, 4000));
+              },
+              onError: (errType) => {
+                setError(getVoiceErrorMessage(errType));
+              },
+              onDone: () => {
+                setListening(false);
+                stopDictationRef.current = null;
+              },
+            });
+          }, 1200);
+        } else if (!voiceSessionActiveRef.current) {
+          await resumeWakeWord();
+        }
+        return true;
+      } finally {
+        releaseGeneration(controller);
       }
-      if (!voiceSessionActiveRef.current && isDictationAvailable() && settings.voiceProcessingConsent) {
-        setTimeout(() => {
-          setListening(true);
-          stopDictationRef.current = dictateOnce({
-            lang: selectedLang,
-            onTranscript: (songName) => {
-              setDraft(songName.slice(0, 4000));
-            },
-            onError: (errType) => {
-              setError(getVoiceErrorMessage(errType));
-            },
-            onDone: () => {
-              setListening(false);
-              stopDictationRef.current = null;
-            },
-          });
-        }, 1200);
-      } else if (!voiceSessionActiveRef.current) {
-        await resumeWakeWord();
-      }
-      return true;
     }
 
     const attachmentsToSend = pendingAttachments ?? [];
@@ -926,10 +971,12 @@ export default function ChatScreen() {
       console.info(JSON.stringify({ component: 'badboy-mobile-chat', ...metric }));
     });
     if (attachmentsToSend.length) {
-      userMessage.attachments = attachmentsToSend.map((item) => item.reference);
-      working = [...messages, userMessage, answer];
-      setMessages(working);
-      setPendingAttachments([]);
+      userMessage = { ...userMessage, attachments: attachmentsToSend.map((item) => item.reference) };
+      const messageWithAttachments = userMessage;
+      if (isActiveConversation()) {
+        setMessages((current) => current.map((message) => message.id === messageWithAttachments.id ? messageWithAttachments : message));
+        setPendingAttachments([]);
+      }
     }
 
     try {
@@ -958,10 +1005,11 @@ export default function ChatScreen() {
       const streamBuffer = createStreamChunkBuffer(
         (chunk) => {
           answer = { ...answer, content: answer.content + chunk };
-          working = working.map((message) =>
-            message.id === answer.id ? answer : message,
-          );
-          setMessages(working);
+          const snapshot = answer;
+          setMessages((current) => {
+            if (!isActiveConversation()) return current;
+            return current.map((message) => message.id === snapshot.id ? snapshot : message);
+          });
           latencyTracker.markFirstUiUpdate();
         },
         requestAnimationFrame,
@@ -978,61 +1026,91 @@ export default function ChatScreen() {
           enabledPluginIds,
           attachmentsToSend,
           (status) => {
+            if (!isActiveConversation()) return;
             setAgentRouteStatus(status);
             setChainProviderLabel(status.route === 'worker' ? status.provider ?? null : null);
             if (status.route !== 'local') setAgentStageStatus(null);
           },
-          setAgentStageStatus,
+          (stage) => {
+            if (isActiveConversation()) setAgentStageStatus(stage);
+          },
+          undefined,
+          controller.signal,
         );
       } finally {
         streamBuffer.flush();
       }
       latencyTracker.markComplete();
     } catch (cause) {
-      if (attachmentsToSend.length) setPendingAttachments((current) => [...attachmentsToSend, ...(current ?? [])].slice(0, 4));
-      const failureText = cause instanceof Error
-        ? cause.message
-        : 'AI সংযোগে সমস্যা হয়েছে। কিছুক্ষণ পর চেষ্টা করুন।';
-      if (answer.content.trim()) {
-        // A partial answer already streamed: keep the previous behaviour —
-        // drop the bubble and surface the failure as a banner instead.
-        working = working.filter((message) => message.id !== answer.id);
-        setMessages(working);
-        setError(failureText);
-      } else {
-        // Nothing streamed yet (e.g. every chain stop failed): keep a visible
-        // assistant bubble carrying the friendly retry text ("Badboy ব্যর্থ
-        // হয়েছে। আবার চেষ্টা করুন।") instead of only a transient banner. The
-        // finally block below still clears busy state, speaks this text on
-        // voice turns, and restarts voice capture — so the next user message
-        // or voice turn starts fresh and the conversation never gets stuck.
-        answer = { ...answer, content: failureText };
-        working = working.map((message) => (message.id === answer.id ? answer : message));
-        setMessages(working);
-        setError(null);
+      if (isActiveConversation()) {
+        const aborted = controller.signal.aborted || (cause instanceof Error && cause.name === 'AbortError');
+        if (aborted) {
+          // Stop keeps a partial answer readable; an empty placeholder is removed.
+          if (!answer.content.trim()) {
+            setMessages((current) => current.filter((message) => message.id !== answer.id));
+          }
+          setError(null);
+        } else {
+          if (attachmentsToSend.length) {
+            setPendingAttachments((current) => [...attachmentsToSend, ...(current ?? [])].slice(0, 4));
+          }
+          const failureText = cause instanceof Error
+            ? cause.message
+            : 'AI সংযোগে সমস্যা হয়েছে। কিছুক্ষণ পর চেষ্টা করুন।';
+          if (answer.content.trim()) {
+            // A partial answer already streamed: keep the previous behaviour —
+            // drop the bubble and surface the failure as a banner instead.
+            setMessages((current) => current.filter((message) => message.id !== answer.id));
+            setError(failureText);
+          } else {
+            // Nothing streamed yet (e.g. every chain stop failed): keep a visible
+            // assistant bubble carrying the friendly retry text ("Badboy ব্যর্থ
+            // হয়েছে। আবার চেষ্টা করুন।") instead of only a transient banner. The
+            // finally block below still clears busy state, speaks this text on
+            // voice turns, and restarts voice capture — so the next user message
+            // or voice turn starts fresh and the conversation never gets stuck.
+            answer = { ...answer, content: failureText };
+            const failureAnswer = answer;
+            setMessages((current) => current.map((message) => message.id === failureAnswer.id ? failureAnswer : message));
+            setError(null);
+          }
+        }
       }
     } finally {
-      setBusy(false);
-      setChainProviderLabel(null);
-      if (voiceSessionActiveRef.current || voiceSessionAtEntry) {
-        const speakForced = voiceSessionAtEntry && !suppressAutoSpeakForNextReplyRef.current;
-        suppressAutoSpeakForNextReplyRef.current = false;
-        await speakVoiceReply(answer.content, speakForced);
-        const activeMode = voiceSessionModeRef.current;
-        if (activeMode && !voiceTurnFinalizingRef.current && shouldContinueVoiceSession(activeMode, settings.autoSubmitVoice)) await startVoiceCapture(activeMode);
-      } else {
-        const autoSpeak = shouldAutoSpeakTextReply(
-          settings.autoSpeakReplies,
-          settings.voiceOutputEnabled,
-          voiceSessionActiveRef.current,
-          suppressAutoSpeakForNextReplyRef.current,
-        );
-        suppressAutoSpeakForNextReplyRef.current = false;
-        if (autoSpeak) await speakReplyMessage(answer.id, answer.content);
+      const stillActive = isActiveConversation();
+      if (stillActive) {
+        setBusy(false);
+        setChainProviderLabel(null);
+      }
+      releaseGeneration(controller);
+      if (stillActive) {
+        const aborted = controller.signal.aborted;
+        if (voiceSessionActiveRef.current || voiceSessionAtEntry) {
+          if (!aborted) {
+            const speakForced = voiceSessionAtEntry && !suppressAutoSpeakForNextReplyRef.current;
+            suppressAutoSpeakForNextReplyRef.current = false;
+            await speakVoiceReply(answer.content, speakForced);
+          } else {
+            suppressAutoSpeakForNextReplyRef.current = false;
+          }
+          const activeMode = voiceSessionModeRef.current;
+          if (activeMode && !voiceTurnFinalizingRef.current && shouldContinueVoiceSession(activeMode, settings.autoSubmitVoice)) await startVoiceCapture(activeMode);
+        } else if (!aborted) {
+          const autoSpeak = shouldAutoSpeakTextReply(
+            settings.autoSpeakReplies,
+            settings.voiceOutputEnabled,
+            voiceSessionActiveRef.current,
+            suppressAutoSpeakForNextReplyRef.current,
+          );
+          suppressAutoSpeakForNextReplyRef.current = false;
+          if (autoSpeak) await speakReplyMessage(answer.id, answer.content);
+        } else {
+          suppressAutoSpeakForNextReplyRef.current = false;
+        }
       }
     }
     return true;
-  }, [attachmentBusy, awaitingSongName, busy, messages, pendingAttachments, resumeWakeWord, selectedLang, setError, setMessages, settings, speakReplyMessage, speakVoiceReply, startVoiceCapture]);
+  }, [attachmentBusy, awaitingSongName, busy, messages, pendingAttachments, releaseGeneration, resumeWakeWord, selectedLang, setError, setMessages, settings, speakReplyMessage, speakVoiceReply, startVoiceCapture]);
 
   sendMessageRef.current = sendMessage;
 
@@ -1604,18 +1682,39 @@ export default function ChatScreen() {
 
 
   const shareConversation = async () => {
+    if (busy) {
+      setError('উত্তর শেষ হলে চ্যাট শেয়ার করা যাবে।');
+      return;
+    }
     if (!messages.length) {
       setError('শেয়ার করার মতো কোনো চ্যাট নেই।');
       return;
     }
-    const transcript = messages.map((item) =>
-      `${item.role === 'user' ? 'আপনি' : 'Badboy AI'}: ${item.content}`,
-    ).join('\\n\\n');
+    const transcript = buildConversationTranscript(messages);
     try {
       await Share.share({ message: transcript, title: 'Badboy AI চ্যাট' });
     } catch {
       setError('চ্যাট শেয়ার করা যায়নি।');
     }
+  };
+
+  const stopGeneration = () => {
+    const controller = activeGenerationRef.current;
+    if (controller && !controller.signal.aborted) controller.abort();
+  };
+
+  const resetConversationGeneration = () => {
+    // Abort the active stream and release its lock immediately; the epoch bump
+    // makes the old generation's late catch/finally harmless.
+    conversationEpochRef.current += 1;
+    const controller = activeGenerationRef.current;
+    activeGenerationRef.current = null;
+    generationBusyRef.current = false;
+    setBusy(false);
+    setChainProviderLabel(null);
+    setAgentRouteStatus(null);
+    setAgentStageStatus(null);
+    if (controller && !controller.signal.aborted) controller.abort();
   };
 
   const chooseAiStyle = () => {
@@ -1655,53 +1754,137 @@ export default function ChatScreen() {
 
 
   const regenerateAnswer = useCallback(async (message: ChatMessage) => {
-    if (busy || !settings.onlineAI) {
+    if (busy || generationBusyRef.current || !settings.onlineAI) {
       setError(!settings.onlineAI ? 'আবার উত্তর পেতে অনলাইন AI চালু করুন।' : 'আগের উত্তর শেষ হলে আবার চেষ্টা করুন।');
       return;
     }
     const index = messages.findIndex((item) => item.id === message.id);
+    if (index < 0) {
+      setError('উত্তরটি খুঁজে পাওয়া যায়নি।');
+      return;
+    }
     const previousUser = [...messages.slice(0, index)].reverse().find((item) => item.role === 'user');
     if (!previousUser) {
       setError('এই উত্তরের আগের প্রশ্নটি পাওয়া যায়নি।');
       return;
     }
-    const replacement = newMessage('assistant');
-    let working = [...messages.slice(0, index), replacement];
-    setMessages(working);
-    setBusy(true);
-    setChainProviderLabel(null);
-    setError(null);
-    setAgentRouteStatus(null);
-    setAgentStageStatus(null);
-    try {
-      await streamAgenticReply(
-        previousUser.content,
-        settings,
-        messages.slice(0, index).slice(-8).map(({ role, content }) => ({ role, content })),
-        (chunk) => {
-        const updated = { ...replacement, content: replacement.content + chunk };
-        working = working.map((item) => item.id === replacement.id ? updated : item);
-        setMessages(working);
-        },
-        '',
-        settings.developerMode ? getDeveloperModeSkillContext() : '',
-        await loadEnabledPluginIds().catch(() => []),
-        previousUser.attachments ?? [],
-        (status) => {
-          setAgentRouteStatus(status);
-          setChainProviderLabel(status.route === 'worker' ? status.provider ?? null : null);
-          if (status.route !== 'local') setAgentStageStatus(null);
-        },
-        setAgentStageStatus,
-      );
-    } catch (cause) {
-      setMessages(messages);
-      setError(cause instanceof Error ? cause.message : 'নতুন উত্তর পাওয়া যায়নি।');
-    } finally {
-      setBusy(false);
+    const originalMessages = messages;
+    const runRegenerate = async () => {
+      if (busy || generationBusyRef.current) {
+        setError('আগের উত্তর শেষ হলে আবার চেষ্টা করুন।');
+        return;
+      }
+      const controller = new AbortController();
+      const generationEpoch = conversationEpochRef.current;
+      const isActiveConversation = () => conversationEpochRef.current === generationEpoch;
+      generationBusyRef.current = true;
+      activeGenerationRef.current = controller;
+      const voiceSessionAtEntry = voiceSessionActiveRef.current;
+      let replacement = newMessage('assistant');
+      setMessages((current) => {
+        if (!isActiveConversation()) return current;
+        const targetIndex = current.findIndex((item) => item.id === message.id);
+        if (targetIndex < 0) return current;
+        return [...current.slice(0, targetIndex), replacement];
+      });
+      setBusy(true);
       setChainProviderLabel(null);
+      setError(null);
+      setAgentRouteStatus(null);
+      setAgentStageStatus(null);
+      try {
+        const streamBuffer = createStreamChunkBuffer(
+          (chunk) => {
+            replacement = { ...replacement, content: replacement.content + chunk };
+            const snapshot = replacement;
+            setMessages((current) => {
+              if (!isActiveConversation()) return current;
+              return current.map((item) => item.id === snapshot.id ? snapshot : item);
+            });
+          },
+          requestAnimationFrame,
+          cancelAnimationFrame,
+        );
+        try {
+          await streamAgenticReply(
+            previousUser.content,
+            settings,
+            originalMessages.slice(0, index).slice(-8).map(({ role, content }) => ({ role, content })),
+            streamBuffer.push,
+            '',
+            settings.developerMode ? getDeveloperModeSkillContext() : '',
+            await loadEnabledPluginIds().catch(() => []),
+            previousUser.attachments ?? [],
+            (status) => {
+              if (!isActiveConversation()) return;
+              setAgentRouteStatus(status);
+              setChainProviderLabel(status.route === 'worker' ? status.provider ?? null : null);
+              if (status.route !== 'local') setAgentStageStatus(null);
+            },
+            (stage) => {
+              if (isActiveConversation()) setAgentStageStatus(stage);
+            },
+            undefined,
+            controller.signal,
+          );
+        } finally {
+          streamBuffer.flush();
+        }
+      } catch (cause) {
+        if (isActiveConversation()) {
+          const aborted = controller.signal.aborted || (cause instanceof Error && cause.name === 'AbortError');
+          if (aborted) {
+            if (!replacement.content.trim()) {
+              setMessages((current) => isActiveConversation() ? originalMessages : current);
+            }
+            setError(null);
+          } else {
+            setMessages((current) => isActiveConversation() ? originalMessages : current);
+            setError(cause instanceof Error ? cause.message : 'নতুন উত্তর পাওয়া যায়নি।');
+          }
+        }
+      } finally {
+        const stillActive = isActiveConversation();
+        if (stillActive) {
+          setBusy(false);
+          setChainProviderLabel(null);
+        }
+        releaseGeneration(controller);
+        if (stillActive && !controller.signal.aborted) {
+          if (voiceSessionActiveRef.current || voiceSessionAtEntry) {
+            const speakForced = voiceSessionAtEntry && !suppressAutoSpeakForNextReplyRef.current;
+            suppressAutoSpeakForNextReplyRef.current = false;
+            if (replacement.content.trim()) await speakVoiceReply(replacement.content, speakForced);
+            const activeMode = voiceSessionModeRef.current;
+            if (activeMode && !voiceTurnFinalizingRef.current && shouldContinueVoiceSession(activeMode, settings.autoSubmitVoice)) await startVoiceCapture(activeMode);
+          } else {
+            const autoSpeak = shouldAutoSpeakTextReply(
+              settings.autoSpeakReplies,
+              settings.voiceOutputEnabled,
+              voiceSessionActiveRef.current,
+              suppressAutoSpeakForNextReplyRef.current,
+            );
+            suppressAutoSpeakForNextReplyRef.current = false;
+            if (autoSpeak && replacement.content.trim()) await speakReplyMessage(replacement.id, replacement.content);
+          }
+        } else {
+          suppressAutoSpeakForNextReplyRef.current = false;
+        }
+      }
+    };
+    if (index < messages.length - 1) {
+      Alert.alert(
+        'উত্তর আবার তৈরি করবেন?',
+        'এই উত্তরের পরের বার্তাগুলো মুছে যাবে।',
+        [
+          { text: 'বাতিল', style: 'cancel' },
+          { text: 'চালিয়ে যান', onPress: () => { void runRegenerate(); } },
+        ],
+      );
+      return;
     }
-  }, [busy, messages, setMessages, settings]);
+    await runRegenerate();
+  }, [busy, messages, releaseGeneration, setError, setMessages, settings, speakReplyMessage, speakVoiceReply, startVoiceCapture]);
 
   const playMessage = useCallback((message: ChatMessage) => {
     if (!settings.voiceOutputEnabled) return;
@@ -1723,6 +1906,10 @@ export default function ChatScreen() {
   }, [selectedLang, setError, speakingMessageId, settings.voiceIdentifier, settings.voiceOutputEnabled]);
 
   const shareMessage = async (message: ChatMessage) => {
+    if (busy) {
+      setError('উত্তর শেষ হলে বার্তা শেয়ার করা যাবে।');
+      return;
+    }
     try {
       await Share.share({ message: message.content, title: 'Badboy AI উত্তর' });
     } catch {
@@ -1739,7 +1926,12 @@ export default function ChatScreen() {
         {
           text: 'মুছে ফেলুন',
           style: 'destructive',
-          onPress: () => setMessages([]),
+          onPress: () => {
+            resetConversationGeneration();
+            stopSpeaking();
+            setSpeakingMessageId(null);
+            void clearPersistedChat().catch(() => setError('চ্যাট ইতিহাস মছে ফেলা যায়নি।'));
+          },
         },
       ],
     );
@@ -1838,6 +2030,8 @@ export default function ChatScreen() {
       }}
     />
   );
+
+  const bannerError = error ?? storageError;
 
   return (
     <KeyboardAvoidingView
@@ -1947,7 +2141,10 @@ export default function ChatScreen() {
           startNewChat();
         }}
         onConfirmNewChat={() => {
-          setMessages([]);
+          resetConversationGeneration();
+          stopSpeaking();
+          setSpeakingMessageId(null);
+          void clearPersistedChat().catch(() => setError('চ্যাট ইতিহাস মছে ফেলা যায়নি।'));
           setDraft('');
           setError(null);
           setDrawerModal(null);
@@ -2035,11 +2232,11 @@ export default function ChatScreen() {
         agentRouteStatus={agentRouteStatus}
       />
 
-      {error ? (
+      {bannerError ? (
         <ChatErrorBanner
           colors={colors}
-          error={error}
-          showOwnerLoginAction={isOwnerLoginRequiredError(error)}
+          error={bannerError}
+          showOwnerLoginAction={isOwnerLoginRequiredError(bannerError)}
           onOwnerLoginPress={() => {
             void signOut().catch((cause) => {
               setError(cause instanceof Error ? cause.message : 'Owner session reset করা যায়নি। আবার চেষ্টা করুন।');
@@ -2057,6 +2254,7 @@ export default function ChatScreen() {
         draft={draft}
         onChangeDraft={setDraft}
         onSend={() => void sendMessage(draft)}
+        onStopGenerating={stopGeneration}
         onPickAttachment={() => void pickChatAttachment()}
         pendingAttachments={pendingAttachments}
         onRemoveAttachment={removePendingAttachment}

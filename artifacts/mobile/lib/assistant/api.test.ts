@@ -429,6 +429,68 @@ test('non-chain provider selection keeps its manual provider path', async () => 
   assert.deepEqual(chunks, ['Together reply']);
 });
 
+test('streamAgenticReply rejects promptly with AbortError when cancelled mid-stream', async () => {
+  const { streamAgenticReply } = await apiPromise;
+  const encoder = new TextEncoder();
+  fetchHandler = async () => new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode('data: {"content":"partial"}\n\n'));
+    },
+  }), { headers: { 'Content-Type': 'text/event-stream' } });
+  const abortController = new AbortController();
+  const chunks: string[] = [];
+  await assert.rejects(
+    streamAgenticReply(
+      'hello',
+      { personality: 'helpful', voiceLanguage: 'en-US', developerMode: true } as any,
+      [],
+      (chunk) => {
+        chunks.push(chunk);
+        abortController.abort();
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      abortController.signal,
+    ),
+    (error: unknown) => error instanceof Error && error.name === 'AbortError',
+  );
+  assert.deepEqual(chunks, ['partial']);
+});
+
+test('streamAgenticReply does not start a request for an already-aborted signal', async () => {
+  const { streamAgenticReply } = await apiPromise;
+  let called = false;
+  fetchHandler = async () => {
+    called = true;
+    return streamResponse(['data: {"content":"unexpected"}\n\n', 'data: [DONE]\n\n']);
+  };
+  const abortController = new AbortController();
+  abortController.abort();
+  await assert.rejects(
+    streamAgenticReply(
+      'hello',
+      { personality: 'helpful', voiceLanguage: 'en-US', developerMode: true } as any,
+      [],
+      () => undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      abortController.signal,
+    ),
+    (error: unknown) => error instanceof Error && error.name === 'AbortError',
+  );
+  assert.equal(called, false);
+});
+
 test('streamAgenticReply in Developer mode ignores saved provider keys and uses Badboy Native only', async () => {
   const { streamAgenticReply } = await apiPromise;
   const sents: any[] = [];

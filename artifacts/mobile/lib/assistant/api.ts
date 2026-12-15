@@ -22,6 +22,36 @@ async function ownerAuthorizationHeader(): Promise<string> {
 
 type ChatHistoryItem = { role: 'user' | 'assistant'; content: string };
 
+/** User-visible cancellation error for an aborted chat generation. */
+function createAbortError(reason?: unknown): Error {
+  if (reason instanceof Error) return reason;
+  const error = new Error(typeof reason === 'string' && reason ? reason : 'Generation stopped.');
+  error.name = 'AbortError';
+  return error;
+}
+
+/** Link caller cancellation (e.g. Stop button) to a locally-owned AbortController. */
+function linkAbortSignals(signals: Array<AbortSignal | null | undefined>): { controller: AbortController; cleanup: () => void } {
+  const controller = new AbortController();
+  const cleanups: Array<() => void> = [];
+  for (const signal of signals) {
+    if (!signal) continue;
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      break;
+    }
+    const onAbort = () => controller.abort(signal.reason);
+    signal.addEventListener('abort', onAbort);
+    cleanups.push(() => signal.removeEventListener('abort', onAbort));
+  }
+  return {
+    controller,
+    cleanup: () => {
+      for (const cleanup of cleanups) cleanup();
+    },
+  };
+}
+
 export interface AgenticAttachmentInput {
   reference: ChatAttachmentReference;
   base64?: string;
@@ -142,22 +172,48 @@ async function readStreamChunk(
   startedAt: number,
   deadlines: StreamReadDeadlines,
   messages: { first: string; idle: string; total?: string },
+  signal?: AbortSignal,
 ): Promise<ReadableStreamReadResult<Uint8Array>> {
+  if (signal?.aborted) throw createAbortError(signal.reason);
   const totalRemainingMs = deadlines.totalMs === undefined ? undefined : deadlines.totalMs - (Date.now() - startedAt);
   if (totalRemainingMs !== undefined && totalRemainingMs <= 0) {
     throw new Error(messages.total ?? messages.idle);
   }
   const silenceMs = receivedAny ? deadlines.idleMs : deadlines.firstMs;
-  if (silenceMs === undefined) return reader.read();
-  const timeoutMs = totalRemainingMs === undefined ? silenceMs : Math.min(silenceMs, totalRemainingMs);
+  if (silenceMs === undefined && totalRemainingMs === undefined && !signal) return reader.read();
+  const timeoutMs = totalRemainingMs === undefined
+    ? silenceMs
+    : Math.min(silenceMs ?? totalRemainingMs, totalRemainingMs);
+  type Outcome =
+    | { kind: 'read'; value: ReadableStreamReadResult<Uint8Array> }
+    | { kind: 'timeout' }
+    | { kind: 'abort'; error: Error };
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const outcome = await Promise.race([
+  let abortListener: (() => void) | null = null;
+  const outcomes: Array<Promise<Outcome>> = [
     reader.read().then((value) => ({ kind: 'read' as const, value })),
-    new Promise<{ kind: 'timeout' }>((resolve) => { timer = setTimeout(() => resolve({ kind: 'timeout' }), Math.max(1, timeoutMs)); }),
-  ]);
-  if (timer) clearTimeout(timer);
-  if (outcome.kind === 'timeout') throw new Error(receivedAny ? messages.idle : messages.first);
-  return outcome.value;
+  ];
+  if (timeoutMs !== undefined) {
+    outcomes.push(new Promise<Outcome>((resolve) => {
+      timer = setTimeout(() => resolve({ kind: 'timeout' }), Math.max(1, timeoutMs));
+    }));
+  }
+  if (signal) {
+    outcomes.push(new Promise<Outcome>((resolve) => {
+      abortListener = () => resolve({ kind: 'abort', error: createAbortError(signal.reason) });
+      if (signal.aborted) abortListener();
+      else signal.addEventListener('abort', abortListener, { once: true });
+    }));
+  }
+  try {
+    const outcome = await Promise.race(outcomes);
+    if (outcome.kind === 'timeout') throw new Error(receivedAny ? messages.idle : messages.first);
+    if (outcome.kind === 'abort') throw outcome.error;
+    return outcome.value;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (signal && abortListener) signal.removeEventListener('abort', abortListener);
+  }
 }
 
 /** Consume the Worker SSE stream with bounded waits instead of an indefinite reader.read(). */
@@ -166,7 +222,9 @@ export async function streamSseResponse(
   onChunk: (chunk: string) => void,
   requestStartedAt = Date.now(),
   timeouts: WorkerStreamTimeouts | number = {},
+  signal?: AbortSignal,
 ) {
+  if (signal?.aborted) throw createAbortError(signal.reason);
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as {
       error?: string;
@@ -204,6 +262,7 @@ export async function streamSseResponse(
         }));
       }
       emittedContent = true;
+      if (signal?.aborted) throw createAbortError(signal.reason);
       onChunk(event.content);
     }
   };
@@ -216,6 +275,7 @@ export async function streamSseResponse(
 
   try {
     while (!complete) {
+      if (signal?.aborted) throw createAbortError(signal.reason);
       const { done, value } = await readStreamChunk(
         reader,
         receivedAnyBytes,
@@ -226,6 +286,7 @@ export async function streamSseResponse(
           idle: 'AI উত্তর আসা মাঝপথে বন্ধ হয়ে গেছে। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।',
           total: 'AI উত্তর সময়সীমা ছাড়িয়ে গেছে। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।',
         },
+        signal,
       );
       if (done) break;
       receivedAnyBytes = true;
@@ -264,7 +325,9 @@ export async function streamGroqCompatibleResponse(
   response: Response,
   onChunk: (chunk: string) => void,
   timeouts: ProviderStreamTimeouts | number = {},
+  signal?: AbortSignal,
 ): Promise<void> {
+  if (signal?.aborted) throw createAbortError(signal.reason);
   if (!response.ok) {
     const payload = await response.json().catch(() => ({})) as {
       error?: { message?: string } | string;
@@ -309,6 +372,7 @@ export async function streamGroqCompatibleResponse(
         console.info(JSON.stringify({ component: 'badboy-mobile-stream', event: 'first_token', firstTokenMs }));
       }
       emittedContent = true;
+      if (signal?.aborted) throw createAbortError(signal.reason);
       onChunk(content);
     }
   };
@@ -327,6 +391,7 @@ export async function streamGroqCompatibleResponse(
           idle: 'AI Provider stopped sending data. Check the internet and try again.',
           total: 'AI Provider stream exceeded total time limit.',
         },
+        signal,
       );
       if (result.done) break;
       buffer += decoder.decode(result.value, { stream: true }).replace(/\r\n/g, '\n');
@@ -449,6 +514,8 @@ interface StaggeredProviderRaceOptions<Stop extends { staggerMs: number }> {
   onStart?: (stop: Stop, index: number) => void;
   /** PRIORITY 8: build the user-facing failure without leaking the chain names. */
   onAllFailed: (lastError: Error | null) => Error;
+  /** User cancellation (Stop button) stops every pending provider attempt. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -462,26 +529,49 @@ async function raceStaggeredProviders<Stop extends { staggerMs: number }>({
   run,
   onStart,
   onAllFailed,
+  signal,
 }: StaggeredProviderRaceOptions<Stop>): Promise<void> {
+  if (signal?.aborted) throw createAbortError(signal.reason);
   let winnerEmitted = false;
   let lastError: Error | null = null;
   const abortControllers = stops.map(() => new AbortController());
-  // Resolves as soon as one provider wins so pending stagger waits end early.
+  // Resolves as soon as one provider wins or the user cancels the generation.
   let resolveWinner: (() => void) | null = null;
   const winnerPromise = new Promise<void>((resolve) => { resolveWinner = resolve; });
+  const abortWait = new Promise<void>((resolve) => {
+    if (!signal) return;
+    if (signal.aborted) resolve();
+    else signal.addEventListener('abort', () => resolve(), { once: true });
+  });
+  const abortAll = () => {
+    for (const controller of abortControllers) {
+      if (!controller.signal.aborted) controller.abort(signal?.reason);
+    }
+  };
+  if (signal) {
+    if (signal.aborted) {
+      abortAll();
+      throw createAbortError(signal.reason);
+    }
+    signal.addEventListener('abort', abortAll, { once: true });
+  }
 
   const attempts = stops.map(async (stop, index) => {
     const controller = abortControllers[index];
     const staggerMs = stop.staggerMs;
     if (staggerMs > 0) {
-      await Promise.race([new Promise<void>((resolve) => setTimeout(resolve, staggerMs)), winnerPromise]);
-      if (winnerEmitted) { controller.abort(); return; }
+      await Promise.race([new Promise<void>((resolve) => setTimeout(resolve, staggerMs)), winnerPromise, abortWait]);
+      if (winnerEmitted || signal?.aborted) { controller.abort(signal?.reason); return; }
     }
-    if (winnerEmitted) { controller.abort(); return; }
+    if (winnerEmitted || signal?.aborted) { controller.abort(signal?.reason); return; }
     onStart?.(stop, index);
 
     let emitted = false; // this attempt has produced at least one token
     const emit = (chunk: string) => {
+      if (signal?.aborted) {
+        abortAll();
+        return;
+      }
       if (!emitted) {
         if (winnerEmitted) {
           // Another provider already claimed the win — drop this stream.
@@ -515,7 +605,12 @@ async function raceStaggeredProviders<Stop extends { staggerMs: number }>({
     }
   });
 
-  await Promise.all(attempts);
+  try {
+    await Promise.all(attempts);
+  } finally {
+    signal?.removeEventListener('abort', abortAll);
+  }
+  if (signal?.aborted) throw createAbortError(signal.reason);
   if (!winnerEmitted) throw onAllFailed(lastError as Error | null);
 }
 
@@ -565,7 +660,7 @@ async function streamChainProvidersRace(
         firstTokenMs: stop.firstTokenTimeoutMs,
         idleMs: 45_000,
         totalMs: 120_000,
-      });
+      }, controller.signal);
     },
     // PRIORITY 8: never leak the chain names (or upstream error text) to the
     // end user — one friendly retry message for every all-stops-failed turn.
@@ -772,10 +867,13 @@ async function requestLocalOmniRoute(
   messages: LocalAgentMessage[],
   options: { tools?: readonly unknown[]; responseFormat?: 'json_object'; stream?: boolean; maxTokens?: number; timeoutMs?: number },
   onChunk?: (chunk: string) => void,
+  externalSignal?: AbortSignal,
 ): Promise<LocalAgentCompletion | void> {
-  const controller = new AbortController();
+  const linked = linkAbortSignals([externalSignal]);
+  const controller = linked.controller;
   const connectTimeout = setTimeout(() => controller.abort(), options.timeoutMs ?? (options.stream ? 8_000 : 60_000));
   try {
+    if (externalSignal?.aborted) throw createAbortError(externalSignal.reason);
     const response = await expoFetch(baseUrl + '/chat/completions', {
       method: 'POST',
       headers: {
@@ -797,7 +895,7 @@ async function requestLocalOmniRoute(
       clearTimeout(connectTimeout);
       const streamTimeout = setTimeout(() => controller.abort(), 120_000);
       try {
-        await streamGroqCompatibleResponse(response, onChunk ?? (() => undefined));
+        await streamGroqCompatibleResponse(response, onChunk ?? (() => undefined), undefined, controller.signal);
       } finally {
         clearTimeout(streamTimeout);
       }
@@ -824,10 +922,12 @@ async function requestLocalOmniRoute(
     if (toolCalls.length !== rawCalls.length) throw new Error('Local OmniRoute returned malformed tool calls.');
     return { content: typeof message.content === 'string' ? message.content : '', toolCalls };
   } catch (error) {
+    if (externalSignal?.aborted) throw createAbortError(externalSignal.reason);
     if (controller.signal.aborted) throw new Error('Local OmniRoute request timed out or stopped responding.');
     throw error;
   } finally {
     clearTimeout(connectTimeout);
+    linked.cleanup();
   }
 }
 
@@ -875,8 +975,11 @@ async function streamAgenticChainRace(
     firstTokenTimeoutMs?: number,
     signal?: AbortSignal,
   ) => Promise<void>,
+  externalSignal?: AbortSignal,
 ): Promise<void> {
+  if (externalSignal?.aborted) throw createAbortError(externalSignal.reason);
   const availableStops = await collectAvailableChainStops();
+  if (externalSignal?.aborted) throw createAbortError(externalSignal.reason);
   if (availableStops.length === 0) {
     // Unchanged behaviour: no chain key saved → owner-managed Server AI route.
     onRouteStatus?.({ route: 'worker', provider: 'Server AI' });
@@ -887,6 +990,7 @@ async function streamAgenticChainRace(
   await raceStaggeredProviders<AvailableChatChainStop>({
     stops: availableStops,
     onChunk,
+    signal: externalSignal,
     onStart: (stop) => onRouteStatus?.({ route: 'worker', provider: stop.preset.label }),
     run: async (stop, controller, emit) => {
       const chainKey = await getProviderApiKey(stop.id);
@@ -971,7 +1075,11 @@ export async function streamAgenticReply(
   // the Worker) so Developer Mode github_* tools can authenticate. The
   // stored OAuth connection, when present, takes precedence server-side.
   githubToken?: string | null,
+  // User cancellation (Stop button). Aborts the active upstream request and
+  // any pending chain attempts without treating it as a provider failure.
+  signal?: AbortSignal,
 ) {
+  if (signal?.aborted) throw createAbortError(signal.reason);
   const configuredProvider = settings.aiProvider && settings.aiProvider !== 'server' ? settings.aiProvider : null;
   const selectedPreset = configuredProvider ? AI_PROVIDER_PRESETS.find((item) => item.id === configuredProvider) : undefined;
   // Server AI and the chain providers run the automatic Groq-first chain
@@ -1015,50 +1123,57 @@ export async function streamAgenticReply(
     onText: (chunk: string) => void,
     firstTokenTimeoutMs?: number,
     // PRIORITY 2: the race aborts losers through this signal (user cancel stays external).
-    signal?: AbortSignal,
+    attemptSignal?: AbortSignal,
   ) => {
     const requestStartedAt = Date.now();
-    // PRIORITY 5: the only first-token deadline is streamSseResponse's
-    // firstEventMs. No extra AbortController timer, so TTFB cannot abort the
-    // request before the stream deadline and surface a confusing network error.
-    const response = await expoFetch(apiUrl('/assistant/agent'), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream',
-        Authorization: await ownerAuthorizationHeader(),
-        ...(apiKey ? { 'X-Provider-Key': apiKey } : {}),
-        ...(githubToken ? { 'X-Github-Token': githubToken } : {}),
-      },
-      ...(signal ? { signal } : {}),
-      body: JSON.stringify({
-        message,
-        ...(providerId ? { provider: { providerId, baseUrl, model } } : {}),
-        personality: `${personalityWithTemporalContext}\n\n${buildLanguageInstruction(settings.voiceLanguage)}`,
-        // Send the locale explicitly. The Worker validates it and uses it as
-        // the authoritative reply-language setting instead of parsing
-        // personality text.
-        voiceLanguage: settings.voiceLanguage,
-        memoryContext: safeMemoryContext,
-        skillContext: safeSkillContext,
-        developerMode: settings.developerMode,
-        ...(settings.developerMode ? { engine: 'native' } : {}),
-        // Ordinary chat is single-pass; explicit tool intents keep tool calling without planner/reviewer. Developer Mode retains all stages.
-        mode: workflowMode,
-        enabledPlugins: enabledPluginIds,
-        attachments: attachmentIds,
-        history: history.slice(-6).map(({ role, content }) => ({
-          role,
-          content: content.slice(0, 2000),
-        })),
-      }),
-    });
-    // The Worker emits keepalive comments during planner/executor work. Keep
-    // a generous fallback idle window for networks that buffer those frames.
-    await streamSseResponse(response, onText, requestStartedAt, {
-      ...(firstTokenTimeoutMs ? { firstEventMs: firstTokenTimeoutMs } : {}),
-      idleMs: 90_000,
-    });
+    if (attemptSignal?.aborted) throw createAbortError(attemptSignal.reason);
+    if (signal?.aborted) throw createAbortError(signal.reason);
+    const linked = linkAbortSignals([attemptSignal, signal]);
+    try {
+      // PRIORITY 5: the only first-token deadline is streamSseResponse's
+      // firstEventMs. No extra AbortController timer, so TTFB cannot abort the
+      // request before the stream deadline and surface a confusing network error.
+      const response = await expoFetch(apiUrl('/assistant/agent'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          Authorization: await ownerAuthorizationHeader(),
+          ...(apiKey ? { 'X-Provider-Key': apiKey } : {}),
+          ...(githubToken ? { 'X-Github-Token': githubToken } : {}),
+        },
+        signal: linked.controller.signal,
+        body: JSON.stringify({
+          message,
+          ...(providerId ? { provider: { providerId, baseUrl, model } } : {}),
+          personality: `${personalityWithTemporalContext}\n\n${buildLanguageInstruction(settings.voiceLanguage)}`,
+          // Send the locale explicitly. The Worker validates it and uses it as
+          // the authoritative reply-language setting instead of parsing
+          // personality text.
+          voiceLanguage: settings.voiceLanguage,
+          memoryContext: safeMemoryContext,
+          skillContext: safeSkillContext,
+          developerMode: settings.developerMode,
+          ...(settings.developerMode ? { engine: 'native' } : {}),
+          // Ordinary chat is single-pass; explicit tool intents keep tool calling without planner/reviewer. Developer Mode retains all stages.
+          mode: workflowMode,
+          enabledPlugins: enabledPluginIds,
+          attachments: attachmentIds,
+          history: history.slice(-6).map(({ role, content }) => ({
+            role,
+            content: content.slice(0, 2000),
+          })),
+        }),
+      });
+      // The Worker emits keepalive comments during planner/executor work. Keep
+      // a generous fallback idle window for networks that buffer those frames.
+      await streamSseResponse(response, onText, requestStartedAt, {
+        ...(firstTokenTimeoutMs ? { firstEventMs: firstTokenTimeoutMs } : {}),
+        idleMs: 90_000,
+      }, linked.controller.signal);
+    } finally {
+      linked.cleanup();
+    }
   };
 
   if (settings.developerMode) {
@@ -1107,19 +1222,21 @@ export async function streamAgenticReply(
         enabledPlugins: enabledPluginIds,
         attachments: localAttachmentParts,
         requestCompletion: async (messages, options) => {
-          const result = await requestLocalOmniRoute(baseUrl, localModel, localKey, messages, options ?? {});
+          const result = await requestLocalOmniRoute(baseUrl, localModel, localKey, messages, options ?? {}, undefined, signal);
           if (!result) throw new Error('Local OmniRoute returned no completion.');
           return result;
         },
         executeTool: executeLocalAgentTool,
         streamFinal: async (messages, onText, maxTokens) => {
-          await requestLocalOmniRoute(baseUrl, localModel, localKey, messages, { stream: true, maxTokens }, onText);
+          await requestLocalOmniRoute(baseUrl, localModel, localKey, messages, { stream: true, maxTokens }, onText, signal);
         },
         onChunk: (chunk) => { localEmitted = true; onChunk(chunk); },
         onStage: (stage, status) => onAgentStage?.({ stage, status }),
       });
+      if (signal?.aborted) throw createAbortError(signal.reason);
       return;
     } catch (localError) {
+      if (signal?.aborted) throw createAbortError(signal.reason);
       const executedTools = localError instanceof LocalAgenticWorkflowError ? localError.toolCallsExecuted : 0;
       const reason = localError instanceof Error ? localError.message : 'Local OmniRoute could not complete the workflow.';
       if (localEmitted || executedTools > 0) {
@@ -1146,6 +1263,7 @@ export async function streamAgenticReply(
       try {
         await sendAgenticRequest('openrouter', normalizeProviderBaseUrl(fallbackPreset.baseUrl), fallbackModel, fallbackKey, onChunk);
       } catch (fallbackError) {
+        if (signal?.aborted) throw createAbortError(signal.reason);
         const fallbackReason = fallbackError instanceof Error ? fallbackError.message : 'OpenRouter free fallback failed.';
         throw new Error('Local OmniRoute failed (' + reason + '). OpenRouter free fallback also failed: ' + fallbackReason);
       }
@@ -1156,7 +1274,7 @@ export async function streamAgenticReply(
   if (useChatChain) {
     // Staggered parallel race for agentic chain (Groq 0/1/2s → Gemini 3s → Groq retry 5s)
     // Aligned with Worker's buildFinalAnswerCandidates and mobile streamChainProvidersRace
-    await streamAgenticChainRace(message, settings, history, safeMemoryContext, safeSkillContext, enabledPluginIds, attachmentIds, workflowMode, onChunk, onRouteStatus, onAgentStage, sendAgenticRequest);
+    await streamAgenticChainRace(message, settings, history, safeMemoryContext, safeSkillContext, enabledPluginIds, attachmentIds, workflowMode, onChunk, onRouteStatus, onAgentStage, sendAgenticRequest, signal);
     return;
   }
 
@@ -1171,6 +1289,7 @@ export async function streamAgenticReply(
       onChunk(chunk);
     });
   } catch (primaryError) {
+    if (signal?.aborted) throw createAbortError(signal.reason);
     const fallbackId = settings.aiFallbackProvider ?? 'none';
     const fallbackModel = settings.aiFallbackModel?.trim() ?? '';
     const fallbackPreset = AI_PROVIDER_PRESETS.find((item) => item.id === fallbackId);

@@ -4,10 +4,14 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
-import { readLocalState, persistMessages, persistSettings, removeMemoryNote, storeMemoryNote, updateMemoryNote } from '@/lib/assistant/storage';
+import { readLocalState, persistMessages, persistSettings, removeMemoryNote, storeMemoryNote, updateMemoryNote, trimChatHistory } from '@/lib/assistant/storage';
+import { createChatPersistScheduler } from '@/lib/assistant/messagePersistScheduler';
 import { DEFAULT_SETTINGS, mergeAssistantSettings, type AssistantSettings, type ChatMessage, type MemoryNote } from '@/lib/assistant/types';
+
+export type SetMessagesUpdate = ChatMessage[] | ((current: ChatMessage[]) => ChatMessage[]);
 
 interface AssistantContextValue {
   ready: boolean;
@@ -15,7 +19,7 @@ interface AssistantContextValue {
   memories: MemoryNote[];
   settings: AssistantSettings;
   storageError: string | null;
-  setMessages: (messages: ChatMessage[]) => void;
+  setMessages: (update: SetMessagesUpdate) => void;
   updateSettings: (update: Partial<AssistantSettings>) => void;
   saveMemory: (title: string, content: string) => Promise<void>;
   updateMemory: (id: string, title: string, content: string) => Promise<void>;
@@ -47,6 +51,15 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
   const [settings, setSettings] = useState<AssistantSettings>(DEFAULT_SETTINGS);
   const [storageError, setStorageError] = useState<string | null>(null);
   const [expertReviewDraft, setExpertReviewDraftState] = useState('');
+  // Persist chat history through a trailing debounce so streaming updates do
+  // not rewrite the full transcript on every animation frame.
+  const chatPersistSchedulerRef = useRef<ReturnType<typeof createChatPersistScheduler<ChatMessage[]>> | null>(null);
+  if (chatPersistSchedulerRef.current === null) {
+    chatPersistSchedulerRef.current = createChatPersistScheduler<ChatMessage[]>(
+      (next) => persistMessages(next),
+      () => setStorageError('Chat history could not be saved on this device.'),
+    );
+  }
 
   useEffect(() => {
     let mounted = true;
@@ -75,11 +88,14 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (ready) {
-      persistMessages(messages).catch(() =>
-        setStorageError('Chat history could not be saved on this device.'),
-      );
+      chatPersistSchedulerRef.current?.schedule(messages);
     }
   }, [messages, ready]);
+
+  // Flush any pending trailing chat write when the provider unmounts.
+  useEffect(() => () => {
+    chatPersistSchedulerRef.current?.flush();
+  }, []);
 
   useEffect(() => {
     if (ready) {
@@ -89,8 +105,10 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
     }
   }, [settings, ready]);
 
-  const setMessages = useCallback((next: ChatMessage[]) => {
-    setMessagesState(next);
+  const setMessages = useCallback((update: SetMessagesUpdate) => {
+    setMessagesState((current) => trimChatHistory(
+      typeof update === 'function' ? update(current) : update,
+    ));
   }, []);
 
   const updateSettings = useCallback((update: Partial<AssistantSettings>) => {
@@ -140,8 +158,15 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
   );
 
   const clearChat = useCallback(async () => {
+    // Drop any trailing write queued for the previous transcript before
+    // persisting the empty history immediately.
+    chatPersistSchedulerRef.current?.cancel();
     setMessagesState([]);
-    await persistMessages([]);
+    try {
+      await persistMessages([]);
+    } catch {
+      setStorageError('Chat history could not be saved on this device.');
+    }
   }, []);
 
   const setExpertReviewDraft = useCallback((value: string) => {

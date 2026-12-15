@@ -2,13 +2,18 @@ import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 
 const stateStore: unknown[] = [];
-const pendingEffects: Array<() => void> = [];
+const pendingEffects: Array<() => void | (() => void)> = [];
 let hookCursor = 0;
 let loadedState: any = { messages: [], settings: {}, memories: [] };
 let loadError: Error | null = null;
 let memoryWriteError: Error | null = null;
 const calls: Array<{ name: string; value?: any }> = [];
 const context: { Provider: object; value: any } = { Provider: {}, value: null };
+const MAX_CHAT_MESSAGES = 500;
+const trimChatHistory = (messages: any[]) =>
+  Array.isArray(messages) && messages.length > MAX_CHAT_MESSAGES
+    ? messages.slice(messages.length - MAX_CHAT_MESSAGES)
+    : messages;
 
 const ReactMock = {
   createElement: (type: unknown, props: any, children?: unknown) => {
@@ -50,8 +55,13 @@ mock.module('react', {
       ];
     },
     useCallback: (callback: unknown) => callback,
-    useEffect: (effect: () => void) => { pendingEffects.push(effect); },
+    useEffect: (effect: () => void | (() => void)) => { pendingEffects.push(effect); },
     useMemo: (factory: () => unknown) => factory(),
+    useRef: (initial: unknown) => {
+      const index = hookCursor++;
+      if (!(index in stateStore)) stateStore[index] = { current: initial };
+      return stateStore[index];
+    },
   },
 });
 mock.module('@/lib/assistant/storage', {
@@ -63,6 +73,8 @@ mock.module('@/lib/assistant/storage', {
     },
     persistMessages: async (value: unknown) => { calls.push({ name: 'persistMessages', value }); },
     persistSettings: async (value: unknown) => { calls.push({ name: 'persistSettings', value }); },
+    MAX_CHAT_MESSAGES,
+    trimChatHistory,
     storeMemoryNote: async (note: unknown, memories: unknown) => { if (memoryWriteError) throw memoryWriteError; calls.push({ name: 'storeMemoryNote', value: { note, memories } }); },
     updateMemoryNote: async (note: unknown, memories: any[]) => {
       calls.push({ name: 'updateMemoryNote', value: { note, memories } });
@@ -128,8 +140,10 @@ test('AssistantProvider restores local messages, settings and memory and exposes
   assert.equal(restored.memories[0].content, 'private');
   assert.equal(restored.storageError, null);
   await flushEffects();
-  assert.ok(calls.some((call) => call.name === 'persistMessages'));
   assert.ok(calls.some((call) => call.name === 'persistSettings'));
+  // Chat history persistence is debounced to coalesce streaming updates.
+  await new Promise<void>((resolve) => setTimeout(resolve, 450));
+  assert.ok(calls.some((call) => call.name === 'persistMessages' && Array.isArray(call.value) && call.value.length === 1));
 });
 
 
@@ -204,6 +218,27 @@ test('AssistantContext callbacks persist chat/settings and create, update, delet
   value = renderProvider();
   value.clearExpertReviewDraft();
   assert.equal(typeof value.clearExpertReviewDraft, 'function');
+});
+
+test('functional message updates apply to the latest state and stay capped', async () => {
+  resetHarness();
+  await loadModule();
+  renderProvider();
+  await flushEffects();
+  let value = renderProvider();
+  value.setMessages(() => Array.from({ length: MAX_CHAT_MESSAGES + 5 }, (_, index) => ({
+    id: `m-${index}`,
+    role: 'user' as const,
+    content: `${index}`,
+    createdAt: 'now',
+  })));
+  value = renderProvider();
+  assert.equal(value.messages.length, MAX_CHAT_MESSAGES);
+  assert.equal(value.messages[0].id, 'm-5');
+  value.setMessages((current) => [...current, { id: 'last', role: 'user', content: 'শেষ', createdAt: 'now' }]);
+  value = renderProvider();
+  assert.equal(value.messages.at(-1).id, 'last');
+  assert.equal(value.messages.length, MAX_CHAT_MESSAGES);
 });
 
 test('AssistantContext update and draft callbacks remain callable and save errors propagate', async () => {
