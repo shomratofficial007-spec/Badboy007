@@ -8,13 +8,13 @@
 - `components/chat/ChatErrorBanner.tsx` — error banner UI
 - `components/chat/ChatAgentStatusStrip.tsx` — agent stage/route strip
 
-## Wire into `app/(tabs)/index.tsx` (manual / follow-up commit)
-1. Import the three symbols above.
-2. Replace inline `getStatusText` / `getStatusColor` / `floatingVoiceStatus` with `getChatHeaderStatusText`, `getChatHeaderStatusColor`, `getFloatingVoiceStatusText`.
-3. Replace inline agent stage/route + error JSX with `<ChatAgentStatusStrip />` and `<ChatErrorBanner />`.
-4. Drop unused `getVoiceStandbyNotificationText` import if no longer referenced.
+## Wired into `app/(tabs)/index.tsx`
+1. Imports `getChatHeaderStatusText`, `getChatHeaderStatusColor`, `getFloatingVoiceStatusText`, `ChatAgentStatusStrip`, and `ChatErrorBanner`.
+2. Header badge text/color and floating voice status go through those helpers.
+3. Inline agent stage/route and error banner JSX are replaced by `<ChatAgentStatusStrip />` and `<ChatErrorBanner />`.
+4. `getVoiceStandbyNotificationText` is no longer imported by the screen.
 
-Behavior must stay identical. No voice/settings scope in this phase.
+The chat route stays in `app/(tabs)/index.tsx`. A failed restore had replaced that file with the token `RESTORE_FAILED_USE_MAIN`; this commit puts the real screen back. Behavior stays identical. No voice/settings scope in this phase.
 
 ## Next phases
 - Phase 2: `useChatSend` / `useVoiceSession` hooks
