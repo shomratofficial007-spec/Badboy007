@@ -225,10 +225,13 @@ export default function ChatScreen() {
   });
   if (wakeWordLifecycleRef.current === null) wakeWordLifecycleRef.current = wakeWordLifecycle;
 
-  // Default 'head' keeps a single snapshot's first lines (live/manual
-  // capture). Chronological multi-capture context (Settings monitoring send)
-  // passes 'tail' via the deep link so the newest capture survives.
-  const applyScreenContextDraft = useCallback((rawContext: string, keepPolicy: ScreenContextKeepPolicy = 'head'): boolean => {
+  // keepPolicy is a required call-site decision, never a silent default:
+  // 'head' for a single snapshot's first lines (live/manual capture),
+  // 'tail' for chronological multi-capture context (Settings monitoring
+  // send, the only multi-capture producer) so the newest capture survives.
+  // The deep-link keep param is only the transport provenance between tabs;
+  // the policy itself is decided at each applyScreenContextDraft call site.
+  const applyScreenContextDraft = useCallback((rawContext: string, keepPolicy: ScreenContextKeepPolicy): boolean => {
     const formatted = buildScreenContextDraft(rawContext, CHAT_DRAFT_MAX_LENGTH, { keep: keepPolicy });
     if (!formatted) return false;
     const existing = draftRef.current.trim();
@@ -1607,7 +1610,8 @@ export default function ChatScreen() {
     }
     try {
       const visibleText = await readVisibleScreenText();
-      if (!applyScreenContextDraft(visibleText)) {
+      // Single live snapshot (not chronological captures): keep its first lines.
+      if (!applyScreenContextDraft(visibleText, 'head')) {
         throw new Error('এই স্ক্রিনে পড়ার মতো লেখা পাওয়া যায়নি।');
       }
     } catch (cause) {
