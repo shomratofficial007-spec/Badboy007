@@ -15,6 +15,7 @@ import {
   isVoiceTranscriptEligibleForAutoSubmit,
   resolveVoiceSubmission,
   getVoiceStandbyNotificationText,
+  getFloatingVoiceStatusText,
 } from './voiceConversation';
 
 test('Hey Badboy follow-up waits 25 seconds before returning to wake-word standby', () => {
@@ -45,8 +46,6 @@ test('a forced recorded fallback survives native teardown but not an explicit st
 });
 
 test('a restored voice session outranks a stale wake resume', () => {
-  // The recorded fallback restores the session while the wake listener is
-  // re-arming; a queued resume must not clear its active flag.
   assert.equal(getWakeResumeDecision('manual', false), 'session-active');
   assert.equal(getWakeResumeDecision('wake', false), 'session-active');
   assert.equal(getWakeResumeDecision('live', true), 'session-active');
@@ -93,7 +92,6 @@ test('text-chat auto-speak requires the setting and never overlaps a voice sessi
   assert.equal(shouldAutoSpeakTextReply(true, true, false, false), true);
 });
 
-
 test('offline standby notification preserves the requested wake-word reactivation instruction', () => {
   assert.equal(VOICE_STANDBY_NOTIFICATION_TEXT, "Badboy AI Offline — আবার সক্রিয় করতে বলুন, ‘Hey Badboy’।");
 });
@@ -101,7 +99,6 @@ test('offline standby notification preserves the requested wake-word reactivatio
 test('a spoken turn has a bounded recording safety cap', () => {
   assert.equal(VOICE_MAX_RECORDING_MS, 120_000);
 });
-
 
 test('speech auto-submit requires explicit high-confidence recognition metadata', () => {
   assert.equal(isSpeechConfidenceAcceptable(0.9), true);
@@ -113,7 +110,6 @@ test('speech auto-submit requires explicit high-confidence recognition metadata'
   assert.equal(isSpeechConfidenceAcceptable(-0.1), false);
   assert.equal(isSpeechConfidenceAcceptable(1.1), false);
 });
-
 
 test('automatic voice submission rejects low-quality transcript artifacts but preserves Bangla, English and mixed speech', () => {
   assert.equal(isVoiceTranscriptEligibleForAutoSubmit('আমি বাসায় আছি', 0.91), true);
@@ -145,4 +141,30 @@ test('standby notification only promises Hey Badboy when wake-word input and con
 
 test('standby notification does not claim wake-word readiness before listener startup succeeds', () => {
   assert.match(getVoiceStandbyNotificationText(true, true, true, false), /Settings/);
+});
+
+test('floating voice status prioritizes standby, listen, speak, think, then live', () => {
+  const base = {
+    voiceStandbyOffline: false,
+    wakeWordEnabled: true,
+    voiceInputEnabled: true,
+    voiceProcessingConsent: true,
+    wakeWordReady: true,
+    transcribing: false,
+    listening: false,
+    liveTranscript: '',
+    speakingMessageId: null as string | null,
+    speakingText: '',
+    busy: false,
+    voiceSessionMode: null as null,
+  };
+  assert.equal(getFloatingVoiceStatusText({ ...base, voiceStandbyOffline: true }), VOICE_STANDBY_NOTIFICATION_TEXT);
+  assert.equal(getFloatingVoiceStatusText({ ...base, transcribing: true }), 'কথা লেখা হচ্ছে…');
+  assert.equal(getFloatingVoiceStatusText({ ...base, listening: true, liveTranscript: 'হ্যালো' }), 'শুনছি: হ্যালো');
+  assert.equal(getFloatingVoiceStatusText({ ...base, listening: true }), 'শুনছি…');
+  assert.equal(getFloatingVoiceStatusText({ ...base, speakingMessageId: 'm1', speakingText: 'উত্তর' }), 'বলছি: উত্তর');
+  assert.equal(getFloatingVoiceStatusText({ ...base, speakingMessageId: 'm1' }), 'বলছি…');
+  assert.equal(getFloatingVoiceStatusText({ ...base, busy: true }), 'ভাবছি…');
+  assert.equal(getFloatingVoiceStatusText({ ...base, voiceSessionMode: 'live' }), 'লাইভ ভয়েস চালু · কথা বলুন');
+  assert.equal(getFloatingVoiceStatusText(base), 'Badboy প্রস্তুত');
 });

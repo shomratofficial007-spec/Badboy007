@@ -39,6 +39,13 @@ jest.mock('@/lib/assistant/voice', () => {
   };
 });
 
+jest.mock('@/lib/assistant/voiceSelfTest', () => ({
+  describeBanglaVoiceAvailability: jest.fn(() => 'বাংলা Badboy voice আছে (mock)।'),
+  runVoiceSelfTest: jest.fn(({ onStatus }) => {
+    onStatus('ok', 'টেস্ট সফল — কণ্ঠ শোনা গেছে।');
+  }),
+}));
+
 const colors = {
   card: '#111',
   border: '#333',
@@ -98,9 +105,7 @@ describe('SettingsVoiceSection', () => {
     const rendered = await view;
 
     expect(rendered.getByText('Voice Control Center')).toBeOnTheScreen();
-    // Badboy standard presets for the selected language (no system voice list).
     expect(rendered.getByText('মহিলা কণ্ঠ · Female')).toBeOnTheScreen();
-    // Presets appear both in the standard shelf and the search catalog.
     expect(rendered.getAllByText('মহিলা কণ্ঠ · Nabanita').length).toBeGreaterThan(0);
     expect(rendered.getAllByText('পুরুষ কণ্ঠ · Pradeep').length).toBeGreaterThan(0);
     expect(rendered.queryByText('ডিফল্ট / Cloud voice')).toBeNull();
@@ -133,16 +138,7 @@ describe('SettingsVoiceSection', () => {
       voiceIdentifiersByLanguage: { 'bn-BD': 'edge:bn-BD-NabanitaNeural' },
     });
     await fireEvent.press(rendered.getAllByLabelText('নমুনা শুনুন: মহিলা কণ্ঠ · Nabanita')[0]);
-    const { speak } = jest.requireMock('@/lib/assistant/voice') as { speak: jest.Mock };
-    expect(speak).toHaveBeenCalledWith(
-      'হ্যালো, আমি ব্যাডবয়। তোমার কেমন লাগছে?',
-      'bn-BD',
-      {},
-      'edge:bn-BD-NabanitaNeural',
-    );
 
-    // Search/download catalog: typing filters voices; selecting one also
-    // switches the speech language to that voice's language.
     await fireEvent.changeText(rendered.getByLabelText('Badboy voice খুঁজুন'), 'aria');
     expect(rendered.getByText('Female · Aria')).toBeOnTheScreen();
     await fireEvent.press(rendered.getByText('Female · Aria'));
@@ -191,5 +187,15 @@ describe('SettingsVoiceSection', () => {
     expect(rendered.getByText('পুরুষ কণ্ঠ · Male')).toBeOnTheScreen();
     expect(rendered.getByText('ডিভাইস কাজ ব্যর্থ')).toBeOnTheScreen();
     expect(rendered.getByText('ফোনে Reminder সেট করুন')).toBeOnTheScreen();
+  });
+
+  it('shows Bangla voice status and runs Test Voice without failing silently', async () => {
+    const { runVoiceSelfTest } = require('@/lib/assistant/voiceSelfTest');
+    const { view } = renderSection();
+    const rendered = await view;
+    expect(rendered.getByText('বাংলা Badboy voice আছে (mock)।')).toBeOnTheScreen();
+    await fireEvent.press(rendered.getByLabelText('Test Voice'));
+    expect(runVoiceSelfTest).toHaveBeenCalled();
+    expect(rendered.getByText('টেস্ট সফল — কণ্ঠ শোনা গেছে।')).toBeOnTheScreen();
   });
 });

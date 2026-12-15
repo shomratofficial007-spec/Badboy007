@@ -3,6 +3,11 @@ import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { BADBOY_VOICE_CATALOG, VOICE_LANGUAGES, badboyVoicePresetsForLanguage, rememberVoiceForLanguage, selectVoiceForLanguage, speak, stopSpeaking, type BadboyVoicePreset } from '@/lib/assistant/voice';
+import {
+  describeBanglaVoiceAvailability,
+  runVoiceSelfTest,
+  type VoiceSelfTestStatus,
+} from '@/lib/assistant/voiceSelfTest';
 import type { AssistantSettings } from '@/lib/assistant/types';
 
 import type { SettingsAiColors } from './SettingsAiSection';
@@ -38,6 +43,8 @@ export function SettingsVoiceSection({
   openAllowedApp, openDeviceSettings,
 }: SettingsVoiceSectionProps) {
   const [voiceSearch, setVoiceSearch] = useState('');
+  const [testStatus, setTestStatus] = useState<VoiceSelfTestStatus>('idle');
+  const [testMessage, setTestMessage] = useState('');
   const languagePresets = badboyVoicePresetsForLanguage(settings.voiceLanguage);
   const searchedVoices = BADBOY_VOICE_CATALOG.filter((preset) => {
     const query = voiceSearch.trim().toLocaleLowerCase();
@@ -107,6 +114,44 @@ export function SettingsVoiceSection({
         </ScrollView>
         <Pressable onPress={() => stopSpeaking()} style={[styles.secondaryButton, { backgroundColor: colors.secondary }]}><Feather name="square" size={13} color={colors.secondaryForeground} /><Text style={{ color: colors.secondaryForeground, fontWeight: '700' }}>নমুনা বন্ধ করুন</Text></Pressable>
         <View style={[styles.wakeCard, { backgroundColor: colors.accent }]}><Feather name="shield" size={16} color={colors.accentForeground} /><Text style={[styles.wakeText, { color: colors.accentForeground }]}>Offline wake model বর্তমানে “Hey Badboy” phrase শনাক্ত করে; “Oi/ওহে” background wake phrase হিসেবে এখনো model-এ নেই। চালাতে Voice Consent, microphone permission এবং Android 8 (API 26)+ native build দরকার। Android battery policy বা process kill হলে listener থেমে যেতে পারে; বাস্তব ফোনে পরীক্ষা প্রয়োজন।</Text></View>
+        <Text style={[styles.smallNote, { color: colors.mutedForeground, marginTop: 4 }]}>{describeBanglaVoiceAvailability(settings.voiceLanguage)}</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Test Voice"
+          disabled={testStatus === 'running'}
+          onPress={() => {
+            runVoiceSelfTest({
+              voiceLanguage: settings.voiceLanguage,
+              voiceIdentifier: settings.voiceIdentifier,
+              voiceOutputEnabled: settings.voiceOutputEnabled,
+              onStatus: (status, message) => {
+                setTestStatus(status);
+                setTestMessage(message);
+              },
+            });
+          }}
+          style={[styles.secondaryButton, { backgroundColor: colors.primary, opacity: testStatus === 'running' ? 0.6 : 1 }]}
+        >
+          <Feather name="volume-2" size={15} color={colors.primaryForeground} />
+          <Text style={{ color: colors.primaryForeground, fontWeight: '700' }}>{testStatus === 'running' ? 'টেস্ট চলছে…' : 'Test Voice'}</Text>
+        </Pressable>
+        {testMessage ? (
+          <Text
+            style={[
+              styles.smallNote,
+              {
+                color:
+                  testStatus === 'failed'
+                    ? colors.destructive
+                    : testStatus === 'ok'
+                      ? colors.primary
+                      : colors.mutedForeground,
+              },
+            ]}
+          >
+            {testMessage}
+          </Text>
+        ) : null}
         <Pressable accessibilityRole="button" accessibilityLabel="Battery Unrestricted করুন" onPress={() => onRunDeviceAction(() => openDeviceSettings('battery'), 'Battery settings খোলা হয়েছে। Badboy-এর জন্য Unrestricted সিলেক্ট করুন।')} style={[styles.secondaryButton, { backgroundColor: colors.secondary }]}><Feather name="battery" size={15} color={colors.secondaryForeground} /><Text style={{ color: colors.secondaryForeground, fontWeight: '700' }}>Battery Unrestricted করুন</Text></Pressable>
         <Text style={[styles.smallNote, { color: colors.mutedForeground }]}>Wake word background-এ নির্ভরযোগ্যভাবে চলার জন্য phone battery settings-এ Badboy-কে Unrestricted রাখা সবচেয়ে কাজের সমাধান।</Text>
       </View>
@@ -146,11 +191,8 @@ const styles = StyleSheet.create({
   voiceRow: { minHeight: 48, borderRadius: 9, borderWidth: 1, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 8 },
   sampleButton: { paddingHorizontal: 9, paddingVertical: 7, borderRadius: 8, backgroundColor: '#00d9ff' },
   secondaryButton: { minHeight: 43, borderRadius: 13, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 8 },
-  wakeCard: { flexDirection: 'row', gap: 9, borderRadius: 13, padding: 11, marginTop: 13 },
-  wakeText: { flex: 1, fontSize: 12, lineHeight: 18 },
-  buttonWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 },
-  primaryButton: { minHeight: 44, borderRadius: 13, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 6 },
-  switchRow: { minHeight: 58, flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 9 },
-  switch: { width: 44, height: 26, borderRadius: 14, padding: 3, justifyContent: 'center' },
-  knob: { width: 20, height: 20, borderRadius: 10 },
+  primaryButton: { minHeight: 46, borderRadius: 13, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 8 },
+  buttonWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
+  wakeCard: { borderRadius: 12, padding: 12, flexDirection: 'row', gap: 10, marginTop: 10 },
+  wakeText: { flex: 1, fontSize: 11, lineHeight: 16 },
 });
