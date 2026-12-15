@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   buildMonitoringContextText,
+  buildMonitoringContextTextDetailed,
   clampMonitoringDurationMin,
   clampMonitoringIntervalSec,
   formatCaptureTime,
@@ -11,6 +12,7 @@ import {
 import {
   buildScreenContextDraft,
   CHAT_DRAFT_MAX_LENGTH,
+  computeScreenContextBudget,
   SCREEN_CONTEXT_PROMPT_PREFIX,
 } from './screenContextCore';
 
@@ -58,6 +60,7 @@ function distinctLineCapture(label: string, lines = 37): string {
 }
 
 test('monitoring budget fits the Chat draft including the prompt prefix', () => {
+  assert.equal(SCREEN_MONITORING_CONTEXT_MAX_LENGTH, computeScreenContextBudget());
   assert.equal(
     SCREEN_MONITORING_CONTEXT_MAX_LENGTH,
     CHAT_DRAFT_MAX_LENGTH - SCREEN_CONTEXT_PROMPT_PREFIX.length,
@@ -79,7 +82,8 @@ test('full transfer to Chat keeps the newest capture intact at the tail', () => 
   assert.ok(monitoringText.length <= SCREEN_MONITORING_CONTEXT_MAX_LENGTH);
   assert.ok(!monitoringText.includes('c0-l00-'));
 
-  const draft = buildScreenContextDraft(monitoringText);
+  // Real pipeline: Settings sends with keep:'tail' (see settings.tsx handler).
+  const draft = buildScreenContextDraft(monitoringText, CHAT_DRAFT_MAX_LENGTH, { keep: 'tail' });
   assert.ok(draft.length <= CHAT_DRAFT_MAX_LENGTH);
   assert.ok(draft.startsWith(SCREEN_CONTEXT_PROMPT_PREFIX));
   // Middle capture present, newest capture present through its last line.
@@ -88,28 +92,82 @@ test('full transfer to Chat keeps the newest capture intact at the tail', () => 
   assert.ok(draft.includes('c2-l36-'));
 });
 
-test('a single oversized newest capture is clipped to the Chat budget, not dropped', () => {
+test('a single oversized newest capture is tail-clipped to the Chat budget, not dropped', () => {
   const t = new Date(2026, 11, 14, 9, 5, 3).getTime();
+  // ~4,223 chars: over the Chat budget but under the 4,500 normalize cap, so
+  // the whole capture reaches the clipper and its last lines can be kept.
+  const newest = distinctLineCapture('c9', 88);
+  assert.ok(newest.length > SCREEN_MONITORING_CONTEXT_MAX_LENGTH && newest.length < 4_500);
   const text = buildMonitoringContextText([
     { capturedAtMs: t, text: distinctLineCapture('old', 37) },
-    { capturedAtMs: t + 60_000, text: distinctLineCapture('c9', 200) },
+    { capturedAtMs: t + 60_000, text: newest },
   ]);
   assert.ok(text.length > 0);
   assert.ok(text.length <= SCREEN_MONITORING_CONTEXT_MAX_LENGTH);
-  assert.ok(text.includes('[09:06:03]\nc9-l00-'));
+  assert.ok(text.startsWith('Screen Monitoring-এ ধরা স্ক্রিনের লেখা'));
+  assert.ok(text.includes('[09:06:03]\n'));
+  // Tail kept: last line present, first lines clipped away.
+  assert.ok(text.includes('c9-l87-'));
+  assert.ok(!text.includes('c9-l00-'));
   assert.ok(!text.includes('old-l00-'));
 
   const draft = buildScreenContextDraft(text);
   assert.ok(draft.length <= CHAT_DRAFT_MAX_LENGTH);
-  assert.ok(draft.includes('c9-l00-'));
+  assert.ok(draft.includes('c9-l87-'));
 
-  // Same clipping under an explicit small budget.
+  // Same tail clipping under an explicit small budget.
   const small = buildMonitoringContextText(
-    [{ capturedAtMs: t, text: distinctLineCapture('c9', 200) }],
-    200,
+    [{ capturedAtMs: t, text: distinctLineCapture('c9', 20) }],
+    300,
   );
-  assert.ok(small.length > 0 && small.length <= 200);
-  assert.ok(small.includes('[09:05:03]\nc9-l00-'));
+  assert.ok(small.length > 0 && small.length <= 300);
+  assert.ok(small.includes('[09:05:03]\n'));
+  assert.ok(small.includes('c9-l19-'));
+  assert.ok(!small.includes('c9-l00-'));
+});
+
+test('detailed result reports kept/dropped/clipped counts for the UI indicator', () => {
+  const t = new Date(2026, 11, 14, 9, 5, 3).getTime();
+  const three = [0, 1, 2].map((index) => ({
+    capturedAtMs: t + index * 60_000,
+    text: distinctLineCapture(`c${index}`),
+  }));
+  const fitted = buildMonitoringContextTextDetailed(three);
+  assert.equal(fitted.totalUsableCount, 3);
+  assert.equal(fitted.keptCount, 2);
+  assert.equal(fitted.droppedCount, 1);
+  assert.equal(fitted.clipped, false);
+  assert.ok(fitted.text.length > 0);
+
+  const oversized = buildMonitoringContextTextDetailed([
+    { capturedAtMs: t, text: distinctLineCapture('old', 37) },
+    { capturedAtMs: t + 60_000, text: distinctLineCapture('c9', 88) },
+  ]);
+  assert.equal(oversized.totalUsableCount, 2);
+  assert.equal(oversized.keptCount, 1);
+  assert.equal(oversized.droppedCount, 1);
+  assert.equal(oversized.clipped, true);
+  assert.ok(oversized.text.includes('c9-l87-'));
+});
+
+test('reservedLength shrinks the monitoring budget so combined draft fits Chat', () => {
+  const t = new Date(2026, 11, 14, 9, 5, 3).getTime();
+  const captures = [0, 1, 2].map((index) => ({
+    capturedAtMs: t + index * 60_000,
+    text: distinctLineCapture(`c${index}`),
+  }));
+  const userText = 'u'.repeat(2_000);
+  const text = buildMonitoringContextText(captures, undefined, { reservedLength: userText.length + 2 });
+  assert.ok(text.length <= computeScreenContextBudget(userText.length + 2));
+  assert.ok(text.includes('c2-l36-'));
+  assert.ok(!text.includes('c1-l00-'));
+
+  const draft = buildScreenContextDraft(text, CHAT_DRAFT_MAX_LENGTH, {
+    keep: 'tail',
+    reservedLength: userText.length + 2,
+  });
+  assert.ok(`${userText}\n\n${draft}`.length <= CHAT_DRAFT_MAX_LENGTH);
+  assert.ok(draft.includes('c2-l36-'));
 });
 
 test('redaction expansion is measured before selection, so Chat keeps the newest tail', () => {
