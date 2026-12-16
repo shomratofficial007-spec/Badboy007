@@ -44,12 +44,21 @@ import { SettingsVoiceSection } from '@/components/settings/SettingsVoiceSection
 import { SettingsTelegramSection } from '@/components/settings/SettingsTelegramSection';
 import {
   canDrawFloatingAssistant,
+  clearScreenMonitoringCaptures,
+  getScreenMonitoringStatus,
   openFloatingAssistantPermissionSettings,
+  readScreenMonitoringCaptures,
   startFloatingAssistant,
+  startScreenMonitoring,
   stopFloatingAssistant,
+  stopScreenMonitoring,
   isScreenAwarenessEnabled,
   openScreenAwarenessSettings,
 } from '@/lib/assistant/jarvis';
+import {
+  buildMonitoringContextTextDetailed,
+  type ScreenMonitoringStatus,
+} from '@/lib/assistant/screenMonitoringCore';
 
 import {
   bindTelegramOwnerChat,
@@ -137,6 +146,7 @@ export default function SettingsScreen() {
     const refreshJarvisPermissions = () => {
       setScreenAwarenessEnabled(isScreenAwarenessEnabled());
       setOverlayPermissionGranted(canDrawFloatingAssistant());
+      setMonitoringStatus(getScreenMonitoringStatus());
     };
     refreshJarvisPermissions();
     const subscription = AppState.addEventListener('change', (state) => {
@@ -841,6 +851,79 @@ export default function SettingsScreen() {
     }
   };
 
+  const handleStartMonitoring = async () => {
+    try {
+      await startScreenMonitoring(monitoringIntervalSec, monitoringDurationMin);
+      setMonitoringStatus(getScreenMonitoringStatus());
+      Alert.alert('Screen Monitoring চালু', `আগামী ${monitoringDurationMin} মিনিট ধরে প্রতি ${monitoringIntervalSec >= 60 ? `${monitoringIntervalSec / 60} মিনিটে` : `${monitoringIntervalSec} সেকেন্ডে`} স্ক্রিনের লেখা phone-এ জমা হবে। সময় শেষ হলে নিজে বন্ধ হয়ে যাবে।`);
+    } catch (cause) {
+      Alert.alert(
+        'Screen Monitoring শুরু হয়নি',
+        cause instanceof Error ? cause.message : 'Unknown error',
+        [
+          {
+            text: 'Settings খুলুন',
+            onPress: () => {
+              void openScreenAwarenessSettings().catch(() => undefined);
+            },
+          },
+          { text: 'বাতিল', style: 'cancel' },
+        ],
+      );
+    }
+  };
+
+  const handleStopMonitoring = async () => {
+    try {
+      await stopScreenMonitoring();
+    } catch (cause) {
+      Alert.alert('Monitoring বন্ধ করা যায়নি', cause instanceof Error ? cause.message : 'Unknown error');
+    } finally {
+      setMonitoringStatus(getScreenMonitoringStatus());
+    }
+  };
+
+  const handleSendMonitoringCaptures = async () => {
+    try {
+      const captures = await readScreenMonitoringCaptures();
+      const result = buildMonitoringContextTextDetailed(captures);
+      if (!result.text) {
+        Alert.alert('কোনো capture নেই', 'Monitoring চালু করে কিছু capture হলে তবেই Chat-এ পাঠানো যাবে।');
+        return;
+      }
+      // Chronological multi-capture context: Chat must keep the newest tail,
+      // so provenance 'multi' resolves to tail at the Chat call site.
+      const openChat = () => {
+        router.push({
+          pathname: '/(tabs)',
+          params: { screen_context: result.text, screen_context_type: 'multi' },
+        } as never);
+      };
+      if (result.droppedCount > 0 || result.clipped) {
+        // Never silently drop/clip: tell the user how much was sent.
+        Alert.alert(
+          'Capture পাঠানো হচ্ছে',
+          `${result.totalUsableCount}টি capture-এর মধ্যে ${result.keptCount}টি Chat-এ পাঠানো হয়েছে।` +
+            (result.clipped ? ' সর্বশেষ capture-টি Chat-এর limit অনুযায়ী ক্লিপ করা হয়েছে।' : ''),
+          [{ text: 'ঠিক আছে', onPress: openChat }],
+        );
+        return;
+      }
+      openChat();
+    } catch (cause) {
+      Alert.alert('Captures পাঠানো যায়নি', cause instanceof Error ? cause.message : 'Unknown error');
+    }
+  };
+
+  const handleClearMonitoringCaptures = async () => {
+    try {
+      await clearScreenMonitoringCaptures();
+      setMonitoringStatus(getScreenMonitoringStatus());
+    } catch (cause) {
+      Alert.alert('Captures clear করা যায়নি', cause instanceof Error ? cause.message : 'Unknown error');
+    }
+  };
+
   const handleGrantOverlayPermission = async () => {
     try {
       await openFloatingAssistantPermissionSettings();
@@ -874,7 +957,7 @@ export default function SettingsScreen() {
     }
     Alert.alert(
       'Screen Awareness permission',
-      'এই Accessibility permission চালু করলে Badboy কেবল তোমার long-press করা মুহূর্তে অন্য অ্যাপের দৃশ্যমান লেখা পড়তে পারবে। এটি screenshot নেয় না, click/type করে না, background-এ screen record বা text store করে না। Password/editable field বাদ দেওয়া হয় এবং পরিচিত secret/PII best-effort redacted হয়—তবুও পাঠানোর আগে Chat draft নিজে যাচাই করবে।',
+      'এই Accessibility permission দিলে Badboy তোমার long-press মুহূর্তে অন্য অ্যাপের দৃশ্যমান লেখা পড়তে পারবে, আর তুমি Screen Monitoring Start করলে তোমার set করা সময় পর্যন্ত মাঝে মাঝে (interval অনুযায়ী) লেখা phone-এই জমা হবে। এটি screenshot নেয় না, click/type করে না, video record করে না; monitoring ছাড়া কোনো text store হয় না। Password/editable field বাদ দেওয়া হয় এবং পরিচিত secret/PII best-effort redacted হয়—তবুও Chat-এ পাঠানোর আগে draft নিজে যাচাই করবে।',
       [
         {
           text: 'Android Settings খুলুন',
@@ -915,6 +998,19 @@ export default function SettingsScreen() {
   // Overlay permission state also lives after the index-52 category hook (see
   // above); the Jarvis AppState refresh effect near the top closes over it.
   const [overlayPermissionGranted, setOverlayPermissionGranted] = useState(canDrawFloatingAssistant);
+  // Screen Monitoring selections/status also live after the index-52 hook.
+  const [monitoringDurationMin, setMonitoringDurationMin] = useState(5);
+  const [monitoringIntervalSec, setMonitoringIntervalSec] = useState(60);
+  const [monitoringStatus, setMonitoringStatus] = useState<ScreenMonitoringStatus>(getScreenMonitoringStatus);
+
+  // While a session runs, refresh its countdown/capture count periodically.
+  useEffect(() => {
+    if (!monitoringStatus.active) return undefined;
+    const timer = setInterval(() => {
+      setMonitoringStatus(getScreenMonitoringStatus());
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, [monitoringStatus.active]);
 
   // Deep links such as Chat's provider/model cells (?section=ai) and the
   // drawer's Developer entry (?section=developer) land directly on that
@@ -1110,6 +1206,15 @@ export default function SettingsScreen() {
           onConfigureScreenAwareness={() => { void handleConfigureScreenAwareness(); }}
           onGrantOverlayPermission={() => { void handleGrantOverlayPermission(); }}
           onScreenContextAutoSendChange={(value) => { void updateSettings({ screenContextAutoSend: value }); }}
+          monitoringStatus={monitoringStatus}
+          monitoringDurationMin={monitoringDurationMin}
+          monitoringIntervalSec={monitoringIntervalSec}
+          onSelectMonitoringDuration={setMonitoringDurationMin}
+          onSelectMonitoringInterval={setMonitoringIntervalSec}
+          onStartMonitoring={() => { void handleStartMonitoring(); }}
+          onStopMonitoring={() => { void handleStopMonitoring(); }}
+          onSendMonitoringCaptures={() => { void handleSendMonitoringCaptures(); }}
+          onClearMonitoringCaptures={() => { void handleClearMonitoringCaptures(); }}
         />
       ) : null}
 

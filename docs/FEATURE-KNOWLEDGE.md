@@ -166,6 +166,17 @@ Two capture paths in `artifacts/mobile/app/(tabs)/index.tsx`
   fails closed without the overlay permission.
 - Screen awareness (`readVisibleScreenText`) is Android-only and
   permission-gated; never read screen content without consent.
+- **Deep-link provenance contract & breaking change (`screen_context_type`):**
+  `badboyai://jarvis` / Chat deep links carrying `screen_context` MUST declare
+  `screen_context_type=multi` (Settings monitoring send → `tail` keep) or
+  `screen_context_type=single` (Android `FloatingAssistantService` snapshot →
+  `head` keep). `jarvis.tsx` forwards valid values and strips invalid ones;
+  `app/(tabs)/index.tsx` drops the context with a warning log and clears the
+  route when provenance is absent or invalid (fail-loud, no silent default).
+  **Ops/support note (breaking change):** pre-existing saved bookmarks,
+  notifications, or shared URLs using the retired `screen_context_keep` query
+  param (or no `screen_context_type`) are rejected and dropped rather than
+  migrated — no migration shim is kept.
 
 ## 6. Memory, attachments, data (Worker + D1)
 
@@ -309,3 +320,4 @@ ones automatically — without anyone hand-writing prompt text per feature:
 | 2026-12-14 | #223 | AI auto-knowledge system (§11): AI-SUMMARY.md → generated prompt injection + CI sync job; ordinary Server AI chat is now Groq-only (§2) |
 | 2026-12-14 | feat/hardcode-badboy007-identity-prompt | Protected identity prompt wired into both system prompts (generated + CI sync); runtime previously never read `prompts/badboy007-system-prompt.md` |
 | 2026-12-15 | feat/voice-reliability-2026-12-15 | Voice reliability audit PR-B (V1–V7): `onStopped` speech settlement, retained recording retry, 45s Worker transcription budget + 504, SSML `xml:lang` derivation, single 22s speech timeout, Android version compatibility rule + wake-restore docs |
+| 2026-12-16 | feat/screen-monitoring-2026-12-14 | Mandatory `screen_context_type` (`multi`\|`single`) deep-link provenance contract + fail-loud drop on absent/invalid/legacy `screen_context_keep` links (§5); `appendScreenContextToDraft` full-boundary guard and explicit `keepPolicy` on append |

@@ -43,6 +43,60 @@ export const SCREEN_CONTEXT_PROMPT_PREFIX =
   'এই স্ক্রিনের তথ্য বিশ্লেষণ করো। সংবেদনশীল তথ্য বাদ দিয়ে প্রয়োজনীয় বিষয় ব্যাখ্যা করো:\n\n';
 export const CHAT_DRAFT_MAX_LENGTH = 4_000;
 
+/**
+ * Which end of an over-budget screen context survives truncation.
+ * - 'head': the beginning (a single snapshot's top-of-screen lines).
+ * - 'tail': the end (the newest capture of a chronological multi-capture
+ *   context, or the latest lines of an oversized capture).
+ */
+export type ScreenContextKeepPolicy = 'head' | 'tail';
+
+/**
+ * Provenance of screen context arriving via deep link, declared by the
+ * producer as the `screen_context_type` route param:
+ * - 'multi': chronological multi-capture context (Settings monitoring send)
+ * - 'single': one live/manual snapshot (floating assistant, Jarvis capture)
+ * multi -> tail-keep, single -> head-keep; the naming reflects producer
+ * count, not the keep side.
+ *
+ * Breaking change: links produced before `screen_context_type` provenance
+ * was required (e.g. saved bookmarks, notifications, or shared URLs
+ * carrying the legacy `screen_context_keep` param or no provenance param)
+ * are no longer compatible — missing/invalid `screen_context_type` causes
+ * the Chat consumer to drop the context loud with a warning instead of
+ * guessing a keep policy (no migration shim is kept).
+ */
+export type ScreenContextProvenance = 'multi' | 'single';
+
+/**
+ * Maps deep-link provenance to the keep policy the consumer must apply at
+ * the call site. Returns null for absent/invalid provenance: callers must
+ * fail loud (drop the context and log) instead of silently guessing a
+ * policy, so a forwarder that loses the param cannot flip the behavior.
+ */
+export function resolveScreenContextKeepPolicy(
+  provenance: string | string[] | undefined,
+): ScreenContextKeepPolicy | null {
+  const value = Array.isArray(provenance) ? provenance[0] : provenance;
+  if (value === 'multi') return 'tail';
+  if (value === 'single') return 'head';
+  return null;
+}
+
+/**
+ * Single place that converts the Chat draft limit into the space available
+ * for screen-context text: total limit minus the prompt prefix (measured at
+ * runtime, never hardcoded) minus anything already reserved in the draft
+ * (e.g. the user's own typed message and separators when appending).
+ * All limits here are JS string lengths (UTF-16 code units), which is what
+ * the composer's maxLength/slicing enforces; provider token limits are a
+ * separate API-side concern handled at send time.
+ */
+export function computeScreenContextBudget(reservedLength = 0): number {
+  const reserved = Number.isFinite(reservedLength) ? Math.max(0, Math.floor(reservedLength)) : 0;
+  return Math.max(0, CHAT_DRAFT_MAX_LENGTH - SCREEN_CONTEXT_PROMPT_PREFIX.length - reserved);
+}
+
 export function normalizeVisibleScreenText(value: string): string {
   if (typeof value !== 'string') return '';
   const safeValue = Array.from(value).filter((character) => {
@@ -55,16 +109,67 @@ export function normalizeVisibleScreenText(value: string): string {
     .map((line) => line.replace(/\s+/g, ' ').trim())
     .filter(Boolean);
   const unique = [...new Set(lines)];
+  // Pre-existing 4,500-char head cap on every normalized text. Monitoring
+  // path unaffected (assembled ≤ budget). Live/manual single capture
+  // >4,500 chars loses tail before draft policy — pre-existing limitation.
   return unique.join('\n').slice(0, 4_500).trim();
 }
 
-/** Build a bounded Chat draft for screen-awareness context without exceeding composer limits. */
+export type ScreenContextDraftOptions = {
+  /** Which end survives when the context exceeds the budget. Default 'head'. */
+  keep?: ScreenContextKeepPolicy;
+  /** Length already used in the draft (user text + separators) to reserve. */
+  reservedLength?: number;
+};
+
+/**
+ * Build a bounded Chat draft for screen-awareness context without exceeding
+ * composer limits. `keep: 'tail'` preserves the newest end (chronological
+ * monitoring context); the default 'head' preserves a single snapshot's
+ * first lines. Single snapshot uses head-keep by design: preserves screen
+ * title/header; bottom lines may clip. Spatial order on one screen is
+ * top-to-bottom, so an oversized snapshot loses its bottom lines rather
+ * than its title/top. When `reservedLength` is given, the
+ * result is shortened so prefix + context + reserved still fits within
+ * maxLength; the caller reserves a separator only when joining texts, so
+ * with empty user text the full budget is available (reservedLength 0).
+ */
 export function buildScreenContextDraft(
   rawScreenContext: string,
   maxLength = CHAT_DRAFT_MAX_LENGTH,
+  options?: ScreenContextDraftOptions,
 ): string {
   const safeContext = normalizeVisibleScreenText(rawScreenContext);
   if (!safeContext) return '';
-  const available = Math.max(0, maxLength - SCREEN_CONTEXT_PROMPT_PREFIX.length);
-  return `${SCREEN_CONTEXT_PROMPT_PREFIX}${safeContext.slice(0, available)}`.slice(0, maxLength);
+  const reserved = Number.isFinite(options?.reservedLength)
+    ? Math.max(0, Math.floor(options?.reservedLength ?? 0))
+    : 0;
+  const available = Math.max(0, maxLength - reserved - SCREEN_CONTEXT_PROMPT_PREFIX.length);
+  if (available <= 0) return '';
+  const kept = options?.keep === 'tail'
+    ? safeContext.slice(Math.max(0, safeContext.length - available))
+    : safeContext.slice(0, available);
+  return `${SCREEN_CONTEXT_PROMPT_PREFIX}${kept}`.slice(0, Math.max(0, maxLength - reserved));
+}
+
+/**
+ * Append screen-awareness context to an existing Chat draft without exceeding
+ * `maxLength`. Reserves the `\n\n` separator only when joining two non-empty
+ * texts; returns the trimmed existing text unchanged when the incoming context
+ * is empty or no budget remains for any context characters.
+ */
+export function appendScreenContextToDraft(
+  currentDraft: string,
+  rawScreenContext: string,
+  maxLength = CHAT_DRAFT_MAX_LENGTH,
+  keep: ScreenContextKeepPolicy = 'tail',
+): string {
+  const existingText = typeof currentDraft === 'string' ? currentDraft.trim() : '';
+  const separatorLength = existingText ? 2 : 0;
+  const appended = buildScreenContextDraft(rawScreenContext, maxLength, {
+    keep,
+    reservedLength: existingText.length + separatorLength,
+  });
+  if (!appended) return existingText;
+  return existingText ? `${existingText}\n\n${appended}` : appended;
 }

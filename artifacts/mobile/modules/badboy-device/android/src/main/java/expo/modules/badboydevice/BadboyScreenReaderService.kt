@@ -1,27 +1,97 @@
 package expo.modules.badboydevice
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import java.io.File
 import java.util.ArrayDeque
+import org.json.JSONObject
 
 /**
- * Reads visible UI text only after an explicit user action.
+ * Reads visible UI text only after an explicit user action, or during a
+ * user-started Screen Monitoring session (see [ScreenMonitoringPolicy]):
+ * the user sets the duration and capture interval, monitoring auto-stops at
+ * the session end, captures stay on-device in a capped local store, and no
+ * event content is read while monitoring is off.
  *
- * It does not inspect accessibility events, click, type, capture screenshots,
- * record content, or persist screen text. Returned text is bounded and
- * best-effort redacted before it leaves the Android service.
+ * It never clicks, types, captures screenshots, or records video. Returned
+ * and stored text is bounded and best-effort redacted before it leaves the
+ * Android service.
  */
 class BadboyScreenReaderService : AccessibilityService() {
+  private val monitoringHandler = Handler(Looper.getMainLooper())
+  private val monitoringRunnable = object : Runnable {
+    override fun run() {
+      captureMonitoringSnapshot(System.currentTimeMillis())
+      val prefs = getSharedPreferences(MONITORING_PREFS, MODE_PRIVATE)
+      val endAtMs = prefs.getLong(KEY_END_AT_MS, 0L)
+      if (ScreenMonitoringPolicy.isSessionActive(System.currentTimeMillis(), endAtMs)) {
+        val intervalSec = ScreenMonitoringPolicy.sanitizeIntervalSec(prefs.getInt(KEY_INTERVAL_SEC, DEFAULT_INTERVAL_SEC))
+        monitoringHandler.postDelayed(this, intervalSec.toLong() * 1_000L)
+      } else {
+        expireMonitoringSession()
+      }
+    }
+  }
+
   override fun onServiceConnected() {
     super.onServiceConnected()
     activeInstance = this
+    // Resume a still-live monitoring session after a service restart.
+    val prefs = getSharedPreferences(MONITORING_PREFS, MODE_PRIVATE)
+    if (ScreenMonitoringPolicy.isSessionActive(System.currentTimeMillis(), prefs.getLong(KEY_END_AT_MS, 0L))) {
+      scheduleMonitoringLoop()
+    }
   }
 
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-    // Deliberately do not read or cache event content.
+    // Event content is never read directly. During an active monitoring
+    // session an event only prompts a throttled snapshot attempt of the
+    // currently visible other-app window.
+    val prefs = getSharedPreferences(MONITORING_PREFS, MODE_PRIVATE)
+    if (prefs.getBoolean(KEY_ENABLED, false)) {
+      captureMonitoringSnapshot(System.currentTimeMillis())
+    }
+  }
+
+  private fun scheduleMonitoringLoop() {
+    monitoringHandler.removeCallbacks(monitoringRunnable)
+    monitoringHandler.post(monitoringRunnable)
+  }
+
+  private fun stopMonitoringLoop() {
+    monitoringHandler.removeCallbacks(monitoringRunnable)
+  }
+
+  private fun expireMonitoringSession() {
+    getSharedPreferences(MONITORING_PREFS, MODE_PRIVATE).edit()
+      .putBoolean(KEY_ENABLED, false)
+      .putLong(KEY_END_AT_MS, 0L)
+      .apply()
+    stopMonitoringLoop()
+  }
+
+  private fun captureMonitoringSnapshot(nowMs: Long) {
+    val prefs = getSharedPreferences(MONITORING_PREFS, MODE_PRIVATE)
+    if (!prefs.getBoolean(KEY_ENABLED, false)) return
+    val endAtMs = prefs.getLong(KEY_END_AT_MS, 0L)
+    val intervalSec = prefs.getInt(KEY_INTERVAL_SEC, DEFAULT_INTERVAL_SEC)
+    val lastCaptureMs = prefs.getLong(KEY_LAST_CAPTURE_MS, 0L)
+    if (!ScreenMonitoringPolicy.shouldCapture(nowMs, lastCaptureMs, intervalSec, endAtMs)) {
+      if (!ScreenMonitoringPolicy.isSessionActive(nowMs, endAtMs)) expireMonitoringSession()
+      return
+    }
+    val text = readOtherAppScreen(packageName)?.trim()?.take(ScreenMonitoringPolicy.MAX_CAPTURE_CHARS)
+      ?: return
+    if (text.isBlank()) return
+    // Mark the attempt so frequent events cannot re-read the tree every time.
+    prefs.edit().putLong(KEY_LAST_CAPTURE_MS, nowMs).apply()
+    appendMonitoringCapture(this, nowMs, text)
   }
 
   override fun onInterrupt() = Unit
@@ -32,6 +102,7 @@ class BadboyScreenReaderService : AccessibilityService() {
   }
 
   override fun onDestroy() {
+    stopMonitoringLoop()
     if (activeInstance === this) activeInstance = null
     super.onDestroy()
   }
@@ -252,5 +323,116 @@ class BadboyScreenReaderService : AccessibilityService() {
 
     fun readOtherAppScreen(ownPackage: String): String? =
       activeInstance?.readOtherAppScreen(ownPackage)
+
+    // ---- Opt-in Screen Monitoring (user-started, user-timed sessions) ----
+
+    private const val MONITORING_PREFS = "screen_monitoring"
+    private const val KEY_ENABLED = "enabled"
+    private const val KEY_INTERVAL_SEC = "interval_sec"
+    private const val KEY_END_AT_MS = "end_at_ms"
+    private const val KEY_LAST_CAPTURE_MS = "last_capture_ms"
+    private const val DEFAULT_INTERVAL_SEC = 60
+    private const val CAPTURES_FILE = "screen_monitoring_captures.jsonl"
+    private val capturesLock = Any()
+
+    fun startMonitoring(context: Context, intervalSec: Int, durationMin: Int): Boolean {
+      val instance = activeInstance ?: return false
+      val nowMs = System.currentTimeMillis()
+      val safeInterval = ScreenMonitoringPolicy.sanitizeIntervalSec(intervalSec)
+      context.getSharedPreferences(MONITORING_PREFS, Context.MODE_PRIVATE).edit()
+        .putBoolean(KEY_ENABLED, true)
+        .putInt(KEY_INTERVAL_SEC, safeInterval)
+        .putLong(KEY_END_AT_MS, ScreenMonitoringPolicy.sessionEndMs(nowMs, durationMin))
+        .putLong(KEY_LAST_CAPTURE_MS, 0L)
+        .apply()
+      instance.scheduleMonitoringLoop()
+      return true
+    }
+
+    fun stopMonitoring(context: Context): Boolean {
+      context.getSharedPreferences(MONITORING_PREFS, Context.MODE_PRIVATE).edit()
+        .putBoolean(KEY_ENABLED, false)
+        .putLong(KEY_END_AT_MS, 0L)
+        .apply()
+      activeInstance?.stopMonitoringLoop()
+      return true
+    }
+
+    fun monitoringStatus(context: Context): Map<String, Any> {
+      val prefs = context.getSharedPreferences(MONITORING_PREFS, Context.MODE_PRIVATE)
+      val nowMs = System.currentTimeMillis()
+      val endAtMs = prefs.getLong(KEY_END_AT_MS, 0L)
+      val active = prefs.getBoolean(KEY_ENABLED, false) &&
+        ScreenMonitoringPolicy.isSessionActive(nowMs, endAtMs)
+      if (prefs.getBoolean(KEY_ENABLED, false) && !active) {
+        // Session elapsed: persist the stopped state instead of reporting it forever.
+        prefs.edit().putBoolean(KEY_ENABLED, false).putLong(KEY_END_AT_MS, 0L).apply()
+        activeInstance?.stopMonitoringLoop()
+      }
+      return mapOf(
+        "active" to active,
+        "intervalSec" to prefs.getInt(KEY_INTERVAL_SEC, DEFAULT_INTERVAL_SEC),
+        "endsAtMs" to if (active) endAtMs else 0L,
+        "remainingMs" to if (active) (endAtMs - nowMs).coerceAtLeast(0L) else 0L,
+        "captureCount" to readMonitoringCaptures(context).size,
+      )
+    }
+
+    fun readMonitoringCaptures(context: Context): List<Map<String, Any>> =
+      synchronized(capturesLock) {
+        val file = File(context.filesDir, CAPTURES_FILE)
+        if (!file.exists()) return@synchronized emptyList()
+        try {
+          file.readLines().mapNotNull { line ->
+            try {
+              val json = JSONObject(line)
+              mapOf<String, Any>(
+                "capturedAtMs" to json.optLong("t", 0L),
+                "text" to json.optString("text", ""),
+              )
+            } catch (_: Exception) {
+              null
+            }
+          }.filter { (it["text"] as? String)?.isNotBlank() == true }
+        } catch (_: Exception) {
+          emptyList()
+        }
+      }
+
+    fun clearMonitoringCaptures(context: Context): Boolean {
+      synchronized(capturesLock) {
+        try {
+          File(context.filesDir, CAPTURES_FILE).delete()
+        } catch (_: Exception) {
+          return false
+        }
+      }
+      return true
+    }
+
+    private fun appendMonitoringCapture(context: Context, capturedAtMs: Long, text: String) {
+      synchronized(capturesLock) {
+        try {
+          val file = File(context.filesDir, CAPTURES_FILE)
+          val existing = if (file.exists()) file.readLines() else emptyList()
+          val lastText = existing.lastOrNull()?.let { line ->
+            try {
+              JSONObject(line).optString("text", "")
+            } catch (_: Exception) {
+              ""
+            }
+          }
+          if (ScreenMonitoringPolicy.isDuplicateOfLast(text, lastText)) return
+          val entry = JSONObject()
+            .put("t", capturedAtMs)
+            .put("text", text.take(ScreenMonitoringPolicy.MAX_CAPTURE_CHARS))
+            .toString()
+          val trimmed = ScreenMonitoringPolicy.trimToNewest(existing + entry)
+          file.writeText(trimmed.joinToString(separator = "\n", postfix = "\n"))
+        } catch (_: Exception) {
+          // A failed on-device write must never break screen reading.
+        }
+      }
+    }
   }
 }
