@@ -300,6 +300,31 @@ test('AppState background flushes a pending debounced chat write immediately', a
   assert.ok(calls.some((call) => call.name === 'persistMessages' && call.value[0]?.id === 'm-appstate'));
 });
 
+test('AssistantProvider starts when React Native aliases window to its global without DOM listeners', async () => {
+  resetHarness();
+  await loadModule();
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    writable: true,
+    value: globalThis,
+  });
+  try {
+    renderProvider();
+    await flushEffects();
+    const value = renderProvider();
+    assert.equal(value.ready, true);
+    assert.ok(appStateHandlers.length > 0, 'native AppState flushing still installs');
+    unmountProvider();
+  } finally {
+    if (previousWindow) {
+      Object.defineProperty(globalThis, 'window', previousWindow);
+    } else {
+      delete (globalThis as { window?: unknown }).window;
+    }
+  }
+});
+
 test('provider unmount flushes a pending debounced chat write synchronously', async () => {
   resetHarness();
   await loadModule();

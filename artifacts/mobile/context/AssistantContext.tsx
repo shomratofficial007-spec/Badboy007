@@ -10,7 +10,7 @@ import React, {
 import { AppState } from 'react-native';
 
 import { readLocalState, persistMessages, persistSettings, removeMemoryNote, storeMemoryNote, updateMemoryNote, trimChatHistory } from '@/lib/assistant/storage';
-import { installChatPersistLifecycleFlush } from '@/lib/assistant/chatPersistLifecycle';
+import { hasEventListenerPair, installChatPersistLifecycleFlush } from '@/lib/assistant/chatPersistLifecycle';
 import { createChatPersistScheduler } from '@/lib/assistant/messagePersistScheduler';
 import { DEFAULT_SETTINGS, mergeAssistantSettings, type AssistantSettings, type ChatMessage, type MemoryNote } from '@/lib/assistant/types';
 
@@ -107,11 +107,19 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
   // page/app starts going away. Browsers do not run React cleanup on reload,
   // and a backgrounded native app can be terminated before its debounce fires.
   useEffect(() => {
+    const windowTarget =
+      typeof window !== 'undefined' && hasEventListenerPair(window)
+        ? window
+        : null;
+    const documentTarget =
+      typeof document !== 'undefined' && hasEventListenerPair(document)
+        ? document
+        : null;
     const uninstall = installChatPersistLifecycleFlush({
       flush: () => chatPersistSchedulerRef.current?.flush(),
       flushSync: () => chatPersistSchedulerRef.current?.flushSync(),
-      windowTarget: typeof window === 'undefined' ? null : window,
-      documentTarget: typeof document === 'undefined' ? null : document,
+      windowTarget,
+      documentTarget,
       appState: AppState,
       syncOnExit: true,
     });

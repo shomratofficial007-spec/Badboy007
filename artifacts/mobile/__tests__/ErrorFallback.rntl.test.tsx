@@ -3,23 +3,12 @@ import React from 'react';
 import { reloadAppAsync } from 'expo';
 
 import { ErrorFallback } from '@/components/ErrorFallback';
+import colors from '@/constants/colors';
 
 jest.mock('@expo/vector-icons', () => ({ Feather: () => null }));
 
 jest.mock('expo', () => ({
   reloadAppAsync: jest.fn(),
-}));
-
-jest.mock('@/hooks/useColors', () => ({
-  useColors: () => ({
-    background: '#000',
-    foreground: '#fff',
-    mutedForeground: '#aaa',
-    primary: '#00d9ff',
-    primaryForeground: '#000',
-    card: '#111',
-    border: '#333',
-  }),
 }));
 
 jest.mock('react-native-safe-area-context', () => ({
@@ -29,6 +18,17 @@ jest.mock('react-native-safe-area-context', () => ({
 describe('ErrorFallback', () => {
   beforeEach(() => {
     jest.mocked(reloadAppAsync).mockResolvedValue(undefined);
+  });
+
+  it('renders with the static fallback palette outside AssistantProvider', async () => {
+    const view = await render(
+      <ErrorFallback error={new Error('outside provider')} resetError={jest.fn()} />,
+    );
+
+    expect(view.getByText('Something went wrong')).toBeOnTheScreen();
+    expect(view.getByText('Something went wrong')).toHaveStyle({
+      color: colors.themes.badboy.foreground,
+    });
   });
 
   it('opens and closes the developer error details modal', async () => {

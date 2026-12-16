@@ -23,6 +23,27 @@ export interface ChatPersistAppStateLike {
   ) => { remove: () => void };
 }
 
+/**
+ * React Native aliases `global` to `window` even though native globals do not
+ * implement DOM event listeners. Only attach listeners when the runtime object
+ * actually provides both methods.
+ */
+export function hasEventListenerPair(
+  target: unknown,
+): target is ChatPersistEventTargetLike {
+  if (
+    (typeof target !== 'object' && typeof target !== 'function') ||
+    target === null
+  ) {
+    return false;
+  }
+  const candidate = target as Partial<ChatPersistEventTargetLike>;
+  return (
+    typeof candidate.addEventListener === 'function' &&
+    typeof candidate.removeEventListener === 'function'
+  );
+}
+
 export interface InstallChatPersistLifecycleOptions {
   flush: () => void;
   flushSync: () => void;
@@ -39,6 +60,18 @@ export interface InstallChatPersistLifecycleOptions {
 export function installChatPersistLifecycleFlush(
   options: InstallChatPersistLifecycleOptions,
 ): () => void {
+  const windowTarget = hasEventListenerPair(options.windowTarget)
+    ? options.windowTarget
+    : null;
+  const documentTarget = hasEventListenerPair(options.documentTarget)
+    ? options.documentTarget
+    : null;
+  const appState =
+    options.appState &&
+    typeof options.appState.addEventListener === 'function'
+      ? options.appState
+      : null;
+
   const flushOnExit = () => {
     if (options.syncOnExit === false) {
       options.flush();
@@ -49,19 +82,21 @@ export function installChatPersistLifecycleFlush(
 
   const handlePageHide = () => flushOnExit();
   const handleVisibilityChange = () => {
-    if (options.documentTarget?.visibilityState === 'hidden') flushOnExit();
+    if (documentTarget?.visibilityState === 'hidden') flushOnExit();
   };
   const handleAppStateChange = (state: string) => {
     if (state === 'background' || state === 'inactive') flushOnExit();
   };
 
-  options.windowTarget?.addEventListener('pagehide', handlePageHide);
-  options.documentTarget?.addEventListener('visibilitychange', handleVisibilityChange);
-  const appStateSubscription = options.appState?.addEventListener('change', handleAppStateChange);
+  windowTarget?.addEventListener('pagehide', handlePageHide);
+  documentTarget?.addEventListener('visibilitychange', handleVisibilityChange);
+  const appStateSubscription = appState?.addEventListener('change', handleAppStateChange);
 
   return () => {
-    options.windowTarget?.removeEventListener('pagehide', handlePageHide);
-    options.documentTarget?.removeEventListener('visibilitychange', handleVisibilityChange);
-    appStateSubscription?.remove();
+    windowTarget?.removeEventListener('pagehide', handlePageHide);
+    documentTarget?.removeEventListener('visibilitychange', handleVisibilityChange);
+    if (typeof appStateSubscription?.remove === 'function') {
+      appStateSubscription.remove();
+    }
   };
 }
