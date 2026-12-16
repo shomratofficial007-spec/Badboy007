@@ -1,5 +1,11 @@
 import { Platform } from 'react-native';
 import { normalizeVisibleScreenText } from './screenContextCore';
+import {
+  clampMonitoringDurationMin,
+  clampMonitoringIntervalSec,
+  type ScreenMonitoringCapture,
+  type ScreenMonitoringStatus,
+} from './screenMonitoringCore';
 
 type NativeJarvisModule = {
   canDrawOverlays(): boolean;
@@ -14,6 +20,11 @@ type NativeJarvisModule = {
   isAccessibilityEnabled(): boolean;
   openAccessibilitySettings(): Promise<boolean>;
   readVisibleScreenText(): Promise<string>;
+  startScreenMonitoring(intervalSec: number, durationMin: number): Promise<boolean>;
+  stopScreenMonitoring(): Promise<boolean>;
+  getScreenMonitoringStatus(): ScreenMonitoringStatus;
+  readScreenMonitoringCaptures(): Promise<ScreenMonitoringCapture[]>;
+  clearScreenMonitoringCaptures(): Promise<boolean>;
 };
 
 function nativeModule(): NativeJarvisModule {
@@ -95,4 +106,58 @@ export async function readVisibleScreenText(): Promise<string> {
   const normalized = normalizeVisibleScreenText(raw);
   if (!normalized) throw new Error('এই স্ক্রিনে পড়ার মতো কোনো লেখা পাওয়া যায়নি।');
   return normalized;
+}
+
+/**
+ * Starts an opt-in monitoring session. Requires the Screen Awareness
+ * Accessibility permission (checked natively); inputs are clamped to the
+ * same safe bounds the native policy enforces.
+ */
+export async function startScreenMonitoring(intervalSec: number, durationMin: number): Promise<void> {
+  if (!isScreenAwarenessEnabled()) {
+    throw new Error('Screen Monitoring-এর জন্য Android Accessibility settings থেকে “Badboy Screen Reader” চালু করুন।');
+  }
+  const started = await nativeModule().startScreenMonitoring(
+    clampMonitoringIntervalSec(intervalSec),
+    clampMonitoringDurationMin(durationMin),
+  );
+  if (!started) throw new Error('Screen Monitoring শুরু করা যায়নি।');
+}
+
+export async function stopScreenMonitoring(): Promise<void> {
+  if (Platform.OS === 'android') await nativeModule().stopScreenMonitoring();
+}
+
+export function getScreenMonitoringStatus(): ScreenMonitoringStatus {
+  try {
+    if (Platform.OS !== 'android') {
+      return { active: false, intervalSec: 60, endsAtMs: 0, remainingMs: 0, captureCount: 0 };
+    }
+    const status = nativeModule().getScreenMonitoringStatus();
+    return {
+      active: Boolean(status?.active),
+      intervalSec: clampMonitoringIntervalSec(Number(status?.intervalSec) || 60),
+      endsAtMs: Number(status?.endsAtMs) || 0,
+      remainingMs: Math.max(0, Number(status?.remainingMs) || 0),
+      captureCount: Math.max(0, Number(status?.captureCount) || 0),
+    };
+  } catch {
+    return { active: false, intervalSec: 60, endsAtMs: 0, remainingMs: 0, captureCount: 0 };
+  }
+}
+
+export async function readScreenMonitoringCaptures(): Promise<ScreenMonitoringCapture[]> {
+  if (Platform.OS !== 'android') return [];
+  const raw = await nativeModule().readScreenMonitoringCaptures();
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((entry) => ({
+      capturedAtMs: Number(entry?.capturedAtMs) || 0,
+      text: normalizeVisibleScreenText(`${entry?.text ?? ''}`),
+    }))
+    .filter((entry) => entry.text.length > 0);
+}
+
+export async function clearScreenMonitoringCaptures(): Promise<void> {
+  if (Platform.OS === 'android') await nativeModule().clearScreenMonitoringCaptures();
 }

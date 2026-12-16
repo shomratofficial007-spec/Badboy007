@@ -88,6 +88,9 @@ jest.mock('@/lib/assistant/deviceControl', () => ({ openAllowedApp: jest.fn(), o
 jest.mock('@/lib/assistant/jarvis', () => ({
   canDrawFloatingAssistant: jest.fn(() => false), openFloatingAssistantPermissionSettings: jest.fn(), startFloatingAssistant: jest.fn(), stopFloatingAssistant: jest.fn(),
   isScreenAwarenessEnabled: jest.fn(() => false), openScreenAwarenessSettings: jest.fn(),
+  startScreenMonitoring: jest.fn(), stopScreenMonitoring: jest.fn(),
+  getScreenMonitoringStatus: jest.fn(() => ({ active: false, intervalSec: 60, endsAtMs: 0, remainingMs: 0, captureCount: 0 })),
+  readScreenMonitoringCaptures: jest.fn(async () => []), clearScreenMonitoringCaptures: jest.fn(),
 }));
 
 import SettingsScreen from '@/app/(tabs)/settings';
