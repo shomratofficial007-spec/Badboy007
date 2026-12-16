@@ -2,6 +2,7 @@ import assert from "node:assert";
 import test, { mock } from "node:test";
 import "./qa/transcriptionWer.test.ts";
 // Node ESM imports require .js extension when pointing to typescript files
+import * as workerModule from "./api/[[path]].ts";
 import worker, { handleApiRequest } from "./api/[[path]].ts";
 import { getGroqChatModel, transcribeAudioWithGroq } from "./api/groqProvider.ts";
 import { handleDeveloperDataRequest } from "./api/developerData.ts";
@@ -40,6 +41,23 @@ const onRequestPost = (context: any) => {
     ? rawOnRequestPost(context)
     : rawOnRequestPost(withTestOwner(context));
 };
+
+test("worker entrypoint exports only functions and an ExportedHandler object", () => {
+  for (const [name, value] of Object.entries(workerModule)) {
+    if (name === "default") {
+      assert.ok(value && typeof value === "object", "default export must be an ExportedHandler object");
+      for (const [handlerName, handler] of Object.entries(value as Record<string, unknown>)) {
+        assert.strictEqual(typeof handler, "function", `default.${handlerName} must be a function`);
+      }
+      continue;
+    }
+    assert.strictEqual(
+      typeof value,
+      "function",
+      `${name} must be exported as a function; workerd refuses to start for non-function entrypoint exports`,
+    );
+  }
+});
 
 function testAgentDb(options: {
   changes?: number;
@@ -733,12 +751,12 @@ test("onRequestPost - transcribe reports 504 when a provider attempt times out w
       });
     }) as typeof globalThis.fetch;
 
-    const flush = async () => {
-      for (let turn = 0; turn < 5; turn += 1) {
-        await Promise.resolve();
+    const waitUntil = async (predicate: () => boolean, message: string) => {
+      for (let attempt = 0; attempt < 500; attempt += 1) {
+        if (predicate()) return;
         await new Promise<void>((resolve) => setImmediate(resolve));
       }
-      await Promise.resolve();
+      assert.fail(message);
     };
 
     const pending = onRequestPost({
@@ -754,10 +772,8 @@ test("onRequestPost - transcribe reports 504 when a provider attempt times out w
       env: { GROQ_API_KEY: "groq-1" },
     } as any);
 
-    await flush();
-    assert.strictEqual(fetchCalls, 1, "the single Groq attempt starts immediately");
+    await waitUntil(() => fetchCalls === 1, "the single Groq attempt starts immediately");
     mock.timers.tick(30_000);
-    await flush();
 
     const response = await pending;
     assert.strictEqual(response.status, 504);
@@ -799,28 +815,44 @@ test("onRequestPost - transcribe counts slow audio upload against the shared bud
       },
     });
 
-    const flush = async () => {
-      for (let turn = 0; turn < 10; turn += 1) {
-        await Promise.resolve();
+    const request = new Request("https://example.com/api/assistant/transcribe", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${TEST_OWNER_TOKEN}`,
+      },
+      body: stream,
+      duplex: "half",
+    } as RequestInit & { duplex: "half" });
+    const originalBody = request.body;
+    let bodyReadStarted = false;
+    Object.defineProperty(request, "body", {
+      configurable: true,
+      get() {
+        bodyReadStarted = true;
+        return originalBody;
+      },
+    });
+
+    const waitUntil = async (predicate: () => boolean, message: string) => {
+      for (let attempt = 0; attempt < 2000; attempt += 1) {
+        if (predicate()) return;
         await new Promise<void>((resolve) => setImmediate(resolve));
       }
-      await Promise.resolve();
+      assert.fail(message);
     };
 
-    const pending = onRequestPost({
-      request: new Request("https://example.com/api/assistant/transcribe", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: stream,
-        duplex: "half",
-      } as RequestInit & { duplex: "half" }),
-      env: { GROQ_API_KEY: "groq-1" },
+    const pending = handleApiRequest(request, {
+      GROQ_API_KEY: "groq-1",
+      BADBOY_OWNER_TOKEN: TEST_OWNER_TOKEN,
     } as any);
 
-    await flush();
+    // The handler computes its deadline before it first touches request.body.
+    // Wait until that body read starts (and blocks on the gate), then consume
+    // the whole budget before letting the upload finish.
+    await waitUntil(() => bodyReadStarted, "the handler starts reading the audio upload");
     mock.timers.tick(45_000);
     releaseBody();
-    await flush();
 
     const response = await pending;
     assert.strictEqual(response.status, 504);

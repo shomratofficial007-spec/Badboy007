@@ -218,7 +218,9 @@ const MAX_TRANSCRIPTION_REQUEST_BYTES = 6_100_000;
  * The mobile client timeout (`TRANSCRIPTION_TIMEOUT_MS`) stays above this so
  * provider fallback cannot outlive the client request.
  */
-export const TRANSCRIPTION_TOTAL_BUDGET_MS = 45_000;
+// Keep this internal: workerd treats every named export of the Worker entry
+// module as a handler and refuses to start when a non-function is exported.
+const TRANSCRIPTION_TOTAL_BUDGET_MS = 45_000;
 const TRANSCRIPTION_ATTEMPT_TIMEOUT_MS = 30_000;
 
 type JsonBodyReadResult =
