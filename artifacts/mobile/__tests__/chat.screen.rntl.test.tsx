@@ -20,6 +20,7 @@ import {
 } from '@/lib/assistant/voice';
 import { shouldContinueVoiceConversation } from '@/lib/assistant/voiceConversation';
 
+import { useAssistant } from '@/context/AssistantContext';
 import {
   AssistantMockProvider,
   mockAssistantState,
@@ -387,6 +388,87 @@ describe('ChatScreen UI', () => {
       expect(screen.queryByText('পুরোনো উত্তর')).not.toBeOnTheScreen();
       expect(screen.queryByText('দেরিতে আসা অংশ')).not.toBeOnTheScreen();
       expect(screen.queryByLabelText('উত্তর তৈরি বন্ধ করুন')).not.toBeOnTheScreen();
+    });
+  });
+
+  it('aborts the active stream when Settings clears history through the provider', async () => {
+    let abortObserved = false;
+    let assistant: ReturnType<typeof useAssistant> | undefined;
+    function CaptureAssistant() {
+      assistant = useAssistant();
+      return null;
+    }
+    mockStreamAgenticReply.mockImplementationOnce(async (...args: unknown[]) => {
+      const signal = args[11] as AbortSignal;
+      await new Promise<void>((resolve) => {
+        if (signal.aborted) resolve();
+        else signal.addEventListener('abort', () => { abortObserved = true; resolve(); }, { once: true });
+      });
+      const abortError = new Error('Generation stopped.');
+      abortError.name = 'AbortError';
+      throw abortError;
+    });
+
+    await render(
+      <AssistantMockProvider initialMessages={[previousQuestion, previousAnswer]}>
+        <CaptureAssistant />
+        <ChatScreen />
+      </AssistantMockProvider>,
+    );
+
+    await fireEvent.press(screen.getByLabelText('উত্তর আবার তৈরি করুন'));
+    await waitFor(() => expect(screen.getByLabelText('উত্তর তৈরি বন্ধ করুন')).toBeOnTheScreen());
+
+    await act(async () => {
+      await assistant!.clearChat();
+    });
+
+    await waitFor(() => {
+      expect(abortObserved).toBe(true);
+      expect(screen.getByText('Welcome to')).toBeOnTheScreen();
+      expect(screen.queryByText('আগের উত্তর')).not.toBeOnTheScreen();
+      expect(screen.queryByLabelText('উত্তর তৈরি বন্ধ করুন')).not.toBeOnTheScreen();
+    });
+  });
+
+  it('does not restore deleted messages after a zero-part regenerate abort', async () => {
+    let assistant: ReturnType<typeof useAssistant> | undefined;
+    function CaptureAssistant() {
+      assistant = useAssistant();
+      return null;
+    }
+    mockStreamAgenticReply.mockImplementationOnce(async (...args: unknown[]) => {
+      const signal = args[11] as AbortSignal;
+      await new Promise<void>((resolve) => {
+        if (signal.aborted) resolve();
+        else signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+      const abortError = new Error('Generation stopped.');
+      abortError.name = 'AbortError';
+      throw abortError;
+    });
+
+    await render(
+      <AssistantMockProvider initialMessages={[previousQuestion, previousAnswer]}>
+        <CaptureAssistant />
+        <ChatScreen />
+      </AssistantMockProvider>,
+    );
+
+    await fireEvent.press(screen.getByLabelText('উত্তর আবার তৈরি করুন'));
+    await waitFor(() => expect(screen.getByLabelText('উত্তর তৈরি বন্ধ করুন')).toBeOnTheScreen());
+    // Simulate a concurrent history clear that only replaced messages (the
+    // pre-set-epoch race Devin reported): the late abort must not put the old
+    // transcript back.
+    await act(async () => {
+      assistant!.setMessages([]);
+    });
+    await fireEvent.press(screen.getByLabelText('উত্তর তৈরি বন্ধ করুন'));
+
+    await waitFor(() => {
+      expect(screen.queryByText('আগের উত্তর')).not.toBeOnTheScreen();
+      expect(screen.queryByText('আগের প্রশ্ন')).not.toBeOnTheScreen();
+      expect(screen.getByText('Welcome to')).toBeOnTheScreen();
     });
   });
 

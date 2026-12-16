@@ -140,7 +140,7 @@ export default function ChatScreen() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerModal, setDrawerModal] = useState<'search' | 'history' | 'options' | 'newChat' | 'tools' | null>(null);
   const [chatSearch, setChatSearch] = useState('');
-  const { messages, setMessages, settings, updateSettings, setExpertReviewDraft, storageError, clearChat: clearPersistedChat } = useAssistant();
+  const { messages, setMessages, settings, updateSettings, setExpertReviewDraft, storageError, clearChat: clearPersistedChat, conversationEpochRef, registerConversationResetHandler } = useAssistant();
   const { signOut } = useOwnerAuth();
   const [draft, setDraft] = useState('');
   const draftRef = useRef(draft);
@@ -195,9 +195,8 @@ export default function ChatScreen() {
   // the composer Stop button; the ref also blocks a fast double-submit race.
   const activeGenerationRef = useRef<AbortController | null>(null);
   const generationBusyRef = useRef(false);
-  // Incremented when the conversation is cleared/replaced so an in-flight or
-  // late-settling generation can never repopulate the new transcript.
-  const conversationEpochRef = useRef(0);
+  // conversationEpochRef is owned by AssistantProvider, so clearing history
+  // from Settings invalidates this screen's in-flight generation too.
   const voiceConfidenceRef = useRef<number | null>(null);
   const voiceTranscriptSubmittedRef = useRef(false);
   const sendMessageRef = useRef<(rawText: string) => Promise<boolean>>(async () => false);
@@ -1739,7 +1738,7 @@ export default function ChatScreen() {
     if (controller && !controller.signal.aborted) controller.abort();
   };
 
-  const resetConversationGeneration = () => {
+  const resetConversationGeneration = useCallback(() => {
     // Abort the active stream and release its lock immediately; the epoch bump
     // makes the old generation's late catch/finally harmless.
     conversationEpochRef.current += 1;
@@ -1751,7 +1750,20 @@ export default function ChatScreen() {
     setAgentRouteStatus(null);
     setAgentStageStatus(null);
     if (controller && !controller.signal.aborted) controller.abort();
-  };
+  }, [conversationEpochRef]);
+
+  // Settings clears history through AssistantProvider.clearChat. Register the
+  // same reset locally so that clear aborts this screen's stream as well.
+  useEffect(() => registerConversationResetHandler(() => {
+    const controller = activeGenerationRef.current;
+    activeGenerationRef.current = null;
+    generationBusyRef.current = false;
+    setBusy(false);
+    setChainProviderLabel(null);
+    setAgentRouteStatus(null);
+    setAgentStageStatus(null);
+    if (controller && !controller.signal.aborted) controller.abort();
+  }), [registerConversationResetHandler]);
 
   const chooseAiStyle = () => {
     const styles = [
@@ -1813,6 +1825,11 @@ export default function ChatScreen() {
       const controller = new AbortController();
       const generationEpoch = conversationEpochRef.current;
       const isActiveConversation = () => conversationEpochRef.current === generationEpoch;
+      // A late abort/failure must not resurrect a transcript that was deleted
+      // elsewhere (Settings clear) or replaced by a new chat, even if an epoch
+      // notification raced behind the abort.
+      const conversationStillExists = (current: ChatMessage[]) =>
+        current.some((item) => item.id === previousUser.id);
       generationBusyRef.current = true;
       activeGenerationRef.current = controller;
       const voiceSessionAtEntry = voiceSessionActiveRef.current;
@@ -1871,11 +1888,11 @@ export default function ChatScreen() {
           const aborted = controller.signal.aborted || (cause instanceof Error && cause.name === 'AbortError');
           if (aborted) {
             if (!replacement.content.trim()) {
-              setMessages((current) => isActiveConversation() ? originalMessages : current);
+              setMessages((current) => isActiveConversation() && conversationStillExists(current) ? originalMessages : current);
             }
             setError(null);
           } else {
-            setMessages((current) => isActiveConversation() ? originalMessages : current);
+            setMessages((current) => isActiveConversation() && conversationStillExists(current) ? originalMessages : current);
             setError(cause instanceof Error ? cause.message : 'নতুন উত্তর পাওয়া যায়নি।');
           }
         }

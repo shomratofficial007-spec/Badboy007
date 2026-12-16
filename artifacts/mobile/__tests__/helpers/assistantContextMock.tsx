@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useMemo, useState } from 'react';
+import React, { createContext, useContext, useMemo, useRef, useState } from 'react';
 
 import {
   DEFAULT_SETTINGS,
@@ -19,6 +19,8 @@ type AssistantMockValue = {
   updateMemory: (id: string, title: string, content: string) => Promise<void>;
   deleteMemory: (id: string) => Promise<void>;
   clearChat: () => Promise<void>;
+  conversationEpochRef: React.MutableRefObject<number>;
+  registerConversationResetHandler: (handler: () => void) => () => void;
   expertReviewDraft: string;
   setExpertReviewDraft: (value: string) => void;
   clearExpertReviewDraft: () => void;
@@ -56,6 +58,8 @@ export function AssistantMockProvider({
     ...initialSettings,
   });
   const [expertReviewDraft, setExpertReviewDraft] = useState('');
+  const conversationEpochRef = useRef(0);
+  const resetHandlersRef = useRef(new Set<() => void>());
 
   const value = useMemo<AssistantMockValue>(
     () => ({
@@ -72,7 +76,18 @@ export function AssistantMockProvider({
       saveMemory: async () => {},
       updateMemory: async () => {},
       deleteMemory: async () => {},
-      clearChat: async () => setMessages([]),
+      clearChat: async () => {
+        conversationEpochRef.current += 1;
+        for (const reset of [...resetHandlersRef.current]) reset();
+        setMessages([]);
+      },
+      conversationEpochRef,
+      registerConversationResetHandler: (handler) => {
+        resetHandlersRef.current.add(handler);
+        return () => {
+          resetHandlersRef.current.delete(handler);
+        };
+      },
       expertReviewDraft,
       setExpertReviewDraft: (next) => {
         mockAssistantState.lastExpertReviewDraft = next;
