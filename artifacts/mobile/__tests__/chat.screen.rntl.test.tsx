@@ -549,7 +549,11 @@ describe('ChatScreen UI', () => {
       return null;
     }
     mockStreamAgenticReply.mockImplementationOnce(async (...args: unknown[]) => {
+      const onChunk = args[3] as (chunk: string) => void;
       const signal = args[11] as AbortSignal;
+      // A whitespace-only chunk is not visible text; it must not replace the
+      // old transcript in persistence.
+      onChunk('\n');
       await new Promise<void>((resolve) => {
         if (signal.aborted) resolve();
         else signal.addEventListener('abort', () => resolve(), { once: true });
@@ -568,9 +572,13 @@ describe('ChatScreen UI', () => {
 
     await fireEvent.press(screen.getByLabelText('উত্তর আবার তৈরি করুন'));
     await waitFor(() => expect(screen.getByLabelText('উত্তর তৈরি বন্ধ করুন')).toBeOnTheScreen());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
 
-    // Before the first chunk the old transcript is still the persisted state,
-    // so a reload during the wait restores the answer instead of a blank one.
+    // Before visible content arrives the old transcript is still the persisted
+    // state, so a reload during the wait restores the answer instead of a
+    // blank one.
     expect(screen.getByText('আগের উত্তর')).toBeOnTheScreen();
     expect(assistant!.messages.map((item) => item.id)).toEqual([
       previousQuestion.id,

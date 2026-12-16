@@ -1845,6 +1845,10 @@ export default function ChatScreen() {
             replacement = { ...replacement, content: replacement.content + chunk };
             const snapshot = replacement;
             const firstChunk = !replacementStarted;
+            // Leading whitespace/newlines are part of the final answer, but a
+            // reload while only whitespace has arrived must still restore the
+            // old transcript instead of a blank answer.
+            if (firstChunk && !snapshot.content.trim()) return;
             if (firstChunk) replacementStarted = true;
             setMessages((current) => {
               if (!isActiveConversation()) return current;
