@@ -3,6 +3,7 @@ import { mock, test } from 'node:test';
 
 const stateStore: unknown[] = [];
 const pendingEffects: Array<() => void | (() => void)> = [];
+const effectCleanups: Array<() => void> = [];
 const appStateHandlers: Array<(state: string) => void> = [];
 let hookCursor = 0;
 let loadedState: any = { messages: [], settings: {}, memories: [] };
@@ -111,13 +112,21 @@ async function loadModule() {
 }
 async function flushEffects() {
   const effects = pendingEffects.splice(0);
-  for (const effect of effects) effect();
+  for (const effect of effects) {
+    const cleanup = effect();
+    if (typeof cleanup === 'function') effectCleanups.push(cleanup);
+  }
   await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+function unmountProvider() {
+  for (const cleanup of effectCleanups.splice(0)) cleanup();
 }
 
 function resetHarness() {
   stateStore.length = 0;
   pendingEffects.length = 0;
+  effectCleanups.length = 0;
   appStateHandlers.length = 0;
   hookCursor = 0;
   context.value = null;
@@ -289,6 +298,25 @@ test('AppState background flushes a pending debounced chat write immediately', a
   appStateHandlers.at(-1)?.('background');
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.ok(calls.some((call) => call.name === 'persistMessages' && call.value[0]?.id === 'm-appstate'));
+});
+
+test('provider unmount flushes a pending debounced chat write synchronously', async () => {
+  resetHarness();
+  await loadModule();
+  loadedState = {
+    messages: [{ id: 'm-unmount', role: 'user', content: 'শেষ লেখা', createdAt: 'now' }],
+    settings: {},
+    memories: [],
+  };
+  renderProvider();
+  await flushEffects();
+  renderProvider();
+  await flushEffects();
+  assert.equal(calls.some((call) => call.name === 'persistMessages'), false);
+  unmountProvider();
+  // Error-boundary restarts can reload immediately; the cleanup itself must
+  // hand the pending transcript to storage without waiting for a timer.
+  assert.ok(calls.some((call) => call.name === 'persistMessages' && call.value[0]?.id === 'm-unmount'));
 });
 
 test('AssistantContext update and draft callbacks remain callable and save errors propagate', async () => {

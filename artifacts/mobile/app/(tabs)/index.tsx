@@ -1825,21 +1825,15 @@ export default function ChatScreen() {
       const controller = new AbortController();
       const generationEpoch = conversationEpochRef.current;
       const isActiveConversation = () => conversationEpochRef.current === generationEpoch;
-      // A late abort/failure must not resurrect a transcript that was deleted
-      // elsewhere (Settings clear) or replaced by a new chat, even if an epoch
-      // notification raced behind the abort.
-      const conversationStillExists = (current: ChatMessage[]) =>
-        current.some((item) => item.id === previousUser.id);
       generationBusyRef.current = true;
       activeGenerationRef.current = controller;
       const voiceSessionAtEntry = voiceSessionActiveRef.current;
       let replacement = newMessage('assistant');
-      setMessages((current) => {
-        if (!isActiveConversation()) return current;
-        const targetIndex = current.findIndex((item) => item.id === message.id);
-        if (targetIndex < 0) return current;
-        return [...current.slice(0, targetIndex), replacement];
-      });
+      // Keep the previous answer in state (and therefore in the debounced
+      // persistence) until the first real chunk arrives. If the page reloads
+      // while the new answer is still empty, the old answer comes back instead
+      // of a blank one.
+      let replacementStarted = false;
       setBusy(true);
       setChainProviderLabel(null);
       setError(null);
@@ -1850,8 +1844,17 @@ export default function ChatScreen() {
           (chunk) => {
             replacement = { ...replacement, content: replacement.content + chunk };
             const snapshot = replacement;
+            const firstChunk = !replacementStarted;
+            if (firstChunk) replacementStarted = true;
             setMessages((current) => {
               if (!isActiveConversation()) return current;
+              if (firstChunk) {
+                // Swap the old answer out only once the replacement has text;
+                // a reload before this point must restore the old transcript.
+                const targetIndex = current.findIndex((item) => item.id === message.id);
+                if (targetIndex < 0) return current;
+                return [...current.slice(0, targetIndex), snapshot];
+              }
               return current.map((item) => item.id === snapshot.id ? snapshot : item);
             });
           },
@@ -1886,13 +1889,20 @@ export default function ChatScreen() {
       } catch (cause) {
         if (isActiveConversation()) {
           const aborted = controller.signal.aborted || (cause instanceof Error && cause.name === 'AbortError');
+          const replacementIsPresent = (current: ChatMessage[]) =>
+            current.some((item) => item.id === replacement.id);
           if (aborted) {
-            if (!replacement.content.trim()) {
-              setMessages((current) => isActiveConversation() && conversationStillExists(current) ? originalMessages : current);
+            // A clear may have replaced the transcript without bumping this
+            // generation's epoch; only restore when our placeholder is still
+            // there.
+            if (replacementStarted && !replacement.content.trim()) {
+              setMessages((current) => isActiveConversation() && replacementIsPresent(current) ? originalMessages : current);
             }
             setError(null);
           } else {
-            setMessages((current) => isActiveConversation() && conversationStillExists(current) ? originalMessages : current);
+            if (replacementStarted) {
+              setMessages((current) => isActiveConversation() && replacementIsPresent(current) ? originalMessages : current);
+            }
             setError(cause instanceof Error ? cause.message : 'নতুন উত্তর পাওয়া যায়নি।');
           }
         }

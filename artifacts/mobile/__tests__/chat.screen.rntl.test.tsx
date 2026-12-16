@@ -542,6 +542,48 @@ describe('ChatScreen UI', () => {
     alertSpy.mockRestore();
   });
 
+  it('keeps the previous answer until the regenerated stream has content', async () => {
+    let assistant: ReturnType<typeof useAssistant> | undefined;
+    function CaptureAssistant() {
+      assistant = useAssistant();
+      return null;
+    }
+    mockStreamAgenticReply.mockImplementationOnce(async (...args: unknown[]) => {
+      const signal = args[11] as AbortSignal;
+      await new Promise<void>((resolve) => {
+        if (signal.aborted) resolve();
+        else signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+      const abortError = new Error('Generation stopped.');
+      abortError.name = 'AbortError';
+      throw abortError;
+    });
+
+    await render(
+      <AssistantMockProvider initialMessages={[previousQuestion, previousAnswer]}>
+        <CaptureAssistant />
+        <ChatScreen />
+      </AssistantMockProvider>,
+    );
+
+    await fireEvent.press(screen.getByLabelText('উত্তর আবার তৈরি করুন'));
+    await waitFor(() => expect(screen.getByLabelText('উত্তর তৈরি বন্ধ করুন')).toBeOnTheScreen());
+
+    // Before the first chunk the old transcript is still the persisted state,
+    // so a reload during the wait restores the answer instead of a blank one.
+    expect(screen.getByText('আগের উত্তর')).toBeOnTheScreen();
+    expect(assistant!.messages.map((item) => item.id)).toEqual([
+      previousQuestion.id,
+      previousAnswer.id,
+    ]);
+
+    await fireEvent.press(screen.getByLabelText('উত্তর তৈরি বন্ধ করুন'));
+    await waitFor(() =>
+      expect(screen.queryByLabelText('উত্তর তৈরি বন্ধ করুন')).not.toBeOnTheScreen(),
+    );
+    expect(screen.getByText('আগের উত্তর')).toBeOnTheScreen();
+  });
+
   it('restores the original answer when regeneration fails', async () => {
     mockStreamAgenticReply.mockRejectedValueOnce(new Error('নতুন উত্তর ব্যর্থ'));
 

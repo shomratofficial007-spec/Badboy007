@@ -106,14 +106,23 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
   // Flush any pending trailing chat write when the provider unmounts or the
   // page/app starts going away. Browsers do not run React cleanup on reload,
   // and a backgrounded native app can be terminated before its debounce fires.
-  useEffect(() => installChatPersistLifecycleFlush({
-    flush: () => chatPersistSchedulerRef.current?.flush(),
-    flushSync: () => chatPersistSchedulerRef.current?.flushSync(),
-    windowTarget: typeof window === 'undefined' ? null : window,
-    documentTarget: typeof document === 'undefined' ? null : document,
-    appState: AppState,
-    syncOnExit: true,
-  }), []);
+  useEffect(() => {
+    const uninstall = installChatPersistLifecycleFlush({
+      flush: () => chatPersistSchedulerRef.current?.flush(),
+      flushSync: () => chatPersistSchedulerRef.current?.flushSync(),
+      windowTarget: typeof window === 'undefined' ? null : window,
+      documentTarget: typeof document === 'undefined' ? null : document,
+      appState: AppState,
+      syncOnExit: true,
+    });
+    return () => {
+      uninstall();
+      // The error boundary unmounts the provider without a pagehide event, and
+      // its restart button can reload before the debounce fires. Start the
+      // pending write from the cleanup itself.
+      chatPersistSchedulerRef.current?.flushSync();
+    };
+  }, []);
 
   useEffect(() => {
     if (ready) {
