@@ -30,6 +30,11 @@ function createAbortError(reason?: unknown): Error {
   return error;
 }
 
+/** Stop before/after a tool step when the composer Stop button was pressed. */
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw createAbortError(signal.reason);
+}
+
 /** Link caller cancellation (e.g. Stop button) to a locally-owned AbortController. */
 function linkAbortSignals(signals: Array<AbortSignal | null | undefined>): { controller: AbortController; cleanup: () => void } {
   const controller = new AbortController();
@@ -788,7 +793,31 @@ function requireExactKeys(args: Record<string, unknown>, allowed: string[]): voi
   if (Object.keys(args).some((key) => !allowed.includes(key))) throw new Error('Tool arguments contain unsupported fields.');
 }
 
-async function executeLocalAgentTool(name: string, rawArguments: string): Promise<{ ok: boolean; result: unknown }> {
+async function executeLocalAgentTool(
+  name: string,
+  rawArguments: string,
+  signal?: AbortSignal,
+): Promise<{ ok: boolean; result: unknown }> {
+  try {
+    throwIfAborted(signal);
+    const outcome = await runLocalAgentTool(name, rawArguments, signal);
+    // Abort can land while a network-backed tool is settling; the late result
+    // must not be fed back into the workflow as a successful tool output.
+    throwIfAborted(signal);
+    return outcome;
+  } catch (error) {
+    // Cancellation is not a tool failure: propagate it so the chat releases
+    // its busy state instead of asking the model to recover from the error.
+    if (signal?.aborted) throw createAbortError(signal.reason);
+    return { ok: false, result: { error: error instanceof Error ? error.message : 'Invalid tool arguments.' } };
+  }
+}
+
+async function runLocalAgentTool(
+  name: string,
+  rawArguments: string,
+  signal?: AbortSignal,
+): Promise<{ ok: boolean; result: unknown }> {
   try {
     const args = parseLocalToolArguments(rawArguments);
     if (name === 'calculator') {
@@ -819,7 +848,7 @@ async function executeLocalAgentTool(name: string, rawArguments: string): Promis
     if (name === 'web_research') {
       requireExactKeys(args, ['query']);
       if (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 500) throw new Error('web_research requires a query containing 1–500 characters.');
-      return { ok: true, result: await searchWebResearch(args.query.trim()) };
+      return { ok: true, result: await searchWebResearch(args.query.trim(), signal) };
     }
     if (name === 'omni_search') {
       requireExactKeys(args, ['query', 'type']);
@@ -830,28 +859,28 @@ async function executeLocalAgentTool(name: string, rawArguments: string): Promis
         throw new Error('omni_search type must be one of auto, web, ip, domain, or email.');
       }
       const searchType = typeof args.type === 'string' ? args.type as OmniSearchType : 'auto';
-      return { ok: true, result: await searchOmni(args.query.trim(), searchType) };
+      return { ok: true, result: await searchOmni(args.query.trim(), searchType, signal) };
     }
     if (name === 'home_assistant_states') {
       requireExactKeys(args, []);
-      return { ok: true, result: await getHomeAssistantStates() };
+      return { ok: true, result: await getHomeAssistantStates(signal) };
     }
     if (name === 'slack_history') {
       requireExactKeys(args, ['channel']);
       if (typeof args.channel !== 'string' || !/^[A-Z0-9]{6,32}$/.test(args.channel)) throw new Error('slack_history requires a valid channel ID.');
-      return { ok: true, result: await getSlackMessages(args.channel) };
+      return { ok: true, result: await getSlackMessages(args.channel, signal) };
     }
     if (name === 'discord_history') {
       requireExactKeys(args, ['channel']);
       if (typeof args.channel !== 'string' || !/^\d{17,20}$/.test(args.channel)) throw new Error('discord_history requires a valid channel ID.');
-      return { ok: true, result: await getDiscordMessages(args.channel) };
+      return { ok: true, result: await getDiscordMessages(args.channel, signal) };
     }
     if (name === 'google_calendar_events') {
       requireExactKeys(args, ['timeMin']);
       if (args.timeMin !== undefined && (typeof args.timeMin !== 'string' || args.timeMin.length > 40 || !Number.isFinite(Date.parse(args.timeMin)) || !args.timeMin.endsWith('Z'))) {
         throw new Error('google_calendar_events accepts only an optional UTC ISO-8601 timeMin.');
       }
-      return { ok: true, result: await getCalendarEvents(typeof args.timeMin === 'string' ? args.timeMin : new Date().toISOString()) };
+      return { ok: true, result: await getCalendarEvents(typeof args.timeMin === 'string' ? args.timeMin : new Date().toISOString(), signal) };
     }
     throw new Error('Tool is not in the Badboy allowlist.');
 
@@ -1226,7 +1255,12 @@ export async function streamAgenticReply(
           if (!result) throw new Error('Local OmniRoute returned no completion.');
           return result;
         },
-        executeTool: executeLocalAgentTool,
+        executeTool: async (name, rawArguments) => {
+          throwIfAborted(signal);
+          const outcome = await executeLocalAgentTool(name, rawArguments, signal);
+          throwIfAborted(signal);
+          return outcome;
+        },
         streamFinal: async (messages, onText, maxTokens) => {
           await requestLocalOmniRoute(baseUrl, localModel, localKey, messages, { stream: true, maxTokens }, onText, signal);
         },
@@ -1555,7 +1589,7 @@ export interface WebResearchResult {
 }
 
 /** Search public web sources through the owner-authenticated server adapter. */
-export async function searchWebResearch(query: string): Promise<WebResearchResult> {
+export async function searchWebResearch(query: string, signal?: AbortSignal): Promise<WebResearchResult> {
   const cleanQuery = query.trim().slice(0, 500);
   if (!cleanQuery) throw new Error("Research query is required.");
   const response = await expoFetch(apiUrl('/research/search'), {
@@ -1566,6 +1600,7 @@ export async function searchWebResearch(query: string): Promise<WebResearchResul
       Authorization: await ownerAuthorizationHeader(),
     },
     body: JSON.stringify({ query: cleanQuery, maxResults: 5 }),
+    signal,
   });
   if (!response.ok) {
     const body = await response.json().catch(() => ({})) as { error?: string };
@@ -1585,7 +1620,7 @@ export async function searchWebResearch(query: string): Promise<WebResearchResul
 export type OmniSearchType = 'auto' | 'web' | 'ip' | 'domain' | 'email';
 
 /** Search live web info, IP/domain OSINT, or email leaks through the Worker omniSearch route. */
-export async function searchOmni(query: string, type: OmniSearchType = 'auto'): Promise<Record<string, unknown>> {
+export async function searchOmni(query: string, type: OmniSearchType = 'auto', signal?: AbortSignal): Promise<Record<string, unknown>> {
   const cleanQuery = query.trim().slice(0, 500);
   if (!cleanQuery) throw new Error('Omni search query is required.');
   const response = await expoFetch(apiUrl('/research/omni'), {
@@ -1596,6 +1631,7 @@ export async function searchOmni(query: string, type: OmniSearchType = 'auto'): 
       Authorization: await ownerAuthorizationHeader(),
     },
     body: JSON.stringify({ query: cleanQuery, type }),
+    signal,
   });
   const body = await response.json().catch(() => ({})) as Record<string, unknown>;
   if (!response.ok) {
@@ -1683,7 +1719,7 @@ export interface DiscordMessage {
 }
 
 /** Read a bounded Discord channel history through the server-side bot adapter. */
-export async function getDiscordMessages(channelId: string): Promise<DiscordMessage[]> {
+export async function getDiscordMessages(channelId: string, signal?: AbortSignal): Promise<DiscordMessage[]> {
   const cleanChannelId = channelId.trim();
   if (!/^\d{17,20}$/.test(cleanChannelId)) throw new Error("A valid Discord channel ID is required.");
   const response = await expoFetch(
@@ -1694,6 +1730,7 @@ export async function getDiscordMessages(channelId: string): Promise<DiscordMess
         Accept: "application/json",
         Authorization: await ownerAuthorizationHeader(),
       },
+      signal,
     },
   );
   if (!response.ok) {
@@ -1719,7 +1756,7 @@ export interface CalendarEvent {
 }
 
 /** Read a bounded list of upcoming primary-calendar events via the authenticated Worker. */
-export async function getCalendarEvents(timeMin = new Date().toISOString()): Promise<CalendarEvent[]> {
+export async function getCalendarEvents(timeMin = new Date().toISOString(), signal?: AbortSignal): Promise<CalendarEvent[]> {
   const parsed = Date.parse(timeMin);
   if (!Number.isFinite(parsed) || !timeMin.endsWith("Z")) throw new Error("Calendar time must be a UTC ISO-8601 timestamp.");
   const response = await expoFetch(
@@ -1730,6 +1767,7 @@ export async function getCalendarEvents(timeMin = new Date().toISOString()): Pro
         Accept: "application/json",
         Authorization: await ownerAuthorizationHeader(),
       },
+      signal,
     },
   );
   if (!response.ok) {
@@ -1754,7 +1792,7 @@ export interface SlackMessage {
 }
 
 /** Read a bounded Slack channel history through the owner-authenticated Worker. */
-export async function getSlackMessages(channelId: string): Promise<SlackMessage[]> {
+export async function getSlackMessages(channelId: string, signal?: AbortSignal): Promise<SlackMessage[]> {
   const cleanChannelId = channelId.trim();
   if (!/^[A-Z0-9]{6,32}$/.test(cleanChannelId)) throw new Error("A valid Slack channel ID is required.");
   const response = await expoFetch(
@@ -1762,6 +1800,7 @@ export async function getSlackMessages(channelId: string): Promise<SlackMessage[
     {
       method: "GET",
       headers: { Accept: "application/json", Authorization: await ownerAuthorizationHeader() },
+      signal,
     },
   );
   if (!response.ok) {
@@ -1782,10 +1821,11 @@ export interface HomeAssistantState {
 }
 
 /** Read a bounded Home Assistant entity-state list through the authenticated Worker. */
-export async function getHomeAssistantStates(): Promise<HomeAssistantState[]> {
+export async function getHomeAssistantStates(signal?: AbortSignal): Promise<HomeAssistantState[]> {
   const response = await expoFetch(apiUrl("/integrations/home-assistant/states"), {
     method: "GET",
     headers: { Accept: "application/json", Authorization: await ownerAuthorizationHeader() },
+    signal,
   });
   if (!response.ok) {
     const body = await response.json().catch(() => ({})) as { error?: string };
