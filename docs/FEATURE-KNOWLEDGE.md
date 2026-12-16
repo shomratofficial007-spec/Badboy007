@@ -77,6 +77,21 @@ Two capture paths in `artifacts/mobile/app/(tabs)/index.tsx`
    first for Bengali (`bn`) when configured (`[[path]].ts`
    `handleTranscriptionRequest`), each Groq key tried in rotation.
 
+- Recorded-audio transcription shares a **45s total Worker budget**
+  (`TRANSCRIPTION_TOTAL_BUDGET_MS`, 30s per provider attempt) measured from
+  request entry, so upload/validation time counts against the same deadline.
+  It returns HTTP 504 `TRANSCRIPTION_TIMEOUT` when a provider attempt times
+  out or the total budget is exhausted, and 499 `TRANSCRIPTION_CANCELLED` for
+  client abort; the mobile client aborts at 60s
+  (`TRANSCRIPTION_TIMEOUT_MS` in `api.ts`).
+- On transcription failure the cache recording is retained for 5 minutes
+  (`VOICE_RETRY_TTL_MS` in `index.tsx`) and an in-app retry button
+  (`voice-retry`) re-transcribes the same file into the composer draft without
+  reopening the microphone (no auto-submit). A new capture, retry success, TTL
+  expiry, or unmount deletes the retained file. Retry is blocked and the file
+  is discarded when `voiceProcessingConsent` or `voiceInputEnabled` is turned
+  off; its error/control state stays separate from the general chat error
+  banner.
 - Consent gates: `voiceProcessingConsent` (audio may leave device),
   `voiceInputEnabled`. Manual mic dictation stays an editable draft;
   wake/live turns auto-submit per `shouldAutoSubmitVoiceTranscript`
@@ -87,33 +102,47 @@ Two capture paths in `artifacts/mobile/app/(tabs)/index.tsx`
 
 ## 3. Voice output (TTS)
 
-- `speak()` (expo-speech) in `lib/assistant/voice.ts`; Edge-TTS streaming
-  endpoint also exists server-side (`synthesizeEdgeTts` in `[[path]].ts`,
-  voice map `EDGE_TTS_VOICE_MAP`) — it uses Microsoft's **public**
-  TrustedClientToken client id, not a secret (allowlisted in
-  `.gitleaks.toml` by exact line).
-- Two speak paths in `index.tsx` — **known inconsistency (PR-1 fixes):**
-  `speakVoiceReply` switches the audio session to playback first;
-  `speakReplyMessage` (text/auto-speak path) does not, and Android TTS is
-  silent while the session is in recording mode. This is why replies after
-  manual voice input were not heard on device.
+- `speak()` (expo-speech) in `lib/assistant/voice.ts` falls back to device TTS
+  when cloud TTS fails/times out. `requestSpeech` owns the single 22s timeout
+  (`SPEECH_REQUEST_TIMEOUT_MS` in `api.ts`); there is no second competing
+  watchdog in `voice.ts`. Edge-TTS streaming endpoint also exists server-side
+  (`synthesizeEdgeTts` in `[[path]].ts`, voice map `EDGE_TTS_VOICE_MAP`);
+  SSML `xml:lang` is derived from the selected voice prefix (for example
+  `bn-BD-NabanitaNeural` → `bn-BD`). It uses Microsoft's **public**
+  TrustedClientToken client id, not a secret (allowlisted in `.gitleaks.toml`
+  by exact line).
+- Both speak paths in `index.tsx` (`speakVoiceReply`, `speakReplyMessage`)
+  switch the audio session to playback before speaking, and pass `onStopped`
+  so stopping/replacing speech settles callers once instead of leaving the
+  voice turn or UI stuck. Each playback claims an ownership token only after
+  the previous utterance is settled, and callbacks clear the active speaking
+  state only when they still own it, so switching between answers keeps the
+  second answer's stop control working. `SpeechLifecycleCallbacks.onStopped`
+  is part of the `speak()` contract; `voiceSelfTest` and `developer-chat`
+  also handle it.
 - Gates: `voiceOutputEnabled`, `autoSpeakReplies` (default **off** for
   fresh installs), `voiceIdentifier(s)ByLanguage`, `voiceLanguage`
   (default `bn-BD`). Per-message "শুনুন" button always available.
-- **Known issue (PR-1):** the model was never told it can speak, so it
-  sometimes answers "আমি কথা বলতে পারি না". Voice-originated turns need a
-  spoken-style system instruction.
+- The model is told it can speak through `docs/AI-SUMMARY.md`, which is
+  injected into both system prompts via `FEATURE_KNOWLEDGE_SUMMARY` (§11).
 
 ## 4. Wake word ("Hey Badboy") — native module `badboy-wakeword`
 
 - `BadboyWakeWordService`: microphone **foreground service**,
   `START_STICKY`, TFLite model `assets/wake.tflite` (offline detection),
   threshold pref (default 0.696), boot receiver
-  (`WakeWordBootReceiver`) restarts from saved prefs after reboot.
-  Combined wake+terminal state in `CombinedServiceState.kt`;
+  (`WakeWordBootReceiver`) best-effort restores from saved prefs after reboot
+  or app update. Combined wake+terminal state in `CombinedServiceState.kt`;
   notification shows standby status. Minimum **Android 8 / API 26**
   (`Build.VERSION.SDK_INT >= 26`); below that the UI shows
   "requires Android 8 (API 26) or newer" — by design, not a bug.
+- Android compatibility: the app installs on Android 7.0+ (API 24); native
+  service, foreground-service type and notification handling are version-gated.
+  Some Android releases restrict background foreground-service starts
+  (including from `BOOT_COMPLETED`), so reboot/background auto-restore is
+  best-effort and documented in `docs/VOICE_AUDIT_ANDROID_VALIDATION.md` and
+  the Settings wake-word card; opening the app in the foreground resumes the
+  listener on all supported versions.
 - JS side: `lib/assistant/wakeWord.ts` (status/start/stop/subscribe),
   `wakeWordLifecycle.ts` (serialized start/stop FIFO queue),
   `wakeWordRetry.ts`. Detection emits `onWakeWordDetected`
@@ -300,4 +329,6 @@ ones automatically — without anyone hand-writing prompt text per feature:
 | 2026-12-14 | this PR | Knowledge base created (Owner mandate: AI auto-learns every feature) |
 | 2026-12-14 | #223 | AI auto-knowledge system (§11): AI-SUMMARY.md → generated prompt injection + CI sync job; ordinary Server AI chat is now Groq-only (§2) |
 | 2026-12-14 | feat/hardcode-badboy007-identity-prompt | Protected identity prompt wired into both system prompts (generated + CI sync); runtime previously never read `prompts/badboy007-system-prompt.md` |
+| 2026-12-15 | feat/voice-reliability-2026-12-15 | Voice reliability audit PR-B (V1–V7): `onStopped` speech settlement, retained recording retry, 45s Worker transcription budget + 504, SSML `xml:lang` derivation, single 22s speech timeout, Android version compatibility rule + wake-restore docs |
+| 2026-12-16 | feat/voice-reliability-2026-12-15 | Audit follow-up: consent-gated retry + cached-clip discard on consent revoke, playback ownership across answer switches (chat + developer chat), retry control/error separated from general chat errors, request-entry transcription budget + timeout classification |
 | 2026-12-16 | feat/screen-monitoring-2026-12-14 | Mandatory `screen_context_type` (`multi`\|`single`) deep-link provenance contract + fail-loud drop on absent/invalid/legacy `screen_context_keep` links (§5); `appendScreenContextToDraft` full-boundary guard and explicit `keepPolicy` on append |

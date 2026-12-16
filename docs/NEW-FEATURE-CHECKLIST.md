@@ -30,8 +30,11 @@ checkbox). This is how the next agent automatically knows the new feature.
    compatible code. Never ship fake code, placeholders, or unverified code in
    production paths. Run every relevant test and verify the result before
    committing. Never report false or misleading success.
-4. **Android Compatibility.** Every feature must work reliably across Android
-   versions, device brands, models, and screen sizes. Do not introduce
+4. **Android Compatibility.** Every feature must work reliably across all
+   supported Android versions (Android 7 / API 24 and above), device brands,
+   models, and screen sizes. Build new features to support the full supported
+   Android range from the start: use version-gated APIs with graceful fallbacks
+   instead of limiting a feature to newer releases, and do not introduce
    device-specific or Android-version-specific regressions.
 5. **Single Source of Project Rules.** `CONTRIBUTING.md` is the canonical
    rulebook. `AGENTS.md`, `CLAUDE.md`, and `replit.md` are synchronized mirrors;
@@ -157,6 +160,9 @@ A feature is Done only when all of the following are true:
 - [ ] Typecheck and production build pass.
 - [ ] Every required CI check is green.
 - [ ] Android device/emulator QA is complete for device-facing changes.
+- [ ] New Android behavior is compatible with all supported Android versions
+      (Android 7 / API 24+) using version-gated APIs and graceful fallbacks,
+      with no regression on older releases.
 - [ ] Security, secret, dependency, and license checks are clean.
 - [ ] Documentation is updated.
 - [ ] The Owner report is ready and truthful.

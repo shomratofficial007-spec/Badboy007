@@ -12,12 +12,16 @@ import android.os.Build
  * the user previously started it from the app (persisted by the module's
  * start/stop functions) and microphone permission is still granted.
  *
- * Platform limits apply honestly: the system may reject a background
- * microphone foreground-service start (Android 12+ restrictions), and a
- * force-stopped app cannot run any receiver at all until the user opens it
- * again. Failures are caught and reflected in the bridge error state instead
- * of crashing the process; the in-app lifecycle still resumes the listener
- * whenever the app returns to the foreground.
+ * The wake-word engine and boot receiver require Android 8 (API 26) or newer;
+ * the app itself still installs and runs on Android 7 (API 24) and newer.
+ * Service, foreground-service type and notification handling are version-gated.
+ * Some Android versions restrict background foreground-service starts
+ * (including microphone-type starts from BOOT_COMPLETED) unless the app is
+ * exempt. A force-stopped app cannot run any receiver at all until the user
+ * opens it again. Failures are caught and reflected in the bridge error state
+ * instead of crashing; the in-app foreground lifecycle still resumes the
+ * listener on every Android version where the wake-word feature is supported
+ * when the app returns to the foreground.
  */
 class WakeWordBootReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {

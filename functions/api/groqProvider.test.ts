@@ -216,6 +216,7 @@ describe("speech endpoint explicit Badboy preset voice", () => {
       assert.equal(response.headers.get("X-TTS-Voice"), "bn-BD-NabanitaNeural");
       const ssml = stub.sent.find((data) => data.includes("Path:ssml")) ?? "";
       assert.match(ssml, /<voice name="bn-BD-NabanitaNeural">/);
+      assert.match(ssml, /xml:lang="bn-BD"/);
     } finally {
       stub.restore();
     }
@@ -234,6 +235,21 @@ describe("speech endpoint explicit Badboy preset voice", () => {
       assert.equal(mismatched.headers.get("X-TTS-Voice"), "bn-BD-PradeepNeural");
       const ssml = stub.sent.find((data) => data.includes("Path:ssml")) ?? "";
       assert.match(ssml, /<voice name="bn-BD-PradeepNeural">/);
+      assert.match(ssml, /xml:lang="bn-BD"/);
+    } finally {
+      stub.restore();
+    }
+  });
+
+  it("derives SSML xml:lang from the selected voice language", async () => {
+    const stub = stubEdgeWebSocket();
+    try {
+      const response = await speechRequest({ text: "Hello", language: "en-US", voice: "en-US-GuyNeural" });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("X-TTS-Voice"), "en-US-GuyNeural");
+      const ssml = stub.sent.find((data) => data.includes("Path:ssml")) ?? "";
+      assert.match(ssml, /xml:lang="en-US"/);
+      assert.match(ssml, /<voice name="en-US-GuyNeural">/);
     } finally {
       stub.restore();
     }

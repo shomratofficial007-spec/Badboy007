@@ -1195,6 +1195,63 @@ test('requestSpeech returns audio bytes and rejects HTTP or empty audio response
 });
 
 
+test('transcription and speech deadlines match the Worker and single-timeout contracts', async () => {
+  const { TRANSCRIPTION_TIMEOUT_MS, SPEECH_REQUEST_TIMEOUT_MS } = await apiPromise;
+  assert.equal(TRANSCRIPTION_TIMEOUT_MS, 60_000);
+  assert.ok(TRANSCRIPTION_TIMEOUT_MS > 45_000, 'client transcription timeout must exceed the 45s Worker budget');
+  assert.equal(SPEECH_REQUEST_TIMEOUT_MS, 22_000);
+
+  const { transcribeAudio } = await apiPromise;
+  let requestAborted = false;
+  fetchHandler = (_url, init) => new Promise((_resolve, reject) => {
+    const signal = init?.signal as AbortSignal | undefined;
+    const fail = () => {
+      requestAborted = true;
+      reject(new Error('aborted'));
+    };
+    if (signal?.aborted) fail();
+    else signal?.addEventListener('abort', fail, { once: true });
+  });
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const pending = transcribeAudio('YXVkaW8=', 'm4a', 'bn-BD');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    mock.timers.tick(TRANSCRIPTION_TIMEOUT_MS);
+    await assert.rejects(pending, /ভয়েস ট্রান্সক্রিপশন নির্ধারিত সময়ের মধ্যে শেষ হয়নি/);
+    assert.equal(requestAborted, true);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('requestSpeech aborts a stalled request with one clear timeout error', async () => {
+  const { requestSpeech, SPEECH_REQUEST_TIMEOUT_MS } = await apiPromise;
+  let requestAborted = false;
+  fetchHandler = (_url, init) => new Promise((_resolve, reject) => {
+    const signal = init?.signal as AbortSignal | undefined;
+    const fail = () => {
+      requestAborted = true;
+      reject(new Error('aborted'));
+    };
+    if (signal?.aborted) fail();
+    else signal?.addEventListener('abort', fail, { once: true });
+  });
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const pending = requestSpeech('হ্যালো', 'bn-BD');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    mock.timers.tick(SPEECH_REQUEST_TIMEOUT_MS);
+    await assert.rejects(
+      pending,
+      /Speech generation timed out\. Use the device speech engine and try again\./,
+    );
+    assert.equal(requestAborted, true);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+
 test('searchWebResearch uses owner auth, bounds queries and returns HTTPS sources', async () => {
   const { searchWebResearch } = await apiPromise;
   let url = '';

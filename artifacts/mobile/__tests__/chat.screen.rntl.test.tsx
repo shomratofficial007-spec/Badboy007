@@ -1,10 +1,11 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ExpoAudio from 'expo-audio';
+import * as FileSystem from 'expo-file-system/legacy';
 import React from 'react';
 import { Alert, Platform, Share } from 'react-native';
 
-import { deleteAttachment, transcribeAudio, uploadAgentAttachment } from '@/lib/assistant/api';
+import { deleteAttachment, transcribeAudio, transcribeRecordedAudio, uploadAgentAttachment } from '@/lib/assistant/api';
 import {
   blobToBase64,
   isBrowserRecordingSupported,
@@ -16,6 +17,7 @@ import {
   getVoiceErrorMessage,
   isDictationAvailable,
   shouldUseNativeAndroidDictation,
+  speak,
   stopSpeaking,
 } from '@/lib/assistant/voice';
 import { shouldContinueVoiceConversation } from '@/lib/assistant/voiceConversation';
@@ -144,6 +146,7 @@ jest.mock('@/lib/assistant/browserRecording', () => {
 
 jest.mock('expo-file-system/legacy', () => ({
   readAsStringAsync: jest.fn(async () => ''),
+  deleteAsync: jest.fn(async () => {}),
   EncodingType: { Base64: 'base64' },
 }));
 
@@ -306,7 +309,10 @@ describe('ChatScreen UI', () => {
     jest.mocked(isBrowserRecordingSupported).mockReturnValue(false);
     jest.mocked(blobToBase64).mockResolvedValue('');
     jest.mocked(transcribeAudio).mockResolvedValue('');
+    jest.mocked(transcribeRecordedAudio).mockReset().mockResolvedValue('');
     jest.mocked(startBrowserRecording).mockReset();
+    mockAudioRecorder.isRecording = false;
+    mockAudioRecorder.uri = null;
     mockAssistantState.lastExpertReviewDraft = '';
     mockAssistantState.settingsUpdates = [];
     mockStreamAgenticReply.mockImplementation(
@@ -873,6 +879,216 @@ describe('ChatScreen UI', () => {
       jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockResolvedValue({
         granted: false,
       } as never);
+    }
+  });
+
+  it('keeps a failed voice recording in cache and retries transcription without re-recording', async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = 'android';
+    const recordingUri = 'file:///cache/voice-failed.m4a';
+    try {
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(true);
+      jest.mocked(shouldUseNativeAndroidDictation).mockReturnValue(false);
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockResolvedValue({
+        granted: true,
+      } as never);
+      mockAudioRecorder.uri = recordingUri;
+      jest.mocked(transcribeRecordedAudio)
+        .mockRejectedValueOnce(new Error('নেটওয়ার্ক সমস্যা'))
+        .mockResolvedValueOnce('রিট্রাই করা কথা');
+
+      await render(
+        <AssistantMockProvider
+          initialSettings={{ voiceProcessingConsent: true, voiceInputEnabled: true }}
+        >
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+
+      await fireEvent.press(screen.getByLabelText('ভয়েস অন করুন'));
+      await waitFor(() => expect(mockAudioRecorder.record).toHaveBeenCalled());
+
+      await fireEvent.press(screen.getByLabelText('ভয়েস গ্রহণ বন্ধ করুন'));
+      await waitFor(() => {
+        expect(screen.getByText('নেটওয়ার্ক সমস্যা')).toBeOnTheScreen();
+        expect(screen.getByTestId('voice-retry')).toBeOnTheScreen();
+      });
+      expect(transcribeRecordedAudio).toHaveBeenCalledWith(recordingUri, 'bn-BD');
+      expect(FileSystem.deleteAsync).not.toHaveBeenCalledWith(recordingUri, { idempotent: true });
+
+      await fireEvent.press(screen.getByTestId('voice-retry'));
+      await waitFor(() =>
+        expect(screen.getByTestId('chat-input').props.value).toBe('রিট্রাই করা কথা'),
+      );
+      expect(transcribeRecordedAudio).toHaveBeenLastCalledWith(recordingUri, 'bn-BD');
+      await waitFor(() => expect(screen.queryByTestId('voice-retry')).not.toBeOnTheScreen());
+      expect(FileSystem.deleteAsync).toHaveBeenCalledWith(recordingUri, { idempotent: true });
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+      mockAudioRecorder.uri = null;
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(false);
+      jest.mocked(transcribeRecordedAudio).mockReset().mockResolvedValue('');
+    }
+  }, 15_000);
+
+  it('discards a cached recording and never resends it after voice consent is revoked', async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = 'android';
+    const recordingUri = 'file:///cache/voice-consent-revoked.m4a';
+    let assistant: ReturnType<typeof useAssistant> | undefined;
+    function CaptureAssistant() {
+      assistant = useAssistant();
+      return null;
+    }
+    try {
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(true);
+      jest.mocked(shouldUseNativeAndroidDictation).mockReturnValue(false);
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockResolvedValue({
+        granted: true,
+      } as never);
+      mockAudioRecorder.uri = recordingUri;
+      jest.mocked(transcribeRecordedAudio).mockRejectedValueOnce(new Error('নেটওয়ার্ক সমস্যা'));
+
+      await render(
+        <AssistantMockProvider
+          initialSettings={{ voiceProcessingConsent: true, voiceInputEnabled: true }}
+        >
+          <CaptureAssistant />
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+
+      await fireEvent.press(screen.getByLabelText('ভয়েস অন করুন'));
+      await waitFor(() => expect(mockAudioRecorder.record).toHaveBeenCalled());
+      await fireEvent.press(screen.getByLabelText('ভয়েস গ্রহণ বন্ধ করুন'));
+      await waitFor(() => expect(screen.getByTestId('voice-retry')).toBeOnTheScreen());
+
+      await act(async () => {
+        assistant!.updateSettings({ voiceProcessingConsent: false });
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByTestId('voice-retry')).not.toBeOnTheScreen();
+        expect(FileSystem.deleteAsync).toHaveBeenCalledWith(recordingUri, { idempotent: true });
+      });
+      expect(transcribeRecordedAudio).toHaveBeenCalledTimes(1);
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+      mockAudioRecorder.uri = null;
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(false);
+      jest.mocked(transcribeRecordedAudio).mockReset().mockResolvedValue('');
+    }
+  }, 15_000);
+
+  it('keeps the recording retry control visible when playing an answer clears general errors', async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = 'android';
+    const recordingUri = 'file:///cache/voice-retry-visible.m4a';
+    try {
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(true);
+      jest.mocked(shouldUseNativeAndroidDictation).mockReturnValue(false);
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockResolvedValue({
+        granted: true,
+      } as never);
+      jest.mocked(speak).mockImplementation(() => true);
+      mockAudioRecorder.uri = recordingUri;
+      jest.mocked(transcribeRecordedAudio)
+        .mockRejectedValueOnce(new Error('নেটওয়ার্ক সমস্যা'))
+        .mockResolvedValueOnce('প্লেব্যাকের পর রিট্রাই');
+
+      await render(
+        <AssistantMockProvider
+          initialMessages={[previousQuestion, previousAnswer]}
+          initialSettings={{
+            voiceProcessingConsent: true,
+            voiceInputEnabled: true,
+            voiceOutputEnabled: true,
+          }}
+        >
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+
+      await fireEvent.press(screen.getByLabelText('ভয়েস অন করুন'));
+      await waitFor(() => expect(mockAudioRecorder.record).toHaveBeenCalled());
+      await fireEvent.press(screen.getByLabelText('ভয়েস গ্রহণ বন্ধ করুন'));
+      await waitFor(() => {
+        expect(screen.getByText('নেটওয়ার্ক সমস্যা')).toBeOnTheScreen();
+        expect(screen.getByTestId('voice-retry')).toBeOnTheScreen();
+      });
+
+      await fireEvent.press(screen.getByLabelText('উত্তর পড়ে শুনুন'));
+      await waitFor(() => expect(screen.getByLabelText('পড়া বন্ধ করুন')).toBeOnTheScreen());
+
+      expect(screen.getByTestId('voice-retry')).toBeOnTheScreen();
+      expect(screen.getByText('নেটওয়ার্ক সমস্যা')).toBeOnTheScreen();
+
+      await fireEvent.press(screen.getByTestId('voice-retry'));
+      await waitFor(() =>
+        expect(screen.getByTestId('chat-input').props.value).toBe('প্লেব্যাকের পর রিট্রাই'),
+      );
+      expect(transcribeRecordedAudio).toHaveBeenCalledTimes(2);
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+      mockAudioRecorder.uri = null;
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(false);
+      jest.mocked(speak).mockImplementation(() => true);
+      jest.mocked(transcribeRecordedAudio).mockReset().mockResolvedValue('');
+    }
+  }, 15_000);
+
+  it('keeps the second answer stoppable after it replaces the first active playback', async () => {
+    const secondAnswer: ChatMessage = {
+      id: 'a-second',
+      role: 'assistant',
+      content: 'দ্বিতীয় উত্তর',
+      createdAt: '2026-01-01T00:00:02.000Z',
+    };
+    let activeCallbacks: {
+      onStopped?: () => void;
+      onDone?: () => void;
+      onError?: (error: unknown) => void;
+    } | null = null;
+    try {
+      jest.mocked(speak).mockImplementation((_text, _lang, callbacks = {}) => {
+        // Real speak() calls stopSpeaking(), which settles the previous utterance.
+        activeCallbacks?.onStopped?.();
+        activeCallbacks = callbacks;
+        return true;
+      });
+      jest.mocked(stopSpeaking).mockImplementation(() => {
+        const callbacks = activeCallbacks;
+        activeCallbacks = null;
+        callbacks?.onStopped?.();
+      });
+
+      await render(
+        <AssistantMockProvider
+          initialMessages={[previousQuestion, previousAnswer, secondAnswer]}
+          initialSettings={{ voiceOutputEnabled: true }}
+        >
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+
+      await fireEvent.press(screen.getAllByLabelText('উত্তর পড়ে শুনুন')[0]);
+      await waitFor(() => expect(screen.getByLabelText('পড়া বন্ধ করুন')).toBeOnTheScreen());
+
+      await fireEvent.press(screen.getByLabelText('উত্তর পড়ে শুনুন'));
+      await waitFor(() => {
+        expect(screen.getAllByLabelText('পড়া বন্ধ করুন')).toHaveLength(1);
+        expect(screen.getAllByLabelText('উত্তর পড়ে শুনুন')).toHaveLength(1);
+      });
+
+      jest.mocked(stopSpeaking).mockClear();
+      await fireEvent.press(screen.getByLabelText('পড়া বন্ধ করুন'));
+      await waitFor(() =>
+        expect(screen.getAllByLabelText('উত্তর পড়ে শুনুন')).toHaveLength(2),
+      );
+      expect(stopSpeaking).toHaveBeenCalled();
+    } finally {
+      jest.mocked(speak).mockImplementation(() => true);
+      jest.mocked(stopSpeaking).mockImplementation(() => undefined);
     }
   });
 

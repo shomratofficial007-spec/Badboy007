@@ -11,7 +11,7 @@ These five rules are mandatory for every change. They apply in addition to the s
 1. **Never Break Existing Features.** When adding new features, previously working features must not be broken. If a change risks affecting any existing feature, inform the Owner of the details and risks and obtain explicit permission before proceeding.
 2. **Fix Existing Issues.** If an issue is discovered in an existing feature while developing a new feature, it must be addressed and fixed. Both the new feature and the fix for the existing issue must be integrated together without introducing regressions.
 3. **Real & Verified Code Only.** Use only real, up-to-date, actively maintained, and compatible code. Never use fake code, placeholders, or unverified code in production paths. Run all relevant tests and verify passing results before committing. Never report false success or misleading/fraudulent status updates. Whenever information or permission from the Owner is needed, explain the details clearly and ask before acting.
-4. **Android Compatibility.** Develop every feature so it works reliably across Android versions, device brands, models, and screen sizes. Do not introduce device-specific or Android-version-specific regressions, and ensure broad Android compatibility across supported targets.
+4. **Android Compatibility.** Develop every feature so it works reliably across all supported Android versions (Android 7 / API 24 and above), device brands, models, and screen sizes. Every new feature must be compatible with all Android versions in the supported range from the start: use version-gated APIs (`Build.VERSION.SDK_INT`) with graceful fallbacks instead of restricting a feature to newer releases, and do not introduce device-specific or Android-version-specific regressions.
 5. **Single Source of Project Rules.** This rulebook is the primary rulebook for the Badboy AI project. Follow all of its rules consistently. Even if another project document conflicts with this rulebook, follow this rulebook as the Owner's authoritative rule and permission reference.
 
 ## Strict Rule: AI Identity / System Prompt Files (Owner Mandate)
@@ -41,7 +41,7 @@ These five rules are mandatory for every change. They apply in addition to the s
 - All backend API, AI processing, Memory, Voice, and related services must follow the established Cloudflare Worker architecture.
 - Ensure AI and Voice endpoints support proper streaming/WebSocket handling and respect Cloudflare Worker execution and timeout limits.
 - Do not introduce Netlify Functions, standalone Express servers, Cloudflare Pages, or any additional hosting/backend target.
-- Develop every feature for broad compatibility across Android versions, device brands, models, and screen sizes without introducing device- or OS-version-specific regressions.
+- Develop every feature for compatibility across all supported Android versions (Android 7 / API 24 and above), device brands, models, and screen sizes, using version-gated APIs and graceful fallbacks without introducing device- or OS-version-specific regressions.
 - Preserve existing architecture, functionality, and backward compatibility.
 - This repository is the Badboy AI mobile app and Cloudflare Worker/API; keep the existing architecture and app identity.
 - Preserve every feature, file, API contract, user-data path, permission, and behavior delivered through PR #59 and earlier; never rebuild from scratch, and do not remove, rename, replace, or refactor unrelated code.

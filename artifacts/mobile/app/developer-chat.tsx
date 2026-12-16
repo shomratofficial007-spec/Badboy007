@@ -125,6 +125,8 @@ export default function DeveloperChatScreen() {
   const [attachmentBusy, setAttachmentBusy] = useState(false);
   const [dictating, setDictating] = useState(false);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+  // Only the playback that owns the active speaking state may clear it.
+  const speakingOwnerRef = useRef<string | null>(null);
   const stopDictationRef = useRef<(() => void) | null>(null);
   const scrollRef = useRef<ScrollView>(null);
 
@@ -227,6 +229,7 @@ export default function DeveloperChatScreen() {
 
   useEffect(() => () => {
     stopDictationRef.current?.();
+    speakingOwnerRef.current = null;
     stopSpeaking();
   }, []);
 
@@ -369,19 +372,33 @@ export default function DeveloperChatScreen() {
     if (!settings.voiceOutputEnabled) return;
     if (speakingMessageId === message.id) {
       stopSpeaking();
+      speakingOwnerRef.current = null;
       setSpeakingMessageId(null);
       return;
     }
     setError(null);
+    // Settle the previous utterance BEFORE publishing the new active id:
+    // speak() stops the previous playback synchronously and its onStopped
+    // callback must not clear the answer that replaced it.
+    stopSpeaking();
+    speakingOwnerRef.current = message.id;
     setSpeakingMessageId(message.id);
+    const release = () => {
+      if (speakingOwnerRef.current !== message.id) return false;
+      speakingOwnerRef.current = null;
+      setSpeakingMessageId(null);
+      return true;
+    };
     const started = speak(message.content, settings.voiceLanguage ?? 'bn-BD', {
-      onDone: () => setSpeakingMessageId(null),
+      onDone: release,
+      onStopped: release,
       onError: () => {
-        setSpeakingMessageId(null);
-        setError('উত্তরটি শোনানো যায়নি। আবার চেষ্টা করুন।');
+        if (release()) {
+          setError('উত্তরটি শোনানো যায়নি। আবার চেষ্টা করুন।');
+        }
       },
     }, settings.voiceIdentifier);
-    if (!started) setSpeakingMessageId(null);
+    if (!started) release();
   }, [settings.voiceIdentifier, settings.voiceLanguage, settings.voiceOutputEnabled, speakingMessageId]);
 
   const pickAttachment = useCallback(async () => {
