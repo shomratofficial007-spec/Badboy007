@@ -3,6 +3,7 @@ import { Alert } from 'react-native';
 import React from 'react';
 
 import DeveloperChatScreen from '@/app/developer-chat';
+import { speak, stopSpeaking } from '@/lib/assistant/voice';
 
 const mockThread = {
   id: 'dev-1',
@@ -12,6 +13,7 @@ const mockThread = {
   messages: [
     { id: 'm1', role: 'user' as const, content: 'আগের ডেভেলপার বার্তা', createdAt: '2026-01-01T00:00:00.000Z' },
     { id: 'm2', role: 'assistant' as const, content: 'আগের ডেভেলপার উত্তর', createdAt: '2026-01-01T00:00:01.000Z' },
+    { id: 'm3', role: 'assistant' as const, content: 'দ্বিতীয় ডেভেলপার উত্তর', createdAt: '2026-01-01T00:00:02.000Z' },
   ],
 };
 
@@ -41,7 +43,14 @@ jest.mock('react-native-safe-area-context', () => ({
 jest.mock('@/context/AssistantContext', () => ({
   useAssistant: () => ({
     ready: true,
-    settings: { developerMode: true, theme: 'neon', onlineAI: true, personality: 'helpful' },
+    settings: {
+      developerMode: true,
+      theme: 'neon',
+      onlineAI: true,
+      personality: 'helpful',
+      voiceOutputEnabled: true,
+      voiceLanguage: 'bn-BD',
+    },
     updateSettings: mockUpdateSettings,
     setExpertReviewDraft: jest.fn(),
   }),
@@ -166,5 +175,48 @@ describe('DeveloperChatScreen', () => {
     expect((usedSettings as { developerMode: boolean }).developerMode).toBe(true);
     expect(await screen.findByText('ডেভেলপার উত্তর')).toBeOnTheScreen();
     await waitFor(() => expect(mockSaveThread).toHaveBeenCalled());
+  });
+
+  it('keeps the second answer stoppable after it replaces the first active playback', async () => {
+    let activeCallbacks: {
+      onStopped?: () => void;
+      onDone?: () => void;
+      onError?: (error: unknown) => void;
+    } | null = null;
+    try {
+      jest.mocked(speak).mockImplementation((_text, _lang, callbacks = {}) => {
+        // Real speak() calls stopSpeaking(), which settles the previous utterance.
+        activeCallbacks?.onStopped?.();
+        activeCallbacks = callbacks;
+        return true;
+      });
+      jest.mocked(stopSpeaking).mockImplementation(() => {
+        const callbacks = activeCallbacks;
+        activeCallbacks = null;
+        callbacks?.onStopped?.();
+      });
+
+      await render(<DeveloperChatScreen />);
+      await screen.findByText('আগের ডেভেলপার উত্তর');
+
+      await fireEvent.press(screen.getAllByLabelText('উত্তর পড়ে শুনুন')[0]);
+      await waitFor(() => expect(screen.getByLabelText('পড়া বন্ধ করুন')).toBeOnTheScreen());
+
+      await fireEvent.press(screen.getByLabelText('উত্তর পড়ে শুনুন'));
+      await waitFor(() => {
+        expect(screen.getAllByLabelText('পড়া বন্ধ করুন')).toHaveLength(1);
+        expect(screen.getAllByLabelText('উত্তর পড়ে শুনুন')).toHaveLength(1);
+      });
+
+      jest.mocked(stopSpeaking).mockClear();
+      await fireEvent.press(screen.getByLabelText('পড়া বন্ধ করুন'));
+      await waitFor(() =>
+        expect(screen.getAllByLabelText('উত্তর পড়ে শুনুন')).toHaveLength(2),
+      );
+      expect(stopSpeaking).toHaveBeenCalled();
+    } finally {
+      jest.mocked(speak).mockImplementation(() => true);
+      jest.mocked(stopSpeaking).mockImplementation(() => undefined);
+    }
   });
 });

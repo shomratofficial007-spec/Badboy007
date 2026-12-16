@@ -382,6 +382,10 @@ function extractDeltas(event: string): { texts: string[]; done: boolean } {
 }
 
 
+type TranscriptionAttemptResult =
+  | { ok: true; text: string; provider: "groq" | "gemini"; model: string }
+  | { ok: false; timedOut: boolean };
+
 async function tryGroqTranscription(options: {
   groqApiKey: string;
   audioBase64: string;
@@ -391,8 +395,10 @@ async function tryGroqTranscription(options: {
   whisperModel?: string;
   request: Request;
   timeoutMs?: number;
-}): Promise<{ text: string; provider: "groq"; model: string } | null> {
-  if (!options.groqApiKey || options.request.signal.aborted) return null;
+}): Promise<TranscriptionAttemptResult> {
+  if (!options.groqApiKey || options.request.signal.aborted) {
+    return { ok: false, timedOut: false };
+  }
   const upstreamAbort = createUpstreamAbortSignal(options.request, options.timeoutMs);
   try {
     const result = await transcribeAudioWithGroq({
@@ -405,7 +411,7 @@ async function tryGroqTranscription(options: {
       model: options.whisperModel,
     });
     if (result.ok) {
-      return { text: result.text, provider: "groq", model: result.model };
+      return { ok: true, text: result.text, provider: "groq", model: result.model };
     }
     console.warn(`[CF Function Warn] Groq whisper transcription returned HTTP ${result.status}. Attempting fallback.`);
   } catch (groqErr) {
@@ -413,7 +419,7 @@ async function tryGroqTranscription(options: {
   } finally {
     upstreamAbort.cleanup();
   }
-  return null;
+  return { ok: false, timedOut: upstreamAbort.wasTimedOut() };
 }
 
 async function tryGeminiTranscription(options: {
@@ -424,8 +430,10 @@ async function tryGeminiTranscription(options: {
   lang?: string;
   request: Request;
   timeoutMs?: number;
-}): Promise<{ text: string; provider: "gemini"; model: string } | null> {
-  if (!options.geminiApiKey || options.request.signal.aborted) return null;
+}): Promise<TranscriptionAttemptResult> {
+  if (!options.geminiApiKey || options.request.signal.aborted) {
+    return { ok: false, timedOut: false };
+  }
   const upstreamAbort = createUpstreamAbortSignal(options.request, options.timeoutMs);
   try {
     const result = await transcribeAudioWithGemini({
@@ -437,7 +445,7 @@ async function tryGeminiTranscription(options: {
       signal: upstreamAbort.signal,
     });
     if (result.ok) {
-      return { text: result.text, provider: "gemini", model: result.model };
+      return { ok: true, text: result.text, provider: "gemini", model: result.model };
     }
     console.warn(`[CF Function Warn] Gemini audio transcription returned HTTP ${result.status}. Attempting fallback.`);
   } catch (geminiErr) {
@@ -445,10 +453,13 @@ async function tryGeminiTranscription(options: {
   } finally {
     upstreamAbort.cleanup();
   }
-  return null;
+  return { ok: false, timedOut: upstreamAbort.wasTimedOut() };
 }
 
 async function handleTranscriptionRequest(request: Request, env: Env): Promise<Response> {
+  // Anchor the shared budget at request entry so body upload/read and
+  // validation time counts against the same client-facing deadline.
+  const deadline = Date.now() + TRANSCRIPTION_TOTAL_BUDGET_MS;
   // Up to three server Groq keys, rotated per request (see groqProvider.ts).
   const groqKeys = rotatedGroqApiKeys(env);
   const geminiApiKey = env.GEMINI_API_KEY?.trim() || "";
@@ -461,6 +472,12 @@ async function handleTranscriptionRequest(request: Request, env: Env): Promise<R
   }
 
   const parsedBody = await readJsonBody(request, MAX_TRANSCRIPTION_REQUEST_BYTES);
+  if (request.signal.aborted) {
+    return jsonResponse({
+      code: "TRANSCRIPTION_CANCELLED",
+      error: "Speech transcription was cancelled by the client.",
+    }, 499);
+  }
   if ("response" in parsedBody) return parsedBody.response;
 
   const payload = (parsedBody.body ?? {}) as {
@@ -499,13 +516,18 @@ async function handleTranscriptionRequest(request: Request, env: Env): Promise<R
 
   // Every provider attempt shares one total budget so multiple Gemini/Groq
   // fallbacks cannot outlive the client's transcription timeout.
-  const deadline = Date.now() + TRANSCRIPTION_TOTAL_BUDGET_MS;
   const nextAttemptTimeoutMs = (): number | null => {
     if (request.signal.aborted) return null;
     const remaining = deadline - Date.now();
     if (remaining <= 0) return null;
     return Math.min(TRANSCRIPTION_ATTEMPT_TIMEOUT_MS, remaining);
   };
+  let attemptTimedOut = false;
+  const recordAttempt = (attempt: TranscriptionAttemptResult) => {
+    if (!attempt.ok && attempt.timedOut) attemptTimedOut = true;
+  };
+  const successResponse = (attempt: Extract<TranscriptionAttemptResult, { ok: true }>) =>
+    jsonResponse({ text: attempt.text, provider: attempt.provider, model: attempt.model });
 
   // Gemini multimodal audio transcribes colloquial Bangladeshi Bengali with much
   // lower word-error rates than Whisper; prefer it for Bengali when configured,
@@ -523,7 +545,8 @@ async function handleTranscriptionRequest(request: Request, env: Env): Promise<R
         request,
         timeoutMs,
       });
-      if (geminiResult) return jsonResponse(geminiResult);
+      if (geminiResult.ok) return successResponse(geminiResult);
+      recordAttempt(geminiResult);
     }
   }
 
@@ -542,7 +565,8 @@ async function handleTranscriptionRequest(request: Request, env: Env): Promise<R
       request,
       timeoutMs,
     });
-    if (groqResult) return jsonResponse(groqResult);
+    if (groqResult.ok) return successResponse(groqResult);
+    recordAttempt(groqResult);
   }
 
   if (!preferGeminiFirst && geminiApiKey) {
@@ -557,7 +581,8 @@ async function handleTranscriptionRequest(request: Request, env: Env): Promise<R
         request,
         timeoutMs,
       });
-      if (geminiResult) return jsonResponse(geminiResult);
+      if (geminiResult.ok) return successResponse(geminiResult);
+      recordAttempt(geminiResult);
     }
   }
 
@@ -569,7 +594,9 @@ async function handleTranscriptionRequest(request: Request, env: Env): Promise<R
     }, 499);
   }
 
-  if (nextAttemptTimeoutMs() === null) {
+  // A provider timeout is a timeout even when some total budget remains; do not
+  // misreport it as an upstream failure just because the clock has not run out.
+  if (attemptTimedOut || nextAttemptTimeoutMs() === null) {
     return jsonResponse({
       code: "TRANSCRIPTION_TIMEOUT",
       error: "Speech transcription timed out. Try again.",

@@ -713,6 +713,126 @@ test("onRequestPost - transcribe shares one total provider budget and times out 
   }
 });
 
+test("onRequestPost - transcribe reports 504 when a provider attempt times out with budget remaining", async () => {
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  let abortedCalls = 0;
+
+  mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  try {
+    globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+      fetchCalls += 1;
+      return new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        const fail = () => {
+          abortedCalls += 1;
+          reject(new Error("upstream timed out"));
+        };
+        if (signal?.aborted) fail();
+        else signal?.addEventListener("abort", fail, { once: true });
+      });
+    }) as typeof globalThis.fetch;
+
+    const flush = async () => {
+      for (let turn = 0; turn < 5; turn += 1) {
+        await Promise.resolve();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      await Promise.resolve();
+    };
+
+    const pending = onRequestPost({
+      request: new Request("https://example.com/api/assistant/transcribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          audioBase64: Buffer.from("test-audio-bytes").toString("base64"),
+          format: "m4a",
+          language: "en",
+        }),
+      }),
+      env: { GROQ_API_KEY: "groq-1" },
+    } as any);
+
+    await flush();
+    assert.strictEqual(fetchCalls, 1, "the single Groq attempt starts immediately");
+    mock.timers.tick(30_000);
+    await flush();
+
+    const response = await pending;
+    assert.strictEqual(response.status, 504);
+    const json = (await response.json()) as any;
+    assert.strictEqual(json.code, "TRANSCRIPTION_TIMEOUT");
+    assert.strictEqual(fetchCalls, 1);
+    assert.strictEqual(abortedCalls, 1);
+  } finally {
+    mock.timers.reset();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("onRequestPost - transcribe counts slow audio upload against the shared budget", async () => {
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  let releaseBody: () => void = () => undefined;
+  const bodyGate = new Promise<void>((resolve) => {
+    releaseBody = resolve;
+  });
+  const payload = JSON.stringify({
+    audioBase64: Buffer.from("test-audio-bytes").toString("base64"),
+    format: "m4a",
+    language: "en",
+  });
+
+  mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  try {
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      return new Response(JSON.stringify({ text: "should not be reached" }), { status: 200 });
+    }) as typeof globalThis.fetch;
+
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await bodyGate;
+        controller.enqueue(new TextEncoder().encode(payload));
+        controller.close();
+      },
+    });
+
+    const flush = async () => {
+      for (let turn = 0; turn < 10; turn += 1) {
+        await Promise.resolve();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      await Promise.resolve();
+    };
+
+    const pending = onRequestPost({
+      request: new Request("https://example.com/api/assistant/transcribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: stream,
+        duplex: "half",
+      } as RequestInit & { duplex: "half" }),
+      env: { GROQ_API_KEY: "groq-1" },
+    } as any);
+
+    await flush();
+    mock.timers.tick(45_000);
+    releaseBody();
+    await flush();
+
+    const response = await pending;
+    assert.strictEqual(response.status, 504);
+    const json = (await response.json()) as any;
+    assert.strictEqual(json.code, "TRANSCRIPTION_TIMEOUT");
+    assert.strictEqual(fetchCalls, 0, "no provider call starts after the request budget is exhausted");
+  } finally {
+    mock.timers.reset();
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("transcribeAudioWithGroq handles auth guard, multipart fields, mime fallback, HTTP errors, and empty text", async () => {
   const missingKey = await transcribeAudioWithGroq({
     apiKey: "   ",

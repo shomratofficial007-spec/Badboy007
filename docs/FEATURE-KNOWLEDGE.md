@@ -78,14 +78,20 @@ Two capture paths in `artifacts/mobile/app/(tabs)/index.tsx`
    `handleTranscriptionRequest`), each Groq key tried in rotation.
 
 - Recorded-audio transcription shares a **45s total Worker budget**
-  (`TRANSCRIPTION_TOTAL_BUDGET_MS`, 30s per provider attempt) and returns
-  HTTP 504 `TRANSCRIPTION_TIMEOUT` when the budget is exhausted; the mobile
-  client aborts at 60s (`TRANSCRIPTION_TIMEOUT_MS` in `api.ts`).
+  (`TRANSCRIPTION_TOTAL_BUDGET_MS`, 30s per provider attempt) measured from
+  request entry, so upload/validation time counts against the same deadline.
+  It returns HTTP 504 `TRANSCRIPTION_TIMEOUT` when a provider attempt times
+  out or the total budget is exhausted, and 499 `TRANSCRIPTION_CANCELLED` for
+  client abort; the mobile client aborts at 60s
+  (`TRANSCRIPTION_TIMEOUT_MS` in `api.ts`).
 - On transcription failure the cache recording is retained for 5 minutes
   (`VOICE_RETRY_TTL_MS` in `index.tsx`) and an in-app retry button
   (`voice-retry`) re-transcribes the same file into the composer draft without
   reopening the microphone (no auto-submit). A new capture, retry success, TTL
-  expiry, or unmount deletes the retained file.
+  expiry, or unmount deletes the retained file. Retry is blocked and the file
+  is discarded when `voiceProcessingConsent` or `voiceInputEnabled` is turned
+  off; its error/control state stays separate from the general chat error
+  banner.
 - Consent gates: `voiceProcessingConsent` (audio may leave device),
   `voiceInputEnabled`. Manual mic dictation stays an editable draft;
   wake/live turns auto-submit per `shouldAutoSubmitVoiceTranscript`
@@ -108,8 +114,12 @@ Two capture paths in `artifacts/mobile/app/(tabs)/index.tsx`
 - Both speak paths in `index.tsx` (`speakVoiceReply`, `speakReplyMessage`)
   switch the audio session to playback before speaking, and pass `onStopped`
   so stopping/replacing speech settles callers once instead of leaving the
-  voice turn or UI stuck. `SpeechLifecycleCallbacks.onStopped` is part of the
-  `speak()` contract; `voiceSelfTest` and `developer-chat` also handle it.
+  voice turn or UI stuck. Each playback claims an ownership token only after
+  the previous utterance is settled, and callbacks clear the active speaking
+  state only when they still own it, so switching between answers keeps the
+  second answer's stop control working. `SpeechLifecycleCallbacks.onStopped`
+  is part of the `speak()` contract; `voiceSelfTest` and `developer-chat`
+  also handle it.
 - Gates: `voiceOutputEnabled`, `autoSpeakReplies` (default **off** for
   fresh installs), `voiceIdentifier(s)ByLanguage`, `voiceLanguage`
   (default `bn-BD`). Per-message "শুনুন" button always available.
@@ -320,4 +330,5 @@ ones automatically — without anyone hand-writing prompt text per feature:
 | 2026-12-14 | #223 | AI auto-knowledge system (§11): AI-SUMMARY.md → generated prompt injection + CI sync job; ordinary Server AI chat is now Groq-only (§2) |
 | 2026-12-14 | feat/hardcode-badboy007-identity-prompt | Protected identity prompt wired into both system prompts (generated + CI sync); runtime previously never read `prompts/badboy007-system-prompt.md` |
 | 2026-12-15 | feat/voice-reliability-2026-12-15 | Voice reliability audit PR-B (V1–V7): `onStopped` speech settlement, retained recording retry, 45s Worker transcription budget + 504, SSML `xml:lang` derivation, single 22s speech timeout, Android version compatibility rule + wake-restore docs |
+| 2026-12-16 | feat/voice-reliability-2026-12-15 | Audit follow-up: consent-gated retry + cached-clip discard on consent revoke, playback ownership across answer switches (chat + developer chat), retry control/error separated from general chat errors, request-entry transcription budget + timeout classification |
 | 2026-12-16 | feat/screen-monitoring-2026-12-14 | Mandatory `screen_context_type` (`multi`\|`single`) deep-link provenance contract + fail-loud drop on absent/invalid/legacy `screen_context_keep` links (§5); `appendScreenContextToDraft` full-boundary guard and explicit `keepPolicy` on append |

@@ -177,6 +177,9 @@ export default function ChatScreen() {
     };
   }, []);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+  // Identifies which playback currently owns the active speaking state, so a
+  // replaced utterance's synchronous onStopped callback cannot clear the new one.
+  const speakingOwnerRef = useRef<string | null>(null);
   // Text currently being spoken in a voice turn, shown on the bubble so the
   // user sees the reply being read aloud in background conversations.
   const [speakingText, setSpeakingText] = useState('');
@@ -184,6 +187,10 @@ export default function ChatScreen() {
   const [selectedLang, setSelectedLang] = useState<string>(settings.voiceLanguage);
   const [error, setError] = useState<string | null>(null);
   const [pendingVoiceRetryUri, setPendingVoiceRetryUri] = useState<string | null>(null);
+  // Retryable transcription failures stay separate from the general chat banner
+  // so unrelated actions (for example playing an answer) cannot hide the retry
+  // control while the cached recording is still alive.
+  const [voiceRetryError, setVoiceRetryError] = useState<string | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<AgenticAttachmentInput[]>([]);
   const [attachmentBusy, setAttachmentBusy] = useState(false);
   const [agentRouteStatus, setAgentRouteStatus] = useState<AgentRouteStatus | null>(null);
@@ -328,7 +335,9 @@ export default function ChatScreen() {
   useEffect(() => {
     if (!settings.voiceOutputEnabled) {
       stopSpeaking();
+      speakingOwnerRef.current = null;
       setSpeakingMessageId(null);
+      setSpeakingText('');
     }
   }, [settings.voiceOutputEnabled]);
 
@@ -407,6 +416,7 @@ export default function ChatScreen() {
   const clearPendingVoiceRetry = useCallback(() => {
     releasePendingVoiceRetryFile();
     setPendingVoiceRetryUri(null);
+    setVoiceRetryError(null);
   }, [releasePendingVoiceRetryFile]);
 
   const retainVoiceRecordingForRetry = useCallback((recordingUri: string) => {
@@ -422,8 +432,26 @@ export default function ChatScreen() {
         void FileSystem.deleteAsync(expiredUri, { idempotent: true }).catch(() => undefined);
       }
       setPendingVoiceRetryUri(null);
+      setVoiceRetryError(null);
     }, VOICE_RETRY_TTL_MS);
   }, [releasePendingVoiceRetryFile]);
+
+  const releaseSpeakingOwner = useCallback((owner: string) => {
+    if (speakingOwnerRef.current !== owner) return false;
+    speakingOwnerRef.current = null;
+    setSpeakingMessageId(null);
+    setSpeakingText('');
+    return true;
+  }, []);
+
+  const claimSpeakingOwner = useCallback((owner: string) => {
+    // Settle the previous utterance BEFORE publishing the new active owner:
+    // speak() stops the previous playback synchronously, and that onStopped
+    // callback must not clear the playback that is replacing it.
+    stopSpeaking();
+    speakingOwnerRef.current = owner;
+    setSpeakingMessageId(owner);
+  }, []);
 
   const speakVoiceReply = useCallback(async (text: string, voiceSessionAtEntry = false) => {
     // A voice turn can lose its active flag while the reply streams (user
@@ -440,17 +468,17 @@ export default function ChatScreen() {
     // Mark the in-flight speech so the toggle equalizer keeps animating and
     // the bubble shows "বলছি: <reply>" while the AI is actually speaking —
     // previously voice-turn speech set no speaking state, so both froze.
-    setSpeakingMessageId('voice-reply');
-    setSpeakingText(text);
+    const owner = 'voice-reply';
     await new Promise<void>((resolve) => {
       let settled = false;
       const settle = () => {
         if (settled) return;
         settled = true;
-        setSpeakingMessageId(null);
-        setSpeakingText('');
+        releaseSpeakingOwner(owner);
         resolve();
       };
+      claimSpeakingOwner(owner);
+      setSpeakingText(text);
       // Voice turns run in the background bubble by design: allow playback
       // to continue there instead of being stopped on AppState change.
       const started = speak(text, selectedLang, {
@@ -460,7 +488,7 @@ export default function ChatScreen() {
       }, settings.voiceIdentifier, { allowBackgroundPlayback: true });
       if (!started) settle();
     });
-  }, [selectedLang, settings.voiceIdentifier, settings.voiceOutputEnabled]);
+  }, [claimSpeakingOwner, releaseSpeakingOwner, selectedLang, settings.voiceIdentifier, settings.voiceOutputEnabled]);
 
   const speakReplyMessage = useCallback(async (messageId: string, text: string) => {
     if (!settings.voiceOutputEnabled || !text.trim()) return;
@@ -475,14 +503,14 @@ export default function ChatScreen() {
       const settle = (failed: boolean) => {
         if (settled) return;
         settled = true;
-        setSpeakingMessageId(null);
-        if (failed) {
+        const owned = releaseSpeakingOwner(messageId);
+        if (failed && owned) {
           // Never fail silently: the user must know why nothing was heard.
           setError('কণ্ঠে পড়া যায়নি। Settings → Voice থেকে অন্য voice সিলেক্ট করে আবার চেষ্টা করুন।');
         }
         resolve();
       };
-      setSpeakingMessageId(messageId);
+      claimSpeakingOwner(messageId);
       const started = speak(text, selectedLang, {
         onDone: () => settle(false),
         onError: () => settle(true),
@@ -490,7 +518,7 @@ export default function ChatScreen() {
       }, settings.voiceIdentifier);
       if (!started) settle(true);
     });
-  }, [selectedLang, setError, settings.voiceIdentifier, settings.voiceOutputEnabled]);
+  }, [claimSpeakingOwner, releaseSpeakingOwner, selectedLang, setError, settings.voiceIdentifier, settings.voiceOutputEnabled]);
 
   const resumeWakeWord = useCallback(async () => {
     if (!voiceSessionActiveRef.current || voiceSessionModeRef.current !== null) return;
@@ -1241,6 +1269,13 @@ export default function ChatScreen() {
       if (!recordingUri) throw new Error('অডিও রেকর্ডিং সম্পূর্ণ হয়নি। আবার চেষ্টা করুন।');
       if (!speechDetectedRef.current && voiceSessionModeRef.current !== null) throw new Error('পর্যাপ্ত স্পষ্ট কণ্ঠ শনাক্ত হয়নি। মাইক্রোফোনের কাছে থেকে আবার বলুন।');
 
+      if (!settings.voiceInputEnabled) {
+        throw new Error('Settings থেকে Voice Input চালু করুন।');
+      }
+      if (!settings.voiceProcessingConsent) {
+        throw new Error('ভয়েস ব্যবহারের জন্য Settings-এ Voice Consent সক্ষম করুন।');
+      }
+
       // Forward the selected locale so Bangla keeps the Worker's Gemini-first
       // quality path; getTranscriptionLanguageCode leaves unsupported bases
       // (for example Cantonese `yue`) to provider auto-detection.
@@ -1261,11 +1296,17 @@ export default function ChatScreen() {
         turnSubmitted = await sendMessage(transcript);
       }
     } catch (cause) {
-      setError(
+      const message =
         cause instanceof Error
           ? cause.message
-          : 'ভয়েস সার্ভারে পাঠানো যায়নি। ইন্টারনেট পরীক্ষা করে আবার চেষ্টা করুন।',
-      );
+          : 'ভয়েস সার্ভারে পাঠানো যায়নি। ইন্টারনেট পরীক্ষা করে আবার চেষ্টা করুন।';
+      if (keepRecordingForRetry) {
+        // Retryable transcription failures use the recording's own error state
+        // so unrelated chat actions cannot hide the retry control.
+        setVoiceRetryError(message);
+      } else {
+        setError(message);
+      }
     } finally {
       if (recordingUri) {
         if (keepRecordingForRetry) {
@@ -1296,14 +1337,27 @@ export default function ChatScreen() {
         await resumeWakeWord();
       }
     }
-  }, [audioRecorder, resumeWakeWord, retainVoiceRecordingForRetry, sendMessage, setVoiceSession, settings.autoSubmitVoice, startVoiceCapture]);
+  }, [audioRecorder, resumeWakeWord, retainVoiceRecordingForRetry, sendMessage, setVoiceSession, settings.autoSubmitVoice, settings.voiceInputEnabled, settings.voiceProcessingConsent, startVoiceCapture]);
 
   const retryVoiceTranscription = useCallback(async () => {
+    // Consent/input can be revoked while a failed recording is still cached;
+    // never re-send that audio after the owner turns voice off.
+    if (!settings.voiceInputEnabled) {
+      clearPendingVoiceRetry();
+      setError('Settings থেকে Voice Input চালু করুন।');
+      return;
+    }
+    if (!settings.voiceProcessingConsent) {
+      clearPendingVoiceRetry();
+      setError('ভয়েস ব্যবহারের জন্য Settings-এ Voice Consent সক্ষম করুন।');
+      return;
+    }
     const recordingUri = pendingVoiceRetryUriRef.current;
     if (!recordingUri || transcriptionInFlightRef.current) return;
     transcriptionInFlightRef.current = true;
     setTranscribing(true);
     setError(null);
+    setVoiceRetryError(null);
     try {
       const transcript = await transcribeRecordedAudio(recordingUri, selectedLang);
       if (!transcript.trim()) throw new Error('কোনো কথা শনাক্ত করা যায়নি। আবার চেষ্টা করুন।');
@@ -1312,7 +1366,7 @@ export default function ChatScreen() {
       setListening(false);
       clearPendingVoiceRetry();
     } catch (cause) {
-      setError(
+      setVoiceRetryError(
         cause instanceof Error
           ? cause.message
           : 'ভয়েস আবার পাঠানো যায়নি। ইন্টারনেট পরীক্ষা করে আবার চেষ্টা করুন।',
@@ -1321,7 +1375,7 @@ export default function ChatScreen() {
       setTranscribing(false);
       transcriptionInFlightRef.current = false;
     }
-  }, [clearPendingVoiceRetry, selectedLang]);
+  }, [clearPendingVoiceRetry, selectedLang, settings.voiceInputEnabled, settings.voiceProcessingConsent]);
 
   useEffect(() => {
     if (!updateVoiceRecordingLifecycle(
@@ -1403,6 +1457,13 @@ export default function ChatScreen() {
   }, [releasePendingVoiceRetryFile]);
 
   useEffect(() => {
+    // Withdrawing voice consent (or disabling voice input) must discard any
+    // cached failed recording instead of keeping it available for resend.
+    if (settings.voiceInputEnabled && settings.voiceProcessingConsent) return;
+    clearPendingVoiceRetry();
+  }, [clearPendingVoiceRetry, settings.voiceInputEnabled, settings.voiceProcessingConsent]);
+
+  useEffect(() => {
     // Release the web MediaRecorder microphone on unmount; the 30s cap would
     // otherwise keep it open after the screen is gone.
     return () => {
@@ -1434,6 +1495,7 @@ export default function ChatScreen() {
       stopDictationRef.current?.();
       stopDictationRef.current = null;
       stopSpeaking();
+      speakingOwnerRef.current = null;
       setSpeakingMessageId(null);
       setSpeakingText('');
       setListening(false);
@@ -1581,7 +1643,9 @@ export default function ChatScreen() {
     voiceSessionActiveRef.current = false;
     if (busy) suppressAutoSpeakForNextReplyRef.current = true;
     stopSpeaking();
+    speakingOwnerRef.current = null;
     setSpeakingMessageId(null);
+    setSpeakingText('');
     stopDictationRef.current?.();
     stopDictationRef.current = null;
 
@@ -2043,21 +2107,25 @@ export default function ChatScreen() {
     if (!settings.voiceOutputEnabled) return;
     if (speakingMessageId === message.id) {
       stopSpeaking();
+      speakingOwnerRef.current = null;
       setSpeakingMessageId(null);
+      setSpeakingText('');
       return;
     }
     setError(null);
-    setSpeakingMessageId(message.id);
+    claimSpeakingOwner(message.id);
+    const release = () => releaseSpeakingOwner(message.id);
     const started = speak(message.content, selectedLang, {
-      onDone: () => setSpeakingMessageId(null),
-      onStopped: () => setSpeakingMessageId(null),
+      onDone: release,
+      onStopped: release,
       onError: () => {
-        setSpeakingMessageId(null);
-        setError('উত্তরটি শোনানো যায়নি। আবার চেষ্টা করুন।');
+        if (release()) {
+          setError('উত্তরটি শোনানো যায়নি। আবার চেষ্টা করুন।');
+        }
       },
     }, settings.voiceIdentifier);
-    if (!started) setSpeakingMessageId(null);
-  }, [selectedLang, setError, speakingMessageId, settings.voiceIdentifier, settings.voiceOutputEnabled]);
+    if (!started) release();
+  }, [claimSpeakingOwner, releaseSpeakingOwner, selectedLang, setError, speakingMessageId, settings.voiceIdentifier, settings.voiceOutputEnabled]);
 
   const shareMessage = async (message: ChatMessage) => {
     if (busy) {
@@ -2083,7 +2151,9 @@ export default function ChatScreen() {
           onPress: () => {
             resetConversationGeneration();
             stopSpeaking();
+            speakingOwnerRef.current = null;
             setSpeakingMessageId(null);
+            setSpeakingText('');
             void clearPersistedChat().catch(() => setError('চ্যাট ইতিহাস মছে ফেলা যায়নি।'));
           },
         },
@@ -2297,7 +2367,9 @@ export default function ChatScreen() {
         onConfirmNewChat={() => {
           resetConversationGeneration();
           stopSpeaking();
+          speakingOwnerRef.current = null;
           setSpeakingMessageId(null);
+          setSpeakingText('');
           void clearPersistedChat().catch(() => setError('চ্যাট ইতিহাস মছে ফেলা যায়নি।'));
           setDraft('');
           setError(null);
@@ -2399,36 +2471,41 @@ export default function ChatScreen() {
         />
       ) : null}
 
-      {pendingVoiceRetryUri && error ? (
-        <Pressable
-          testID="voice-retry"
-          accessibilityRole="button"
-          accessibilityLabel="ভয়েস আবার পাঠান"
-          disabled={transcribing}
-          onPress={() => void retryVoiceTranscription()}
-          style={{
-            alignSelf: 'flex-start',
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 6,
-            marginHorizontal: 14,
-            marginBottom: 6,
-            paddingHorizontal: 12,
-            paddingVertical: 8,
-            borderRadius: 10,
-            borderWidth: 1,
-            borderColor: colors.border,
-            backgroundColor: colors.secondary,
-            opacity: transcribing ? 0.6 : 1,
-          }}
-        >
-          {transcribing
-            ? <ActivityIndicator size="small" color={colors.primary} />
-            : <Feather name="refresh-cw" size={14} color={colors.primary} />}
-          <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700' }}>
-            {transcribing ? 'আবার পাঠানো হচ্ছে…' : 'আবার চেষ্টা করুন'}
-          </Text>
-        </Pressable>
+      {pendingVoiceRetryUri ? (
+        <View style={{ marginHorizontal: 14, marginBottom: 6, gap: 4 }}>
+          {voiceRetryError ? (
+            <Text testID="voice-retry-error" style={{ color: colors.destructive, fontSize: 12 }}>
+              {voiceRetryError}
+            </Text>
+          ) : null}
+          <Pressable
+            testID="voice-retry"
+            accessibilityRole="button"
+            accessibilityLabel="ভয়েস আবার পাঠান"
+            disabled={transcribing}
+            onPress={() => void retryVoiceTranscription()}
+            style={{
+              alignSelf: 'flex-start',
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 6,
+              paddingHorizontal: 12,
+              paddingVertical: 8,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: colors.border,
+              backgroundColor: colors.secondary,
+              opacity: transcribing ? 0.6 : 1,
+            }}
+          >
+            {transcribing
+              ? <ActivityIndicator size="small" color={colors.primary} />
+              : <Feather name="refresh-cw" size={14} color={colors.primary} />}
+            <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700' }}>
+              {transcribing ? 'আবার পাঠানো হচ্ছে…' : 'আবার চেষ্টা করুন'}
+            </Text>
+          </Pressable>
+        </View>
       ) : null}
 
       <ChatComposer
