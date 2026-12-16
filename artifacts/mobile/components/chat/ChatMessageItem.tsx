@@ -150,9 +150,10 @@ export function ChatMessageItem({
 
             <Pressable
               onPress={() => onShareMessage(item)}
+              disabled={busy}
               accessibilityRole="button"
               accessibilityLabel="উত্তর শেয়ার করুন"
-              style={[styles.messageAction, { borderColor: colors.border }]}
+              style={[styles.messageAction, { borderColor: colors.border, opacity: busy ? 0.5 : 1 }]}
             >
               <Feather name="share-2" size={13} color={colors.mutedForeground} />
               <Text style={{ color: colors.mutedForeground, fontSize: 11 }}>শেয়ার</Text>

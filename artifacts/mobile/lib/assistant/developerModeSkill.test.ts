@@ -17,3 +17,9 @@ test('keeps tool access, owner approval and truthful reporting boundaries', () =
   assert.match(context, /Do not invent tool capabilities/);
   assert.match(context, /Ask before destructive actions/);
 });
+
+test('separates workflow instructions with real newlines instead of literal escapes', () => {
+  const context = getDeveloperModeSkillContext();
+  assert.equal(context.includes('\\n'), false);
+  assert.match(context, /\n- Debugging:/);
+});

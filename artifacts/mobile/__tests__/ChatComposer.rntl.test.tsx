@@ -116,6 +116,17 @@ describe('ChatComposer', () => {
     expect(screen.getByLabelText('লাইভ ভয়েস কথোপকথন বন্ধ করুন')).toBeOnTheScreen();
   });
 
+  it('switches send to a stop action while the assistant is generating', async () => {
+    const onStopGenerating = jest.fn();
+    await render(
+      <ChatComposer {...baseProps} draft="" busy onStopGenerating={onStopGenerating} />,
+    );
+
+    expect(screen.queryByTestId('chat-send')).not.toBeOnTheScreen();
+    await fireEvent.press(screen.getByLabelText('উত্তর তৈরি বন্ধ করুন'));
+    expect(onStopGenerating).toHaveBeenCalledTimes(1);
+  });
+
   it('disables send while the assistant is busy', async () => {
     await render(<ChatComposer {...baseProps} draft="উত্তর" busy />);
 
