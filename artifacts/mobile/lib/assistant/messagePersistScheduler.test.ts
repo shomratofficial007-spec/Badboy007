@@ -71,6 +71,50 @@ test('flush writes a pending update immediately and cancel drops it', async () =
   assert.deepEqual(persisted, ['pending-flush']);
 });
 
+test('flushSync writes the pending value inside a pagehide handler', () => {
+  const fake = createFakeTimers();
+  const persisted: string[] = [];
+  const scheduler = createChatPersistScheduler<string>(
+    (value) => { persisted.push(value); },
+    () => {},
+    { delayMs: 400, timers: fake.timers },
+  );
+
+  scheduler.schedule('last-streamed-chunk');
+  assert.deepEqual(persisted, []);
+  scheduler.flushSync();
+  // No setImmediate/microtask wait: web pagehide cannot yield to the event loop.
+  assert.deepEqual(persisted, ['last-streamed-chunk']);
+  assert.equal(fake.pending.size, 0);
+
+  scheduler.flushSync();
+  assert.deepEqual(persisted, ['last-streamed-chunk']);
+});
+
+test('flushSync routes synchronous and asynchronous persist failures to onError', async () => {
+  const fake = createFakeTimers();
+  const errors: unknown[] = [];
+  let mode: 'throw' | 'reject' = 'throw';
+  const scheduler = createChatPersistScheduler<string>(
+    () => {
+      if (mode === 'throw') throw new Error('sync disk full');
+      return Promise.reject(new Error('async disk full'));
+    },
+    (error) => errors.push(error),
+    { delayMs: 400, timers: fake.timers },
+  );
+
+  scheduler.schedule('a');
+  scheduler.flushSync();
+  assert.match((errors[0] as Error).message, /sync disk full/);
+
+  mode = 'reject';
+  scheduler.schedule('b');
+  scheduler.flushSync();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match((errors[1] as Error).message, /async disk full/);
+});
+
 test('persist failures are routed to onError instead of becoming unhandled rejections', async () => {
   const fake = createFakeTimers();
   const errors: unknown[] = [];

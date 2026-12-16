@@ -3,6 +3,7 @@ import { mock, test } from 'node:test';
 
 const stateStore: unknown[] = [];
 const pendingEffects: Array<() => void | (() => void)> = [];
+const appStateHandlers: Array<(state: string) => void> = [];
 let hookCursor = 0;
 let loadedState: any = { messages: [], settings: {}, memories: [] };
 let loadError: Error | null = null;
@@ -34,6 +35,16 @@ mock.module('react/jsx-runtime', {
     jsxDEV: (type: unknown, props: any) => {
       if (type === context.Provider) context.value = props.value;
       return { type, props };
+    },
+  },
+});
+mock.module('react-native', {
+  namedExports: {
+    AppState: {
+      addEventListener: (_type: string, handler: (state: string) => void) => {
+        appStateHandlers.push(handler);
+        return { remove: () => { const index = appStateHandlers.indexOf(handler); if (index >= 0) appStateHandlers.splice(index, 1); } };
+      },
     },
   },
 });
@@ -107,6 +118,7 @@ async function flushEffects() {
 function resetHarness() {
   stateStore.length = 0;
   pendingEffects.length = 0;
+  appStateHandlers.length = 0;
   hookCursor = 0;
   context.value = null;
   loadedState = { messages: [], settings: {}, memories: [] };
@@ -239,6 +251,44 @@ test('functional message updates apply to the latest state and stay capped', asy
   value = renderProvider();
   assert.equal(value.messages.at(-1).id, 'last');
   assert.equal(value.messages.length, MAX_CHAT_MESSAGES);
+});
+
+test('clearChat bumps the shared conversation epoch and notifies every registered reset handler', async () => {
+  resetHarness();
+  await loadModule();
+  renderProvider();
+  await flushEffects();
+  const value = renderProvider();
+  assert.equal(value.conversationEpochRef.current, 0);
+  let resets = 0;
+  const unregister = value.registerConversationResetHandler(() => { resets += 1; });
+  await value.clearChat();
+  assert.equal(value.conversationEpochRef.current, 1);
+  assert.equal(resets, 1);
+  assert.ok(calls.some((call) => call.name === 'persistMessages' && call.value.length === 0));
+  unregister();
+  await value.clearChat();
+  assert.equal(value.conversationEpochRef.current, 2);
+  assert.equal(resets, 1, 'unregistered screens must not be notified again');
+});
+
+test('AppState background flushes a pending debounced chat write immediately', async () => {
+  resetHarness();
+  await loadModule();
+  loadedState = {
+    messages: [{ id: 'm-appstate', role: 'user', content: 'আধা লেখা', createdAt: 'now' }],
+    settings: {},
+    memories: [],
+  };
+  renderProvider();
+  await flushEffects();
+  renderProvider();
+  await flushEffects();
+  assert.ok(appStateHandlers.length > 0, 'provider installs an AppState listener');
+  assert.equal(calls.some((call) => call.name === 'persistMessages'), false);
+  appStateHandlers.at(-1)?.('background');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.ok(calls.some((call) => call.name === 'persistMessages' && call.value[0]?.id === 'm-appstate'));
 });
 
 test('AssistantContext update and draft callbacks remain callable and save errors propagate', async () => {

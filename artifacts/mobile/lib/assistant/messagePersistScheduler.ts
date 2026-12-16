@@ -26,14 +26,35 @@ export function createChatPersistScheduler<Value>(
   let pending: Value | undefined;
   let hasPending = false;
 
-  const run = () => {
-    if (!hasPending) return;
+  const takePending = (): { value: Value } | null => {
+    if (!hasPending) return null;
     const value = pending as Value;
     pending = undefined;
     hasPending = false;
+    return { value };
+  };
+
+  const run = () => {
+    const next = takePending();
+    if (!next) return;
     Promise.resolve()
-      .then(() => persist(value))
+      .then(() => persist(next.value))
       .catch(onError);
+  };
+
+  // Page-unload handlers (web `pagehide`, native app termination) cannot wait
+  // for a microtask, so start the write inside the event handler itself.
+  const runSync = () => {
+    const next = takePending();
+    if (!next) return;
+    try {
+      const result = persist(next.value);
+      if (result && typeof (result as Promise<void>).catch === 'function') {
+        (result as Promise<void>).catch(onError);
+      }
+    } catch (error) {
+      onError(error);
+    }
   };
 
   return {
@@ -52,6 +73,14 @@ export function createChatPersistScheduler<Value>(
         timer = null;
       }
       run();
+    },
+    /** Flush a pending write synchronously for pagehide/termination handlers. */
+    flushSync() {
+      if (timer !== null) {
+        timers.clearTimeout(timer);
+        timer = null;
+      }
+      runSync();
     },
     cancel() {
       if (timer !== null) {
