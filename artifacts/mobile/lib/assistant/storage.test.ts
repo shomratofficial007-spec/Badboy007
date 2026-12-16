@@ -101,6 +101,25 @@ test('persistMessages and persistSettings serialize local data', async () => {
   assert.deepEqual(JSON.parse(local.get('oi-assistant-settings-v1')!), settings);
 });
 
+test('persistMessages caps oversized histories and keeps the newest messages', async () => {
+  const { persistMessages, readLocalState, MAX_CHAT_MESSAGES, trimChatHistory } = await storagePromise;
+  reset();
+  const messages = Array.from({ length: MAX_CHAT_MESSAGES + 5 }, (_, index) => ({
+    id: `m-${index}`,
+    role: 'user' as const,
+    content: `${index}`,
+    createdAt: 'now',
+  }));
+  assert.equal(trimChatHistory(messages).length, MAX_CHAT_MESSAGES);
+  assert.equal(trimChatHistory(messages)[0].id, 'm-5');
+  await persistMessages(messages);
+  const stored = JSON.parse(local.get('oi-assistant-chat-v1')!) as unknown[];
+  assert.equal(stored.length, MAX_CHAT_MESSAGES);
+  const restored = await readLocalState();
+  assert.equal(restored.messages.length, MAX_CHAT_MESSAGES);
+  assert.equal(restored.messages[0].id, 'm-5');
+});
+
 test('memory create/update/delete encrypts the complete note and stores only opaque IDs in the index', async () => {
   const { readLocalState, storeMemoryNote, updateMemoryNote, removeMemoryNote } = await storagePromise;
   reset();

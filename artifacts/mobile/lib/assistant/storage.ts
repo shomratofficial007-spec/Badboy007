@@ -105,9 +105,10 @@ export async function readLocalState() {
     AsyncStorage.getItem(MEMORY_INDEX_KEY),
   ]);
 
-  const messages = messagesValue
+  const parsedMessages = messagesValue
     ? (JSON.parse(messagesValue) as ChatMessage[])
     : [];
+  const messages = trimChatHistory(Array.isArray(parsedMessages) ? parsedMessages : []);
   const settings = settingsValue
     ? (JSON.parse(settingsValue) as Partial<AssistantSettings>)
     : {};
@@ -158,8 +159,18 @@ export async function readLocalState() {
   return { messages, settings, memories, storageError };
 }
 
+export const MAX_CHAT_MESSAGES = 500;
+
+/** Keep the newest messages within the on-device history budget. */
+export function trimChatHistory(messages: ChatMessage[]): ChatMessage[] {
+  if (!Array.isArray(messages)) return [];
+  return messages.length > MAX_CHAT_MESSAGES
+    ? messages.slice(messages.length - MAX_CHAT_MESSAGES)
+    : messages;
+}
+
 export function persistMessages(messages: ChatMessage[]) {
-  return AsyncStorage.setItem(CHAT_KEY, JSON.stringify(messages));
+  return AsyncStorage.setItem(CHAT_KEY, JSON.stringify(trimChatHistory(messages)));
 }
 
 export function persistSettings(settings: AssistantSettings) {

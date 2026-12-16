@@ -429,6 +429,68 @@ test('non-chain provider selection keeps its manual provider path', async () => 
   assert.deepEqual(chunks, ['Together reply']);
 });
 
+test('streamAgenticReply rejects promptly with AbortError when cancelled mid-stream', async () => {
+  const { streamAgenticReply } = await apiPromise;
+  const encoder = new TextEncoder();
+  fetchHandler = async () => new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode('data: {"content":"partial"}\n\n'));
+    },
+  }), { headers: { 'Content-Type': 'text/event-stream' } });
+  const abortController = new AbortController();
+  const chunks: string[] = [];
+  await assert.rejects(
+    streamAgenticReply(
+      'hello',
+      { personality: 'helpful', voiceLanguage: 'en-US', developerMode: true } as any,
+      [],
+      (chunk) => {
+        chunks.push(chunk);
+        abortController.abort();
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      abortController.signal,
+    ),
+    (error: unknown) => error instanceof Error && error.name === 'AbortError',
+  );
+  assert.deepEqual(chunks, ['partial']);
+});
+
+test('streamAgenticReply does not start a request for an already-aborted signal', async () => {
+  const { streamAgenticReply } = await apiPromise;
+  let called = false;
+  fetchHandler = async () => {
+    called = true;
+    return streamResponse(['data: {"content":"unexpected"}\n\n', 'data: [DONE]\n\n']);
+  };
+  const abortController = new AbortController();
+  abortController.abort();
+  await assert.rejects(
+    streamAgenticReply(
+      'hello',
+      { personality: 'helpful', voiceLanguage: 'en-US', developerMode: true } as any,
+      [],
+      () => undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      abortController.signal,
+    ),
+    (error: unknown) => error instanceof Error && error.name === 'AbortError',
+  );
+  assert.equal(called, false);
+});
+
 test('streamAgenticReply in Developer mode ignores saved provider keys and uses Badboy Native only', async () => {
   const { streamAgenticReply } = await apiPromise;
   const sents: any[] = [];
@@ -1396,6 +1458,79 @@ test('local agent workflow executes omni_search through /research/omni and rejec
   assert.ok(toolOutputs.some((entry) => entry.includes('omni_search type must be')));
   assert.ok(toolOutputs.some((entry) => entry.includes('"ports":[53,443]')));
   assert.deepEqual(chunks, ['8.8.8.8 ports: 53, 443']);
+});
+
+test('stopping during a local web_research tool aborts the inner fetch and propagates AbortError', async () => {
+  const { streamAgenticReply } = await apiPromise;
+  const controller = new AbortController();
+  let researchSignal: AbortSignal | undefined;
+  let researchStarted!: () => void;
+  const researchStartedPromise = new Promise<void>((resolve) => { researchStarted = resolve; });
+  let fallbackRequests = 0;
+  fetchHandler = async (input, init) => {
+    const url = String(input);
+    if (url === 'https://worker.example/api/research/search') {
+      researchSignal = init?.signal;
+      researchStarted();
+      return new Promise((_resolve, reject) => {
+        const abort = () => {
+          const error = new Error('Generation stopped.');
+          error.name = 'AbortError';
+          reject(error);
+        };
+        if (init?.signal?.aborted) abort();
+        else init?.signal?.addEventListener('abort', abort, { once: true });
+      });
+    }
+    if (!url.startsWith('http://127.0.0.1:8765/v1/chat/completions')) {
+      fallbackRequests += 1;
+      throw new Error('Unexpected fallback request after abort');
+    }
+    const body = JSON.parse(String(init?.body));
+    if (body.stream) throw new Error('The workflow must not stream after Stop');
+    return jsonResponse({
+      choices: [{
+        message: {
+          content: '',
+          tool_calls: [{
+            id: 'research-1',
+            type: 'function',
+            function: { name: 'web_research', arguments: JSON.stringify({ query: '8.8.8.8' }) },
+          }],
+        },
+      }],
+    });
+  };
+
+  const run = streamAgenticReply(
+    'check 8.8.8.8',
+    {
+      localOmniRouteEnabled: true,
+      localOmniRouteBaseUrl: 'http://127.0.0.1:8765/v1',
+      localOmniRouteModel: 'qwen-local',
+      localOmniRouteFallbackEnabled: true,
+      personality: 'helpful',
+      voiceLanguage: 'en-US',
+      developerMode: false,
+    } as any,
+    [],
+    () => {},
+    '',
+    '',
+    ['web-research'],
+    [],
+    undefined,
+    undefined,
+    undefined,
+    controller.signal,
+  );
+
+  await researchStartedPromise;
+  controller.abort();
+  await assert.rejects(run, (error: Error) => error.name === 'AbortError');
+  assert.equal(researchSignal, controller.signal);
+  assert.equal(researchSignal?.aborted, true);
+  assert.equal(fallbackRequests, 0, 'an aborted tool must not replay the workflow or fall back');
 });
 
 test('GitHub OAuth helpers call the owner endpoints and return typed results', async () => {

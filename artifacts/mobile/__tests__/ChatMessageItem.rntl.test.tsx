@@ -154,6 +154,13 @@ describe('ChatMessageItem', () => {
     expect(screen.getByLabelText('পড়া বন্ধ করুন')).toBeOnTheScreen();
   });
 
+  it('disables assistant share and regenerate actions while a reply is generating', async () => {
+    await render(<ChatMessageItem {...baseProps} item={assistantMessage} busy />);
+
+    expect(screen.getByLabelText('উত্তর শেয়ার করুন')).toBeDisabled();
+    expect(screen.getByLabelText('উত্তর আবার তৈরি করুন')).toBeDisabled();
+  });
+
   it('fails closed when a malformed message has non-string content', async () => {
     await render(
       <ChatMessageItem
