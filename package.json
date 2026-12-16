@@ -40,7 +40,8 @@
       "ws@^8.0.0": "8.23.1",
       "semver@^6.0.0": ">=6.3.2",
       "semver@^7.0.0": ">=7.8.6",
-      "terser": "5.51.4"
+      "terser": "5.51.4",
+      "vite": "^7.3.8"
     },
     "patchedDependencies": {
       "expo-speech-recognition@57.1.1": "patches/expo-speech-recognition@57.1.1.patch"

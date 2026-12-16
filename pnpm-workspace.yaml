@@ -54,7 +54,7 @@ catalog:
   tailwind-merge: ^3.3.1
   tailwindcss: ^4.1.14
   tsx: ^4.21.0
-  vite: ^7.3.7
+  vite: ^7.3.8
   wouter: ^3.3.5
   zod: ^4.6.6
 
@@ -92,6 +92,7 @@ overrides:
   minimatch: ">=11.0.1"
   cross-spawn: ">=7.1.0"
   zod: ">=4.6.6"
+  vite: "^7.3.8"
   # orval pins js-yaml below the CVE fix; this override enforces >=4.3.2.
   js-yaml: ">=4.3.2"
   "@expo/cli>zod": 4.6.7
