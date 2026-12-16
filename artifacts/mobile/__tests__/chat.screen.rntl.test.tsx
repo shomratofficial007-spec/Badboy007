@@ -31,6 +31,8 @@ const mockRouter = {
   back: jest.fn(),
 };
 
+let mockRouteParams: Record<string, string> = {};
+
 const mockColors = {
   background: '#000',
   foreground: '#fff',
@@ -88,7 +90,7 @@ const mockWakeWordLifecycle = {
 
 jest.mock('expo-router', () => ({
   useRouter: () => mockRouter,
-  useLocalSearchParams: () => ({}),
+  useLocalSearchParams: () => mockRouteParams,
 }));
 
 jest.mock('react-native-safe-area-context', () => ({
@@ -284,14 +286,13 @@ jest.mock('@/lib/assistant/jarvis', () => ({
 }));
 
 jest.mock('@/lib/assistant/screenContextCore', () => {
-  const PREFIX = 'এই স্ক্রিনের তথ্য বিশ্লেষণ করো। সংবেদনশীল তথ্য বাদ দিয়ে প্রয়োজনীয় বিষয় ব্যাখ্যা করো:\n\n';
+  const actual = jest.requireActual('@/lib/assistant/screenContextCore') as typeof import('@/lib/assistant/screenContextCore');
   return {
-    CHAT_DRAFT_MAX_LENGTH: 4000,
-    normalizeVisibleScreenText: jest.fn((value: string) => value.trim()),
-    buildScreenContextDraft: jest.fn((value: string) => {
-      const trimmed = value.trim();
-      return trimmed ? `${PREFIX}${trimmed}`.slice(0, 4000) : '';
-    }),
+    ...actual,
+    resolveScreenContextKeepPolicy: jest.fn(actual.resolveScreenContextKeepPolicy),
+    normalizeVisibleScreenText: jest.fn(actual.normalizeVisibleScreenText),
+    buildScreenContextDraft: jest.fn(actual.buildScreenContextDraft),
+    appendScreenContextToDraft: jest.fn(actual.appendScreenContextToDraft),
   };
 });
 
@@ -300,6 +301,7 @@ import ChatScreen from '@/app/(tabs)/index';
 describe('ChatScreen UI', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockRouteParams = {};
     jest.mocked(isBrowserRecordingSupported).mockReturnValue(false);
     jest.mocked(blobToBase64).mockResolvedValue('');
     jest.mocked(transcribeAudio).mockResolvedValue('');
@@ -1222,6 +1224,182 @@ describe('ChatScreen UI', () => {
     } finally {
       jest.useRealTimers();
       (Platform as { OS: string }).OS = originalOS;
+    }
+  });
+
+  it('deep-link screen context without type is dropped with a warning (fail loud)', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      mockRouteParams = { screen_context: 'dropped-no-type-text' };
+      await render(
+        <AssistantMockProvider>
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('dropping deep-link context'));
+      expect(screen.getByTestId('chat-input').props.value).not.toContain('dropped-no-type-text');
+      expect(mockRouter.replace).toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('deep-link screen context with invalid type is dropped with a warning (fail loud)', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      mockRouteParams = { screen_context: 'dropped-invalid-type-text', screen_context_type: 'foo' };
+      await render(
+        <AssistantMockProvider>
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('dropping deep-link context'));
+      expect(screen.getByTestId('chat-input').props.value).not.toContain('dropped-invalid-type-text');
+      expect(mockRouter.replace).toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('deep-link multi provenance applies tail keep policy', async () => {
+    const coreMock = jest.requireMock('@/lib/assistant/screenContextCore') as {
+      buildScreenContextDraft: jest.Mock;
+    };
+    mockRouteParams = { screen_context: 'oldest capture\nnewest capture state', screen_context_type: 'multi' };
+    await render(
+      <AssistantMockProvider>
+        <ChatScreen />
+      </AssistantMockProvider>,
+    );
+    expect(coreMock.buildScreenContextDraft).toHaveBeenCalledWith(
+      'oldest capture\nnewest capture state',
+      4000,
+      { keep: 'tail' },
+    );
+    expect(screen.getByTestId('chat-input').props.value).toContain('newest capture state');
+  });
+
+  it('deep-link single provenance applies head keep policy', async () => {
+    const coreMock = jest.requireMock('@/lib/assistant/screenContextCore') as {
+      buildScreenContextDraft: jest.Mock;
+    };
+    mockRouteParams = { screen_context: 'single snapshot title\nbody line', screen_context_type: 'single' };
+    await render(
+      <AssistantMockProvider>
+        <ChatScreen />
+      </AssistantMockProvider>,
+    );
+    expect(coreMock.buildScreenContextDraft).toHaveBeenCalledWith(
+      'single snapshot title\nbody line',
+      4000,
+      { keep: 'head' },
+    );
+    expect(screen.getByTestId('chat-input').props.value).toContain('single snapshot title');
+  });
+
+  it('single provenance + append option applies head keep policy (regression)', async () => {
+    const coreMock = jest.requireMock('@/lib/assistant/screenContextCore') as {
+      appendScreenContextToDraft: jest.Mock;
+    };
+    const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(((
+      _title: string,
+      _message?: string,
+      buttons?: Array<{ text?: string; onPress?: () => void }>,
+    ) => {
+      buttons?.find((button) => button.text === 'শেষে যোগ করুন')?.onPress?.();
+    }) as never);
+
+    try {
+      const existingDraft = 'u'.repeat(3_500);
+      const rawContext = `HEAD_KEEP_${'x'.repeat(500)}_TAIL_CLIP`;
+      const screenView = await render(
+        <AssistantMockProvider>
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+
+      await fireEvent.changeText(screen.getByTestId('chat-input'), existingDraft);
+
+      mockRouteParams = { screen_context: rawContext, screen_context_type: 'single' };
+      await screenView.rerender(
+        <AssistantMockProvider>
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+
+      await waitFor(() => {
+        expect(alertSpy).toHaveBeenCalledWith(
+          'আগে থেকেই লেখা আছে',
+          expect.any(String),
+          expect.any(Array),
+        );
+      });
+      expect(coreMock.appendScreenContextToDraft).toHaveBeenCalledWith(
+        existingDraft,
+        rawContext,
+        4000,
+        'head',
+      );
+      const nextValue = screen.getByTestId('chat-input').props.value as string;
+      expect(nextValue.length).toBeLessThanOrEqual(4000);
+      expect(nextValue.startsWith(`${existingDraft}\n\n`)).toBe(true);
+      expect(nextValue).toContain('HEAD_KEEP');
+      expect(nextValue).not.toContain('TAIL_CLIP');
+    } finally {
+      alertSpy.mockRestore();
+    }
+  });
+
+  it('multi provenance + append option applies tail keep policy (regression)', async () => {
+    const coreMock = jest.requireMock('@/lib/assistant/screenContextCore') as {
+      appendScreenContextToDraft: jest.Mock;
+    };
+    const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(((
+      _title: string,
+      _message?: string,
+      buttons?: Array<{ text?: string; onPress?: () => void }>,
+    ) => {
+      buttons?.find((button) => button.text === 'শেষে যোগ করুন')?.onPress?.();
+    }) as never);
+
+    try {
+      const existingDraft = 'u'.repeat(3_500);
+      const rawContext = `HEAD_CLIP_${'x'.repeat(500)}_TAIL_KEEP`;
+      const screenView = await render(
+        <AssistantMockProvider>
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+
+      await fireEvent.changeText(screen.getByTestId('chat-input'), existingDraft);
+
+      mockRouteParams = { screen_context: rawContext, screen_context_type: 'multi' };
+      await screenView.rerender(
+        <AssistantMockProvider>
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+
+      await waitFor(() => {
+        expect(alertSpy).toHaveBeenCalledWith(
+          'আগে থেকেই লেখা আছে',
+          expect.any(String),
+          expect.any(Array),
+        );
+      });
+      expect(coreMock.appendScreenContextToDraft).toHaveBeenCalledWith(
+        existingDraft,
+        rawContext,
+        4000,
+        'tail',
+      );
+      const nextValue = screen.getByTestId('chat-input').props.value as string;
+      expect(nextValue.length).toBeLessThanOrEqual(4000);
+      expect(nextValue.startsWith(`${existingDraft}\n\n`)).toBe(true);
+      expect(nextValue).toContain('TAIL_KEEP');
+      expect(nextValue).not.toContain('HEAD_CLIP');
+    } finally {
+      alertSpy.mockRestore();
     }
   });
 });

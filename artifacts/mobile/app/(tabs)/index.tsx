@@ -85,7 +85,13 @@ import {
   showFloatingAssistant,
   subscribeToFloatingAssistantStop,
 } from '@/lib/assistant/jarvis';
-import { buildScreenContextDraft, CHAT_DRAFT_MAX_LENGTH } from '@/lib/assistant/screenContextCore';
+import {
+  appendScreenContextToDraft,
+  buildScreenContextDraft,
+  CHAT_DRAFT_MAX_LENGTH,
+  resolveScreenContextKeepPolicy,
+  type ScreenContextKeepPolicy,
+} from '@/lib/assistant/screenContextCore';
 import {
   shouldAutoSubmitVoiceTranscript,
   shouldAutoSpeakTextReply,
@@ -127,7 +133,10 @@ export default function ChatScreen() {
   const responsiveScale = getResponsiveScale(windowWidth);
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const routeParams = useLocalSearchParams<{ screen_context?: string | string[] }>();
+  const routeParams = useLocalSearchParams<{
+    screen_context?: string | string[];
+    screen_context_type?: string | string[];
+  }>();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerModal, setDrawerModal] = useState<'search' | 'history' | 'options' | 'newChat' | 'tools' | null>(null);
   const [chatSearch, setChatSearch] = useState('');
@@ -226,8 +235,15 @@ export default function ChatScreen() {
   });
   if (wakeWordLifecycleRef.current === null) wakeWordLifecycleRef.current = wakeWordLifecycle;
 
-  const applyScreenContextDraft = useCallback((rawContext: string): boolean => {
-    const formatted = buildScreenContextDraft(rawContext);
+  // keepPolicy is a required call-site decision, never a silent default:
+  // 'head' for a single snapshot's first lines (live/manual capture),
+  // 'tail' for chronological multi-capture context (Settings monitoring
+  // send, the only multi-capture producer) so the newest capture survives.
+  // The deep-link screen_context_type param is only the transport
+  // provenance between tabs; the policy itself is decided at each
+  // applyScreenContextDraft call site (absent provenance fails loud there).
+  const applyScreenContextDraft = useCallback((rawContext: string, keepPolicy: ScreenContextKeepPolicy): boolean => {
+    const formatted = buildScreenContextDraft(rawContext, CHAT_DRAFT_MAX_LENGTH, { keep: keepPolicy });
     if (!formatted) return false;
     const existing = draftRef.current.trim();
     if (!existing || existing === formatted.trim()) {
@@ -257,7 +273,12 @@ export default function ChatScreen() {
         {
           text: 'শেষে যোগ করুন',
           onPress: () => {
-            setDraft((current) => `${current.trim()}\n\n${formatted}`.slice(0, CHAT_DRAFT_MAX_LENGTH));
+            // Combined budget: the user's existing text is reserved whole; the
+            // incoming context gets only the remaining space and applies the
+            // call-site keepPolicy explicitly ('head' for single, 'tail' for multi).
+            setDraft((current) =>
+              appendScreenContextToDraft(current, rawContext, CHAT_DRAFT_MAX_LENGTH, keepPolicy),
+            );
             setError(null);
           },
         },
@@ -276,13 +297,27 @@ export default function ChatScreen() {
   useEffect(() => {
     const incoming = Array.isArray(routeParams.screen_context) ? routeParams.screen_context[0] : routeParams.screen_context;
     if (!incoming) return;
-    if (!applyScreenContextDraft(incoming)) return;
-    void Promise.resolve()
-      .then(() => router.replace('/(tabs)' as never))
-      .catch((cause) => {
-        console.warn('Could not clear the Jarvis deep-link route:', cause);
-      });
-  }, [applyScreenContextDraft, routeParams.screen_context, router]);
+    const clearDeepLink = () => {
+      void Promise.resolve()
+        .then(() => router.replace('/(tabs)' as never))
+        .catch((cause) => {
+          console.warn('Could not clear the Jarvis deep-link route:', cause);
+        });
+    };
+    // Provenance is mandatory: absent/invalid screen_context_type fails loud
+    // (drop + log + clear) instead of silently guessing a keep policy, so a
+    // forwarder that loses the param cannot flip head/tail behavior.
+    const keepPolicy = resolveScreenContextKeepPolicy(routeParams.screen_context_type);
+    if (!keepPolicy) {
+      console.warn(
+        '[screen-context] dropping deep-link context: missing/invalid screen_context_type (expected multi|single)',
+      );
+      clearDeepLink();
+      return;
+    }
+    if (!applyScreenContextDraft(incoming, keepPolicy)) return;
+    clearDeepLink();
+  }, [applyScreenContextDraft, routeParams.screen_context, routeParams.screen_context_type, router]);
 
   useEffect(() => { setSelectedLang(settings.voiceLanguage); }, [settings.voiceLanguage]);
   useEffect(() => {
@@ -1662,7 +1697,8 @@ export default function ChatScreen() {
     }
     try {
       const visibleText = await readVisibleScreenText();
-      if (!applyScreenContextDraft(visibleText)) {
+      // Single live snapshot (not chronological captures): keep its first lines.
+      if (!applyScreenContextDraft(visibleText, 'head')) {
         throw new Error('এই স্ক্রিনে পড়ার মতো লেখা পাওয়া যায়নি।');
       }
     } catch (cause) {

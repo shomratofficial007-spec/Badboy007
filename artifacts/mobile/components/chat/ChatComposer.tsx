@@ -3,6 +3,7 @@ import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, TextInput, Vi
 
 import type { AgenticAttachmentInput } from '@/lib/assistant/api';
 import { getComposerPrimaryAction } from '@/lib/assistant/composerActions';
+import { CHAT_DRAFT_MAX_LENGTH } from '@/lib/assistant/screenContextCore';
 
 import type { ChatColors, ChatInsets } from './chatTheme';
 
@@ -129,7 +130,7 @@ export function ChatComposer({
         placeholder="Badboy-কে কিছু বলুন…"
         placeholderTextColor={colors.mutedForeground}
         multiline
-        maxLength={4000}
+        maxLength={CHAT_DRAFT_MAX_LENGTH}
         returnKeyType="default"
         style={[styles.input, { color: colors.foreground, maxHeight: Math.min(180, 110 * Math.max(1, fontScale)) }]}
         accessibilityLabel="আপনার প্রশ্ন"

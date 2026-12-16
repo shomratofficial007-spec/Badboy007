@@ -384,6 +384,9 @@ class FloatingAssistantService : Service() {
       .authority("jarvis")
     if (!screenContext.isNullOrBlank()) {
       uriBuilder.appendQueryParameter("screen_context", screenContext.take(MAX_SCREEN_CONTEXT_CHARS))
+      // Single live snapshot: Chat resolves provenance 'single' to head-keep.
+      // Context without provenance is dropped loud by the Chat consumer.
+      uriBuilder.appendQueryParameter("screen_context_type", "single")
     }
     val intent = createAssistantIntent(uriBuilder.build()) ?: return
     try {

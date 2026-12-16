@@ -11,6 +11,9 @@ let accessibilitySettingsOpened = true;
 let screenText = '  Dashboard  \nDashboard\nAccount status  ';
 let receivedFloatingStatus = '';
 let nativeModuleAvailable = true;
+let monitoringStarted = true;
+let monitoringStatusValue: unknown = { active: false, intervalSec: 60, endsAtMs: 0, remainingMs: 0, captureCount: 0 };
+let monitoringCapturesValue: unknown = [];
 
 const nativeModule = {
   canDrawOverlays: () => { nativeCalls.push('canDrawOverlays'); return overlayPermission; },
@@ -25,6 +28,14 @@ const nativeModule = {
   isAccessibilityEnabled: () => { nativeCalls.push('isAccessibilityEnabled'); return screenAwarenessEnabled; },
   openAccessibilitySettings: async () => { nativeCalls.push('openAccessibilitySettings'); return accessibilitySettingsOpened; },
   readVisibleScreenText: async () => { nativeCalls.push('readVisibleScreenText'); return screenText; },
+  startScreenMonitoring: async (intervalSec: number, durationMin: number) => {
+    nativeCalls.push(`startScreenMonitoring:${intervalSec}:${durationMin}`);
+    return monitoringStarted;
+  },
+  stopScreenMonitoring: async () => { nativeCalls.push('stopScreenMonitoring'); return true; },
+  getScreenMonitoringStatus: () => monitoringStatusValue,
+  readScreenMonitoringCaptures: async () => monitoringCapturesValue,
+  clearScreenMonitoringCaptures: async () => { nativeCalls.push('clearScreenMonitoringCaptures'); return true; },
 };
 
 mock.module('react-native', {
@@ -129,6 +140,44 @@ test('screen awareness status and settings reflect native permission state', asy
   await assert.rejects(jarvis.openScreenAwarenessSettings(), /Accessibility settings could not be opened/);
   accessibilitySettingsOpened = true;
   await jarvis.openScreenAwarenessSettings();
+});
+
+test('screen monitoring requires accessibility, clamps inputs, and reads status/captures safely', async () => {
+  const jarvis = await jarvisPromise;
+  platformOS = 'android';
+  nativeModuleAvailable = true;
+
+  screenAwarenessEnabled = false;
+  await assert.rejects(jarvis.startScreenMonitoring(60, 5), /Accessibility settings/);
+  screenAwarenessEnabled = true;
+
+  nativeCalls = [];
+  monitoringStarted = true;
+  await jarvis.startScreenMonitoring(9999, 0);
+  assert.deepEqual(nativeCalls.filter((call) => call.startsWith('startScreenMonitoring')), ['startScreenMonitoring:600:1']);
+
+  monitoringStarted = false;
+  await assert.rejects(jarvis.startScreenMonitoring(60, 5), /শুরু করা যায়নি/);
+  monitoringStarted = true;
+
+  monitoringStatusValue = { active: true, intervalSec: 120, endsAtMs: 123, remainingMs: 4567, captureCount: 3 };
+  assert.deepEqual(jarvis.getScreenMonitoringStatus(), {
+    active: true, intervalSec: 120, endsAtMs: 123, remainingMs: 4567, captureCount: 3,
+  });
+
+  monitoringCapturesValue = [
+    { capturedAtMs: 1000, text: '  Hello\nHello\nWorld ' },
+    { capturedAtMs: 2000, text: '   ' },
+    null,
+  ];
+  assert.deepEqual(await jarvis.readScreenMonitoringCaptures(), [{ capturedAtMs: 1000, text: 'Hello\nWorld' }]);
+
+  monitoringCapturesValue = 'not-an-array';
+  assert.deepEqual(await jarvis.readScreenMonitoringCaptures(), []);
+
+  nativeModuleAvailable = false;
+  assert.equal(jarvis.getScreenMonitoringStatus().active, false);
+  nativeModuleAvailable = true;
 });
 
 test('readVisibleScreenText normalizes the returned screen context and rejects empty text', async () => {
