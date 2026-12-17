@@ -20,8 +20,8 @@
 
 - Status: **fixed 2026-12-16; no exception needed**
 - Advisory: critical, affects `vite >=7.0.0 <7.3.8`; patched in `vite@7.3.8`.
-- Dependency path: build/test tooling — catalog `vite` used by `artifacts/mobile` and `artifacts/mockup-sandbox`, plus the root `vitest` toolchain (peer/dependency resolution). Not shipped in the APK or Worker bundle.
-- Fix: catalog specifier bumped to `^7.3.8` and a `vite: "^7.3.8"` override added to `package.json` and `pnpm-workspace.yaml` so transitive `vitest` resolution cannot stay on 7.3.7; `pnpm-lock.yaml` resolves all `vite` entries to 7.3.8.
+- Dependency path: build/test tooling — catalog `vite` used by `artifacts/mockup-sandbox` (along with its `@tailwindcss/vite` / `@vitejs/plugin-react` peers), plus the root `vitest` toolchain (peer/dependency resolution). Not shipped in the APK or Worker bundle.
+- Fix: catalog specifier bumped to `^7.3.8` (workspace importers keep `specifier: 'catalog:'` in the lockfile) and a scoped `vitest>vite: "^7.3.8"` override added to `package.json` and `pnpm-workspace.yaml` so the transitive `vitest` resolution cannot stay on 7.3.7; `pnpm-lock.yaml` resolves every `vite` entry to 7.3.8.
 - Verification: `pnpm audit --json` reports only the 25 allowlisted `tar` advisories and 3 allowlisted `css-what` advisories; the `vite` advisory is gone.
 
 ## Historical: GHSA-gcqx-w48m-w2h4 — deepmerge 4.3.1
