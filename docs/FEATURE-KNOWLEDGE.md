@@ -263,6 +263,14 @@ migrated on load (`types.ts`) — that migration is intentional, keep it.
   (`git checkout -- pnpm-lock.yaml`) before committing.
 - **Duplicate-constant trap:** Kotlin top-level consts in a module must be
   declared once (the wakeword APK breakage, #214).
+- **React Native `window` is `global`:** native `window` has no DOM
+  `addEventListener` and there is no `document`. Page-lifecycle listeners must
+  capability-check targets (`hasEventListenerPair` in
+  `lib/assistant/chatPersistLifecycle.ts`), never assume `typeof window`.
+- **`ErrorFallback` must stay provider-independent:** `ErrorBoundary` wraps
+  the providers, so the fallback cannot call `useColors`/`useAssistant`; it
+  uses the static `colors.themes.badboy` palette so a startup error is shown
+  instead of throwing a second provider error that masks it.
 - No OpenAI/GPT provider or model anywhere — runtime, presets, CI, docs.
   (`/openai/v1` compatible-API paths for Groq/Gemini/OpenRouter are a
   different provider and allowed; never route to a GPT-hosted model.)
@@ -332,3 +340,4 @@ ones automatically — without anyone hand-writing prompt text per feature:
 | 2026-12-15 | feat/voice-reliability-2026-12-15 | Voice reliability audit PR-B (V1–V7): `onStopped` speech settlement, retained recording retry, 45s Worker transcription budget + 504, SSML `xml:lang` derivation, single 22s speech timeout, Android version compatibility rule + wake-restore docs |
 | 2026-12-16 | feat/voice-reliability-2026-12-15 | Audit follow-up: consent-gated retry + cached-clip discard on consent revoke, playback ownership across answer switches (chat + developer chat), retry control/error separated from general chat errors, request-entry transcription budget + timeout classification |
 | 2026-12-16 | feat/screen-monitoring-2026-12-14 | Mandatory `screen_context_type` (`multi`\|`single`) deep-link provenance contract + fail-loud drop on absent/invalid/legacy `screen_context_keep` links (§5); `appendScreenContextToDraft` full-boundary guard and explicit `keepPolicy` on append |
+| 2026-12-16 | fix/mobile-startup-fallback | Capability-check native `window` before listening to page lifecycle (§10), and render `ErrorFallback` with a static palette outside `AssistantProvider` so startup errors are no longer masked (§10) |

@@ -7,21 +7,6 @@ import type { ErrorFallbackProps } from '@/components/ErrorFallback';
 
 jest.mock('@expo/vector-icons', () => ({ Feather: () => null }));
 
-jest.mock('@/hooks/useColors', () => ({
-  useColors: () => ({
-    background: '#000',
-    foreground: '#fff',
-    mutedForeground: '#aaa',
-    primary: '#00d9ff',
-    primaryForeground: '#000',
-    card: '#111',
-    border: '#333',
-    input: '#444',
-    destructive: '#f44',
-    secondary: '#222',
-  }),
-}));
-
 jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
@@ -45,7 +30,7 @@ describe('ErrorBoundary', () => {
     expect(screen.getByText('Healthy content')).toBeOnTheScreen();
   });
 
-  it('shows the default fallback and reports the error', async () => {
+  it('shows the default fallback outside AssistantProvider and reports the error', async () => {
     const onError = jest.fn();
     const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     try {

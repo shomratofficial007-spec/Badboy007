@@ -109,3 +109,49 @@ test('syncOnExit=false keeps the microtask flush path', () => {
   window.fire('pagehide');
   assert.deepEqual(calls, ['flush']);
 });
+
+test('ignores non-DOM globals and incomplete event target APIs', () => {
+  const calls: string[] = [];
+  const incompleteWindow = {
+    addEventListener: () => calls.push('window-listener'),
+  } as unknown as ChatPersistEventTargetLike;
+  const malformedDocument = {} as unknown as ChatPersistDocumentLike;
+  let appStateListenerCalls = 0;
+  const malformedAppState = {
+    addEventListener: () => {
+      appStateListenerCalls += 1;
+      return undefined;
+    },
+  } as unknown as ChatPersistAppStateLike;
+
+  let uninstall: (() => void) | undefined;
+  assert.doesNotThrow(() => {
+    uninstall = installChatPersistLifecycleFlush({
+      flush: () => calls.push('flush'),
+      flushSync: () => calls.push('flushSync'),
+      windowTarget: incompleteWindow,
+      documentTarget: malformedDocument,
+      appState: malformedAppState,
+    });
+  });
+  assert.doesNotThrow(() => uninstall?.());
+  assert.equal(appStateListenerCalls, 1, 'valid AppState listeners still attach');
+  assert.deepEqual(calls, [], 'invalid page listeners are never invoked');
+});
+
+test('native global aliased as window does not crash lifecycle installation', () => {
+  const nativeGlobal = { process: {} } as unknown as ChatPersistEventTargetLike;
+  let flushes = 0;
+  let uninstall: (() => void) | undefined;
+  assert.doesNotThrow(() => {
+    uninstall = installChatPersistLifecycleFlush({
+      flush: () => { flushes += 1; },
+      flushSync: () => { flushes += 1; },
+      windowTarget: nativeGlobal,
+      documentTarget: null,
+      appState: null,
+    });
+  });
+  assert.doesNotThrow(() => uninstall?.());
+  assert.equal(flushes, 0);
+});
