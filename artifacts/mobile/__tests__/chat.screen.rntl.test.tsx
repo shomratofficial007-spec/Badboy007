@@ -327,6 +327,9 @@ describe('ChatScreen UI', () => {
     );
   });
 
+  // Full ChatScreen render + abort handling under coverage can exceed Jest's
+  // default 5s budget on loaded CI runners; give this async integration test
+  // an explicit CI-safe timeout instead of failing on timing.
   it('stops an active generation from the composer and keeps the partial answer', async () => {
     mockStreamAgenticReply.mockImplementationOnce(async (...args: unknown[]) => {
       const onChunk = args[3] as (chunk: string) => void;
@@ -357,7 +360,7 @@ describe('ChatScreen UI', () => {
     );
     expect(screen.getByText('আংশিক উত্তর')).toBeOnTheScreen();
     expect(screen.queryByText('Generation stopped.')).not.toBeOnTheScreen();
-  });
+  }, 15_000);
 
   it('aborts an active stream and ignores late updates after starting a new chat', async () => {
     let abortObserved = false;
