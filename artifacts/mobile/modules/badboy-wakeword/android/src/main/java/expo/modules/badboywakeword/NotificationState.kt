@@ -35,4 +35,16 @@ internal object NotificationState {
     if (flags.wakeWordRunning) add(ForegroundKind.MICROPHONE)
     if (flags.terminalRunning) add(ForegroundKind.SPECIAL_USE)
   }
+
+  /**
+   * Applies a notification "Exit" action to the persisted flags. Stopping wake
+   * listening clears wakeWordRunning, which also clears the boot-restore flag
+   * in CombinedServiceState.
+   */
+  fun afterStopAction(flags: CombinedFlags, action: String?): CombinedFlags = when (action) {
+    BadboyWakeWordService.ACTION_STOP_TERMINAL -> flags.copy(terminalRunning = false)
+    BadboyWakeWordService.ACTION_STOP_WAKE -> flags.copy(wakeWordRunning = false)
+    BadboyWakeWordService.ACTION_STOP_ALL -> STOPPED
+    else -> flags
+  }
 }

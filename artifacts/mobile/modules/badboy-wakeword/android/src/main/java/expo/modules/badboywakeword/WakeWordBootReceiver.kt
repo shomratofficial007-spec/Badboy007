@@ -30,7 +30,16 @@ class WakeWordBootReceiver : BroadcastReceiver() {
     }
     if (Build.VERSION.SDK_INT < 26) return
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    if (!prefs.getBoolean(PREF_ENABLED, false)) return
+    // CombinedServiceState is the source of truth for whether the user still
+    // has wake listening enabled. A notification "Exit" action or a wake
+    // trigger clears wakeWordRunning there, so a stale legacy PREF_ENABLED
+    // must not restart listening after a reboot.
+    if (!CombinedServiceState.load(context).wakeWordRunning) {
+      if (prefs.getBoolean(PREF_ENABLED, false)) {
+        prefs.edit().putBoolean(PREF_ENABLED, false).apply()
+      }
+      return
+    }
     if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
       BadboyWakeWordBridge.update("error", false, "Microphone permission is required to start Hey Badboy.")
       return

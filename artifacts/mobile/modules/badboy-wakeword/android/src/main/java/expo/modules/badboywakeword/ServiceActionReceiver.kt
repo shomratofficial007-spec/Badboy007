@@ -14,12 +14,7 @@ class ServiceActionReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context?, intent: Intent?) {
     val appContext = context ?: return
     val saved = CombinedServiceState.load(appContext)
-    val updated = when (intent?.action) {
-      BadboyWakeWordService.ACTION_STOP_TERMINAL -> saved.copy(terminalRunning = false)
-      BadboyWakeWordService.ACTION_STOP_WAKE -> saved.copy(wakeWordRunning = false)
-      BadboyWakeWordService.ACTION_STOP_ALL -> NotificationState.STOPPED
-      else -> saved
-    }
+    val updated = NotificationState.afterStopAction(saved, intent?.action)
     CombinedServiceState.save(appContext, updated)
     BadboyWakeWordBridge.terminalUpdated(updated)
 

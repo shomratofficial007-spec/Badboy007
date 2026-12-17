@@ -43,6 +43,10 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    outputs:
+      # Only 'true' when the APK was verified against the configured release
+      # keystore. Publish-release refuses to publish a debug-signed APK.
+      release_signed: ${{ steps.signature.outputs.release_signed || 'false' }}
     env:
       ANDROID_HOME: ${{ github.workspace }}/.android-sdk
       ANDROID_SDK_ROOT: ${{ github.workspace }}/.android-sdk
@@ -51,10 +55,10 @@ jobs:
       EXPO_PUBLIC_DOMAIN: ${{ vars.API_DOMAIN || 'badboy-vs-versel-ai.shomratofficial007.workers.dev' }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           package-manager-cache: false
@@ -70,7 +74,7 @@ jobs:
           pnpm --version
 
       - name: Set up Java 17
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '17'
@@ -132,12 +136,52 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
+      # Release signing is opt-in and never exposed to pull_request builds:
+      # same-repository PRs can receive repository secrets, so only main pushes
+      # and Owner-triggered workflow_dispatch runs may use the release key.
+      # Without the four secrets the build still succeeds with the debug
+      # signing config (useful for testing) but the publish-release job refuses
+      # to publish a debug-signed APK.
+      - name: Prepare release signing keystore
+        id: signing
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] \
+            || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] \
+            || [ -z "$ANDROID_KEY_ALIAS" ] \
+            || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Release signing secrets are not configured; this APK will be debug-signed and cannot be published as a release."
+            exit 0
+          fi
+          KEYSTORE_PATH="$RUNNER_TEMP/badboy-release.keystore"
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          test -s "$KEYSTORE_PATH"
+          {
+            echo "keystore_path=$KEYSTORE_PATH"
+            echo "configured=true"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH"
+            echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
+            echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS"
+            echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
       - name: Generate native Android project
         working-directory: artifacts/mobile
         run: pnpm exec expo prebuild --platform android --no-install --non-interactive
 
       - name: Cache Gradle plugin and dependency downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.gradle/caches/modules-2/files-2.1
@@ -331,16 +375,44 @@ jobs:
           echo "Gradle release build failed after 3 attempts. See the first dependency-resolution error above."
           exit 1
 
+      - name: Verify release APK signature
+        id: signature
+        if: steps.signing.outputs.configured == 'true'
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          APK="artifacts/mobile/android/app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$APKSIGNER" verify --print-certs "$APK" | tee apksigner.txt
+          ACTUAL="$(grep -m1 'certificate SHA-256 digest:' apksigner.txt | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')"
+          EXPECTED="$(keytool -list -v -keystore "$ANDROID_KEYSTORE_PATH" -alias "$ANDROID_KEY_ALIAS" -storepass:env ANDROID_KEYSTORE_PASSWORD | grep -m1 'SHA256:' | awk '{print $2}' | tr -d ':' | tr 'A-F' 'a-f')"
+          if [ -z "$ACTUAL" ] || [ -z "$EXPECTED" ] || [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "::error::Release APK signature does not match the configured release keystore."
+            exit 1
+          fi
+          echo "Verified release APK certificate SHA-256: $ACTUAL"
+          echo "release_signed=true" >> "$GITHUB_OUTPUT"
+
       - name: Verify release APK exists
         run: test -s artifacts/mobile/android/app/build/outputs/apk/release/app-release.apk
 
       - name: Upload APK artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: badboy-ai-release-apk
           path: artifacts/mobile/android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Remove temporary signing keystore
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/badboy-release.keystore"
 
   publish-release:
     name: Publish release APK (Owner-triggered)
@@ -352,6 +424,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Require release-signed APK
+        if: needs.build-apk.outputs.release_signed != 'true'
+        shell: bash
+        run: |
+          echo "::error::Refusing to publish: the APK was not signed with the configured release keystore. Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD repository secrets first."
+          exit 1
+
       - name: Validate release tag
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
@@ -364,7 +443,7 @@ jobs:
           fi
 
       - name: Download release APK
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: badboy-ai-release-apk
           path: release-assets

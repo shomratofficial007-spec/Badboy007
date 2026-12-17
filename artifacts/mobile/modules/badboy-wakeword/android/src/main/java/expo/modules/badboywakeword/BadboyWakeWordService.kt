@@ -46,11 +46,7 @@ class BadboyWakeWordService : Service() {
    val action=intent?.action
    val saved=CombinedServiceState.load(this)
    if(action==ACTION_STOP_TERMINAL||action==ACTION_STOP_WAKE||action==ACTION_STOP_ALL){
-    val updated=when(action){
-     ACTION_STOP_TERMINAL->saved.copy(terminalRunning=false)
-     ACTION_STOP_WAKE->saved.copy(wakeWordRunning=false)
-     else->NotificationState.STOPPED
-    }
+    val updated=NotificationState.afterStopAction(saved,action)
     CombinedServiceState.save(this,updated)
     if(action!=ACTION_STOP_TERMINAL)stopWakeWorker()
     BadboyWakeWordBridge.terminalUpdated(updated)

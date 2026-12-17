@@ -51,4 +51,31 @@ class NotificationStateTest {
     assertEquals(emptyList<NotificationState.ActionKind>(), NotificationState.actions(none))
     assertEquals(emptySet<NotificationState.ForegroundKind>(), NotificationState.foregroundKinds(none))
   }
+
+  @Test
+  fun notificationStopWakeActionClearsWakeFlagForBootRestore() {
+    val both = flags(wake = true, terminal = true)
+    val updated = NotificationState.afterStopAction(both, BadboyWakeWordService.ACTION_STOP_WAKE)
+    assertEquals(flags(wake = false, terminal = true), updated)
+  }
+
+  @Test
+  fun notificationStopTerminalActionKeepsWakeRunning() {
+    val both = flags(wake = true, terminal = true)
+    val updated = NotificationState.afterStopAction(both, BadboyWakeWordService.ACTION_STOP_TERMINAL)
+    assertEquals(flags(wake = true, terminal = false), updated)
+  }
+
+  @Test
+  fun notificationStopAllActionClearsBothFlags() {
+    val both = flags(wake = true, terminal = true)
+    assertEquals(NotificationState.STOPPED, NotificationState.afterStopAction(both, BadboyWakeWordService.ACTION_STOP_ALL))
+  }
+
+  @Test
+  fun unknownActionKeepsFlagsUnchanged() {
+    val both = flags(wake = true, terminal = true)
+    assertEquals(both, NotificationState.afterStopAction(both, "unknown"))
+    assertEquals(both, NotificationState.afterStopAction(both, null))
+  }
 }

@@ -1,24 +1,11 @@
 # Mobile checks are a required status check on main (ruleset "main n").
-# Docs-only PRs still need this workflow to REPORT on the head commit, so
-# path-filtered skips block merging — touching this file re-triggers it.
+# Every PR must report this check, so the pull_request trigger intentionally has
+# no path filter: docs-only PRs still need the check on the head commit.
 name: Mobile checks
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
-    paths:
-      - "artifacts/mobile/**"
-      - ".github/workflows/android-apk.yml"
-      - "artifacts/mobile/eas.json"
-      - "artifacts/mobile/app.json"
-      - "functions/**"
-      - "wrangler.json"
-      - "artifacts/mobile/wrangler.json"
-      - "lib/**"
-      - "package.json"
-      - "pnpm-lock.yaml"
-      - "pnpm-workspace.yaml"
-      - ".github/workflows/mobile-checks.yml"
   push:
     branches: [main]
     paths:
@@ -43,13 +30,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Set up pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 10.8.1
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: pnpm
