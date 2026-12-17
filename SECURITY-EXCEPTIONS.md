@@ -16,6 +16,14 @@
 - Review conclusion: keep the locked versions until upstream ships the compatible upgrade; re-check on every dependency update. Any other advisory — including future `css-what` advisories beyond the three IDs above — still fails Dependency Review.
 - Removal condition: delete this entry (and the workflow allowlist) as soon as the lockfile no longer resolves `css-what < 8.1.0`.
 
+## Resolved: vite 7.3.7 — GHSA-p4f5-76q4-ffq7
+
+- Status: **fixed 2026-12-16; no exception needed**
+- Advisory: critical, affects `vite >=7.0.0 <7.3.8`; patched in `vite@7.3.8`.
+- Dependency path: build/test tooling — catalog `vite` used by `artifacts/mockup-sandbox` (along with its `@tailwindcss/vite` / `@vitejs/plugin-react` peers), plus the root `vitest` toolchain (peer/dependency resolution). Not shipped in the APK or Worker bundle.
+- Fix: catalog specifier bumped to `^7.3.8` (workspace importers keep `specifier: 'catalog:'` in the lockfile) and a scoped `vitest>vite: "^7.3.8"` override added to `package.json` and `pnpm-workspace.yaml` so the transitive `vitest` resolution cannot stay on 7.3.7; `pnpm-lock.yaml` resolves every `vite` entry to 7.3.8.
+- Verification: `pnpm audit --json` reports only the 25 allowlisted `tar` advisories and 3 allowlisted `css-what` advisories; the `vite` advisory is gone.
+
 ## Historical: GHSA-gcqx-w48m-w2h4 — deepmerge 4.3.1
 
 - Status: **withdrawn; allowlist removed from Dependency Review**
