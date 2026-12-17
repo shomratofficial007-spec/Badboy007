@@ -142,9 +142,9 @@ describe("release APK signing plumbing", () => {
     expect(source).toContain("ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}");
   });
 
-  it("never exposes the release keystore to pull_request builds", () => {
+  it("never exposes the release keystore to pull_request or non-main builds", () => {
     expect(source).toMatch(
-      /- name: Prepare release signing keystore\n\s+id: signing\n\s+if: github\.event_name != 'pull_request'/
+      /- name: Prepare release signing keystore\n\s+id: signing\n\s+if: github\.ref == 'refs\/heads\/main' && github\.event_name != 'pull_request'/
     );
   });
 
