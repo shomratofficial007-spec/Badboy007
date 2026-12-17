@@ -73,6 +73,38 @@ class NotificationStateTest {
   }
 
   @Test
+  fun explicitStartWakeEnablesOnlyWakeAndPreservesTerminal() {
+    val terminalOnly = flags(wake = false, terminal = true)
+    assertEquals(
+      flags(wake = true, terminal = true),
+      NotificationState.desiredFlags(terminalOnly, BadboyWakeWordService.ACTION_START_WAKE),
+    )
+  }
+
+  @Test
+  fun explicitStartTerminalEnablesOnlyTerminalAndPreservesWake() {
+    val wakeOnly = flags(wake = true, terminal = false)
+    assertEquals(
+      flags(wake = true, terminal = true),
+      NotificationState.desiredFlags(wakeOnly, BadboyWakeWordService.ACTION_START_TERMINAL),
+    )
+  }
+
+  @Test
+  fun restoreAndStickyRestartReproduceSavedFlagsExactly() {
+    val terminalOnly = flags(wake = false, terminal = true)
+    assertEquals(
+      terminalOnly,
+      NotificationState.desiredFlags(terminalOnly, BadboyWakeWordService.ACTION_RESTORE_STATE),
+    )
+    assertEquals(terminalOnly, NotificationState.desiredFlags(terminalOnly, null))
+    assertEquals(
+      NotificationState.STOPPED,
+      NotificationState.desiredFlags(NotificationState.STOPPED, null),
+    )
+  }
+
+  @Test
   fun unknownActionKeepsFlagsUnchanged() {
     val both = flags(wake = true, terminal = true)
     assertEquals(both, NotificationState.afterStopAction(both, "unknown"))

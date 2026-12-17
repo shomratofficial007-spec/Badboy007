@@ -2,9 +2,9 @@ name: Deploy to Cloudflare Workers
 
 # Production deploys are Owner-only: this workflow never runs automatically on
 # push. Trigger it manually from the Actions tab (workflow_dispatch) on main.
-# The job targets the `production` GitHub Environment so a required-reviewer
-# protection rule (Settings -> Environments -> production) can be added
-# without editing this file.
+# The job targets the `production` GitHub Environment, whose required-reviewer
+# and protected-branch protection rules gate deployment so manual dispatch
+# alone cannot deploy without Owner approval.
 on:
   workflow_dispatch:
 

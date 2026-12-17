@@ -82,3 +82,22 @@ test("plugin is a no-op when no release keystore is configured", () => {
     if (previous !== undefined) process.env.ANDROID_KEYSTORE_PATH = previous;
   }
 });
+
+test("plugin registers the appBuildGradle mod when a release keystore is configured", async () => {
+  const previous = process.env.ANDROID_KEYSTORE_PATH;
+  process.env.ANDROID_KEYSTORE_PATH = "/tmp/badboy-release.keystore";
+  try {
+    const config = { name: "badboy", slug: "badboy" };
+    const result = withAndroidReleaseSigning(config);
+    const mod = result.mods?.android?.appBuildGradle;
+    assert.equal(typeof mod, "function");
+    const patched = await mod({
+      modRequest: {},
+      modResults: { contents: buildGradleTemplate },
+    });
+    assert.match(patched.modResults.contents, /signingConfig signingConfigs\.release/);
+  } finally {
+    if (previous !== undefined) process.env.ANDROID_KEYSTORE_PATH = previous;
+    else delete process.env.ANDROID_KEYSTORE_PATH;
+  }
+});

@@ -30,5 +30,12 @@ class ServiceActionReceiver : BroadcastReceiver() {
     } else {
       appContext.stopService(serviceIntent)
     }
+
+    // The loopback Node terminal server lives outside this Android service, so
+    // a notification Exit must also ask it to shut down even when no UI exists.
+    if (saved.terminalRunning && !updated.terminalRunning) {
+      val pendingResult = goAsync()
+      TerminalServerControl.shutdownAsync(appContext) { pendingResult.finish() }
+    }
   }
 }

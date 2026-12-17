@@ -52,12 +52,14 @@ jobs:
           --reporter=lcov
           --reporter=text
           --all
+          --extension=.js
           --extension=.ts
           --extension=.tsx
           --include='functions/**/*.ts'
           --include='lib/**/*.ts'
           --include='artifacts/mobile/**/*.ts'
           --include='artifacts/mobile/**/*.tsx'
+          --include='artifacts/mobile/plugins/**/*.js'
           --exclude='**/*.test.ts'
           --exclude='**/*.d.ts'
           --exclude='**/*.spec.ts'

@@ -97,6 +97,8 @@ class BadboyWakeWordModule : Module() {
         val updated = saved.copy(terminalRunning = false)
         CombinedServiceState.save(context, updated)
         BadboyWakeWordBridge.terminalUpdated(updated)
+        // Same native loopback shutdown path used by the notification Exit.
+        TerminalServerControl.shutdownAsync(context)
         if (updated.wakeWordRunning || saved.terminalRunning) {
           val intent = Intent(context, BadboyWakeWordService::class.java)
             .setAction(BadboyWakeWordService.ACTION_STOP_TERMINAL)

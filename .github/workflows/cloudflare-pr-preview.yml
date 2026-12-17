@@ -105,6 +105,11 @@ jobs:
           with open("wrangler.preview.json", "w", encoding="utf-8") as out:
               json.dump(config, out, indent=2)
           PY
+          # Apply pending migrations to the dedicated preview D1 before deploy
+          # so a fresh preview database has the tables the Worker expects.
+          # Only the preview database ID and preview credentials are used.
+          pnpm exec wrangler d1 migrations apply badboy-agent-db \
+            --remote --config wrangler.preview.json 2>&1 | tee migrations.log
           pnpm exec wrangler deploy --config wrangler.preview.json 2>&1 | tee deploy.log
           PREVIEW_URL="$(grep -Eo 'https://[^ ]+\.workers\.dev' deploy.log | tail -n 1)"
           if [ -z "$PREVIEW_URL" ]; then
@@ -172,6 +177,27 @@ jobs:
           fi
           echo "configured=true" >> "$GITHUB_OUTPUT"
 
+      - name: Checkout PR
+        if: steps.creds.outputs.configured == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up pnpm
+        if: steps.creds.outputs.configured == 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10.8.1
+
+      - name: Set up Node.js
+        if: steps.creds.outputs.configured == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        if: steps.creds.outputs.configured == 'true'
+        run: pnpm install --frozen-lockfile
+
       - name: Delete preview Worker
         if: steps.creds.outputs.configured == 'true'
         env:
@@ -180,6 +206,8 @@ jobs:
           PREVIEW_WORKER_NAME: badboy-vs-versel-ai-pr-${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          if ! npx --yes --package=wrangler@4.162.0 -- wrangler delete --name "$PREVIEW_WORKER_NAME" --force; then
+          # Use the workspace-pinned Wrangler so pnpm overrides (ws, undici)
+          # apply to the cleanup command, matching the deploy job.
+          if ! pnpm exec wrangler delete --name "$PREVIEW_WORKER_NAME" --force; then
             echo "::notice::Preview Worker $PREVIEW_WORKER_NAME could not be deleted (it may not have been deployed)."
           fi

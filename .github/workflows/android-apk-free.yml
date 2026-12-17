@@ -422,6 +422,9 @@ jobs:
     # input, so publishing there would fail tag validation and bypass owner approval.
     if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
     runs-on: ubuntu-24.04
+    # The production Environment requires Owner review and allows only
+    # protected branches, so a manual dispatch alone cannot publish a release.
+    environment: production
     permissions:
       contents: write
     steps:

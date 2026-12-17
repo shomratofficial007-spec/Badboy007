@@ -47,6 +47,17 @@ describe("PR preview isolation", () => {
     expect(source).toContain("github.event.action == 'closed'");
     expect(source).toContain("wrangler delete --name");
   });
+
+  it("applies preview D1 migrations before deploy and uses the workspace-pinned wrangler for cleanup", () => {
+    const migrateIndex = source.indexOf("wrangler d1 migrations apply badboy-agent-db");
+    const deployIndex = source.indexOf("wrangler deploy --config wrangler.preview.json");
+    expect(migrateIndex).toBeGreaterThan(-1);
+    expect(deployIndex).toBeGreaterThan(migrateIndex);
+    expect(source).toContain("--remote --config wrangler.preview.json");
+    expect(source).not.toContain("npx --yes --package=wrangler");
+    expect(source).toContain("pnpm install --frozen-lockfile");
+    expect(source).toContain("pnpm exec wrangler delete --name");
+  });
 });
 
 describe("production deploy approval gate", () => {
@@ -162,6 +173,17 @@ describe("release APK signing plumbing", () => {
     const appJson = JSON.parse(read("artifacts/mobile/app.json"));
     expect(appJson.expo.plugins).toContain("./plugins/with-android-release-signing");
   });
+
+  it("gates publish-release behind the production environment approval rule", () => {
+    const publishSection = source.slice(source.indexOf("  publish-release:"));
+    expect(publishSection).toContain("environment: production");
+  });
+
+  it("includes the release signing plugin JavaScript in Sonar LCOV coverage", () => {
+    const sonar = workflow("sonarcloud.yml");
+    expect(sonar).toContain("--extension=.js");
+    expect(sonar).toContain("--include='artifacts/mobile/plugins/**/*.js'");
+  });
 });
 
 describe("Android wake-word hardening", () => {
@@ -176,6 +198,18 @@ describe("Android wake-word hardening", () => {
   );
   const module = read(
     "artifacts/mobile/modules/badboy-wakeword/android/src/main/java/expo/modules/badboywakeword/BadboyWakeWordModule.kt",
+  );
+  const service = read(
+    "artifacts/mobile/modules/badboy-wakeword/android/src/main/java/expo/modules/badboywakeword/BadboyWakeWordService.kt",
+  );
+  const receiver = read(
+    "artifacts/mobile/modules/badboy-wakeword/android/src/main/java/expo/modules/badboywakeword/ServiceActionReceiver.kt",
+  );
+  const notificationState = read(
+    "artifacts/mobile/modules/badboy-wakeword/android/src/main/java/expo/modules/badboywakeword/NotificationState.kt",
+  );
+  const terminalControl = read(
+    "artifacts/mobile/modules/badboy-wakeword/android/src/main/java/expo/modules/badboywakeword/TerminalServerControl.kt",
   );
 
   it("declares the notification Exit action receiver as app-private", () => {
@@ -203,5 +237,23 @@ describe("Android wake-word hardening", () => {
     const stopBlock = module.slice(module.indexOf('AsyncFunction("stop")'));
     expect(stopBlock).toContain("CombinedServiceState.load(context).copy(wakeWordRunning = false)");
     expect(stopBlock).toContain("CombinedServiceState.save(context, updated)");
+  });
+
+  it("restores both saved flags on task removal and sticky restarts instead of forcing wake", () => {
+    expect(notificationState).toContain("fun desiredFlags(saved: CombinedFlags, action: String?)");
+    expect(service).toContain("NotificationState.desiredFlags(saved,action)");
+    expect(service).toContain("ACTION_RESTORE_STATE");
+    expect(service).toMatch(/onTaskRemoved[\s\S]*setAction\(ACTION_RESTORE_STATE\)/);
+    expect(service).not.toMatch(/onTaskRemoved[\s\S]*setAction\(ACTION_START_WAKE\)/);
+  });
+
+  it("shuts down the loopback terminal server from notification Exit without UI", () => {
+    expect(receiver).toContain("TerminalServerControl.shutdownAsync(appContext)");
+    expect(receiver).toContain("saved.terminalRunning && !updated.terminalRunning");
+    expect(module).toContain("TerminalServerControl.shutdownAsync(context)");
+    expect(terminalControl).toContain("http://127.0.0.1:3000/shutdown");
+    expect(terminalControl).toContain("x-badboy-terminal-token");
+    expect(terminalControl).toContain('getString(TOKEN_KEY, null)');
+    expect(terminalControl).toContain('requestMethod = "POST"');
   });
 });
