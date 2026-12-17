@@ -13,6 +13,23 @@ import {
 } from "./api/developerAgent.ts";
 
 const TEST_OWNER_TOKEN = "a".repeat(43);
+const realSetTimeout = globalThis.setTimeout;
+const realDateNow = Date.now.bind(Date);
+
+// Wait with a real timer so node:test mock timers cannot freeze the wait and
+// async request authentication/body parsing always gets real event-loop turns.
+// Fixed setImmediate spin counts are too short under CI CPU load.
+async function waitForCondition(
+  predicate: () => boolean,
+  message: string,
+  timeoutMs = 10_000,
+): Promise<void> {
+  const deadline = realDateNow() + timeoutMs;
+  while (!predicate()) {
+    if (realDateNow() >= deadline) assert.fail(message);
+    await new Promise<void>((resolve) => realSetTimeout(resolve, 1));
+  }
+}
 
 function withTestOwner(context: any) {
   const headers = new Headers(context.request.headers);
@@ -685,14 +702,6 @@ test("onRequestPost - transcribe shares one total provider budget and times out 
       });
     }) as typeof globalThis.fetch;
 
-    const flush = async () => {
-      for (let turn = 0; turn < 5; turn += 1) {
-        await Promise.resolve();
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      }
-      await Promise.resolve();
-    };
-
     const pending = onRequestPost({
       request: new Request("https://example.com/api/assistant/transcribe", {
         method: "POST",
@@ -711,13 +720,13 @@ test("onRequestPost - transcribe shares one total provider budget and times out 
       },
     } as any);
 
-    await flush();
-    assert.strictEqual(fetchCalls, 1, "Gemini-first attempt starts immediately");
+    await waitForCondition(() => fetchCalls === 1, "Gemini-first attempt starts immediately");
     mock.timers.tick(30_000);
-    await flush();
-    assert.strictEqual(fetchCalls, 2, "one Groq fallback still starts inside the shared budget");
+    await waitForCondition(
+      () => fetchCalls === 2,
+      "one Groq fallback still starts inside the shared budget",
+    );
     mock.timers.tick(15_000);
-    await flush();
 
     const response = await pending;
     assert.strictEqual(response.status, 504);
@@ -751,14 +760,6 @@ test("onRequestPost - transcribe reports 504 when a provider attempt times out w
       });
     }) as typeof globalThis.fetch;
 
-    const waitUntil = async (predicate: () => boolean, message: string) => {
-      for (let attempt = 0; attempt < 500; attempt += 1) {
-        if (predicate()) return;
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      }
-      assert.fail(message);
-    };
-
     const pending = onRequestPost({
       request: new Request("https://example.com/api/assistant/transcribe", {
         method: "POST",
@@ -772,7 +773,7 @@ test("onRequestPost - transcribe reports 504 when a provider attempt times out w
       env: { GROQ_API_KEY: "groq-1" },
     } as any);
 
-    await waitUntil(() => fetchCalls === 1, "the single Groq attempt starts immediately");
+    await waitForCondition(() => fetchCalls === 1, "the single Groq attempt starts immediately");
     mock.timers.tick(30_000);
 
     const response = await pending;
@@ -834,14 +835,6 @@ test("onRequestPost - transcribe counts slow audio upload against the shared bud
       },
     });
 
-    const waitUntil = async (predicate: () => boolean, message: string) => {
-      for (let attempt = 0; attempt < 2000; attempt += 1) {
-        if (predicate()) return;
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      }
-      assert.fail(message);
-    };
-
     const pending = handleApiRequest(request, {
       GROQ_API_KEY: "groq-1",
       BADBOY_OWNER_TOKEN: TEST_OWNER_TOKEN,
@@ -850,7 +843,7 @@ test("onRequestPost - transcribe counts slow audio upload against the shared bud
     // The handler computes its deadline before it first touches request.body.
     // Wait until that body read starts (and blocks on the gate), then consume
     // the whole budget before letting the upload finish.
-    await waitUntil(() => bodyReadStarted, "the handler starts reading the audio upload");
+    await waitForCondition(() => bodyReadStarted, "the handler starts reading the audio upload");
     mock.timers.tick(45_000);
     releaseBody();
 
