@@ -682,3 +682,122 @@ test('native transcript selection prefers the highest-confidence Bengali alterna
     { transcript: 'দ্বিতীয় বিকল্প' },
   ]), 'প্রথম বিকল্প');
 });
+
+test('stopped live conversation does not restart continuous recognition after an error or end', async () => {
+  reset();
+  const voice = await voicePromise;
+  let active = true;
+  const errors: string[] = [];
+  let done = 0;
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const cancel = voice.dictateOnce({
+      lang: 'bn-BD',
+      continuous: true,
+      shouldContinue: () => active,
+      onTranscript: () => {},
+      onError: (error) => errors.push(error ?? ''),
+      onDone: () => { done += 1; },
+    });
+    for (let attempt = 0; attempt < 20 && startCalls().length === 0; attempt += 1) {
+      await flush();
+    }
+    assert.equal(startCalls().length, 1);
+
+    // Session inactive before the provider error arrives: no restart.
+    active = false;
+    listeners.get('error')?.({ error: 'no-speech' });
+    mock.timers.tick(500);
+    await flush();
+    assert.equal(startCalls().length, 1);
+    assert.deepEqual(errors, []);
+    assert.equal(done, 1);
+    cancel();
+  } finally {
+    mock.timers.reset();
+  }
+
+  reset();
+  let activeSecond = true;
+  let doneSecond = 0;
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const cancel = voice.dictateOnce({
+      lang: 'bn-BD',
+      continuous: true,
+      shouldContinue: () => activeSecond,
+      onTranscript: () => {},
+      onError: () => {},
+      onDone: () => { doneSecond += 1; },
+    });
+    for (let attempt = 0; attempt < 20 && startCalls().length === 0; attempt += 1) {
+      await flush();
+    }
+    // End schedules a restart, but Stop happens before the 350ms timer fires.
+    listeners.get('end')?.();
+    activeSecond = false;
+    mock.timers.tick(350);
+    await flush();
+    assert.equal(startCalls().length, 1);
+    assert.equal(doneSecond, 1);
+    cancel();
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('live continuous recognition still restarts while the session remains active', async () => {
+  reset();
+  const voice = await voicePromise;
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const cancel = voice.dictateOnce({
+      lang: 'bn-BD',
+      continuous: true,
+      shouldContinue: () => true,
+      onTranscript: () => {},
+      onError: () => {},
+    });
+    for (let attempt = 0; attempt < 20 && startCalls().length === 0; attempt += 1) {
+      await flush();
+    }
+    assert.equal(startCalls().length, 1);
+    listeners.get('error')?.({ error: 'no-speech' });
+    mock.timers.tick(350);
+    await flush();
+    assert.equal(startCalls().length, 2);
+    cancel();
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('a stopped session cancels a pending provider fallback retry', async () => {
+  reset();
+  const voice = await voicePromise;
+  let active = true;
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const cancel = voice.dictateOnce({
+      lang: 'bn-BD',
+      shouldContinue: () => active,
+      onTranscript: () => {},
+      onError: () => {},
+    });
+    for (let attempt = 0; attempt < 20 && startCalls().length === 0; attempt += 1) {
+      await flush();
+    }
+    assert.equal(startCalls().length, 1);
+    supportedLocales = ['en-US', 'bn'];
+    localesByPackage['com.google.android.as'] = { locales: ['bn-BD'], installedLocales: [] };
+    // First locale error schedules a 300ms provider retry; Stop lands first.
+    listeners.get('error')?.({ error: 'language-not-supported' });
+    active = false;
+    mock.timers.tick(400);
+    await flush();
+    assert.equal(startCalls().length, 1);
+    cancel();
+  } finally {
+    mock.timers.reset();
+  }
+});
