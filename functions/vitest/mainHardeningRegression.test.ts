@@ -102,8 +102,10 @@ describe("PR preview isolation", () => {
   it("cleans up the preview Worker and every per-PR D1 database revision via API when the PR closes", () => {
     expect(source).toContain("github.event.action == 'closed'");
     const cleanup = source.slice(source.indexOf("  cleanup:"));
-    // Job-level least-privilege permissions for the cleanup job.
-    expect(cleanup).toContain("permissions:\n      contents: read\n      pull-requests: write");
+    // Cleanup makes no GitHub API calls (Cloudflare API only, no checkout),
+    // so it must run with an empty permission set, not contents/pull-requests.
+    expect(cleanup).toContain("permissions: {}");
+    expect(cleanup).not.toContain("uses: actions/github-script");
     expect(cleanup).toContain('api("DELETE", f"/workers/scripts/{worker_name}")');
     expect(cleanup).toContain('api("DELETE", f"/d1/database/{database_uuid}")');
     expect(cleanup).toContain("badboy-agent-db-pr-${{ github.event.pull_request.number }}");

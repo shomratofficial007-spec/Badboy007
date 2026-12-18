@@ -345,11 +345,11 @@ jobs:
 
   cleanup:
     name: Remove Badboy PR preview Worker
-    # Job-level least privilege: cleanup only needs to read sources (none are
-    # checked out) and update the PR conversation when removing leftovers.
-    permissions:
-      contents: read
-      pull-requests: write
+    # This job makes no GitHub API calls and performs no checkout: it only
+    # calls the Cloudflare API with the preview-only token. It therefore gets
+    # no token permissions at all (the preview job above still needs
+    # pull-requests: write for its github-script PR comment).
+    permissions: {}
     # Preview Worker and every per-PR D1 database revision are deleted when the
     # PR closes or merges.
     if: >-
