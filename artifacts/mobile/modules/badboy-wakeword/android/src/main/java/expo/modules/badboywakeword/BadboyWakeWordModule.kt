@@ -33,6 +33,9 @@ class BadboyWakeWordModule : Module() {
       val context = appContext.reactContext
       if (context != null) BadboyWakeWordBridge.combinedStatus(context) else BadboyWakeWordBridge.status()
     }
+    Function("setPlaybackActive") { active: Boolean ->
+      BadboyWakeWordBridge.playbackGate.setPlaybackActive(active)
+    }
     AsyncFunction("getCombinedStatus") {
       val context = appContext.reactContext ?: throw IllegalStateException("Android context unavailable")
       BadboyWakeWordBridge.combinedStatus(context)
@@ -198,6 +201,9 @@ class BadboyWakeWordModule : Module() {
 
 internal object BadboyWakeWordBridge {
   @Volatile var emit: ((String, Bundle) -> Unit)? = null
+  // Shared by the module (JS thread) and service (detector thread) so TTS
+  // playback pauses wake inference in the same process.
+  val playbackGate = WakeWordPlaybackGate { android.os.SystemClock.elapsedRealtime() }
   @Volatile var state = "stopped"
   @Volatile var loaded = false
   @Volatile var wakeRunning = false

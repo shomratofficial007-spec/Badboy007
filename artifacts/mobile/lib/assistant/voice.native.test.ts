@@ -26,6 +26,7 @@ let nativeStopCount = 0;
 let stopEmitsError = false;
 let abortEmitsError = false;
 let hangStart = false;
+const wakePlaybackCalls: boolean[] = [];
 
 const nativeModule = {
   isRecognitionAvailable: () => true,
@@ -91,6 +92,17 @@ mock.module('expo-speech', {
     stop: () => { nativeStopCount += 1; },
   },
 });
+mock.module('expo-modules-core', {
+  namedExports: {
+    requireNativeModule: (name: string) => {
+      if (name !== 'BadboyWakeWord') throw new Error(`Unexpected native module: ${name}`);
+      return {
+        isSupported: () => true,
+        setPlaybackActive: (active: boolean) => { wakePlaybackCalls.push(active); },
+      };
+    },
+  },
+});
 mock.module('./api', {
   namedExports: {
     requestSpeech: async () => { throw new Error('No verified cloud TTS voice for this locale.'); },
@@ -124,6 +136,7 @@ function reset() {
   stopEmitsError = false;
   abortEmitsError = false;
   hangStart = false;
+  wakePlaybackCalls.length = 0;
 }
 function startCalls() {
   return calls.filter((call) => call.name === 'start');
@@ -589,6 +602,71 @@ test('a new utterance settles the previous one with onStopped before it starts',
   nativeTtsOptions.onDone();
   voice.stopSpeaking();
   assert.deepEqual(events, ['first-stopped', 'second-done']);
+});
+
+test('native TTS suppresses wake-word playback detection and releases it on finish or stop', async () => {
+  reset();
+  const voice = await voicePromise;
+  const events: string[] = [];
+  assert.equal(voice.isSpeechActive(), false);
+  assert.equal(voice.speak('হ্যালো Badboy', 'bn-BD', {
+    onStopped: () => events.push('stopped'),
+  }), true);
+  await flush();
+  assert.equal(voice.isSpeechActive(), true);
+  assert.deepEqual(wakePlaybackCalls, [true]);
+
+  // Replacing an active utterance settles the old one (release) before the
+  // new utterance suppresses detection again.
+  assert.equal(voice.speak('আবার বলছি', 'bn-BD', {}), true);
+  await flush();
+  assert.equal(voice.isSpeechActive(), true);
+  assert.deepEqual(wakePlaybackCalls, [true, false, true]);
+
+  voice.stopSpeaking();
+  assert.equal(voice.isSpeechActive(), false);
+  assert.deepEqual(wakePlaybackCalls, [true, false, true, false]);
+  assert.deepEqual(events, ['stopped']);
+
+  // Stopping when nothing is playing must not emit extra suppression changes.
+  voice.stopSpeaking();
+  assert.deepEqual(wakePlaybackCalls, [true, false, true, false]);
+});
+
+test('finishing or failing native TTS releases wake-word suppression exactly once', async () => {
+  reset();
+  const voice = await voicePromise;
+  const errors: string[] = [];
+  assert.equal(voice.speak('শেষ বার্তা', 'bn-BD', {
+    onError: (error) => errors.push(String(error)),
+  }), true);
+  await flush();
+  assert.deepEqual(wakePlaybackCalls, [true]);
+  nativeTtsOptions.onDone();
+  assert.equal(voice.isSpeechActive(), false);
+  assert.deepEqual(wakePlaybackCalls, [true, false]);
+  // Late error callbacks from a settled run are ignored.
+  nativeTtsOptions.onError(new Error('late'));
+  assert.deepEqual(wakePlaybackCalls, [true, false]);
+  assert.deepEqual(errors, []);
+
+  reset();
+  assert.equal(voice.speak('ত্রুটি', 'bn-BD', {
+    onError: (error) => errors.push(String(error)),
+  }), true);
+  await flush();
+  nativeTtsOptions.onError(new Error('provider failed'));
+  assert.equal(voice.isSpeechActive(), false);
+  assert.deepEqual(wakePlaybackCalls, [true, false]);
+  assert.match(errors[0], /provider failed/);
+});
+
+test('blank native speech never toggles wake-word playback suppression', async () => {
+  reset();
+  const voice = await voicePromise;
+  voice.speak('   ', 'bn-BD', {});
+  assert.equal(voice.isSpeechActive(), false);
+  assert.deepEqual(wakePlaybackCalls, []);
 });
 
 test('native transcript selection prefers the highest-confidence Bengali alternative', async () => {

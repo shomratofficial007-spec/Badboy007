@@ -6,6 +6,7 @@
 // Text-to-speech runs through native TTS engine on mobile or browser local voices on web.
 
 import { sanitizeSpeechText } from './speechText';
+import { setWakeWordPlaybackActive } from './wakeWord';
 
 export function shouldRestartContinuousRecognition(continuous: boolean, finished: boolean, cancelRequested: boolean): boolean {
   return continuous && !finished && !cancelRequested;
@@ -1449,6 +1450,20 @@ let activeSpeechCleanup: (() => void) | null = null;
 let activeSpeechStoppedSettle: (() => void) | null = null;
 let speechRunId = 0;
 
+/** True while Badboy TTS is being fetched/played (including cloud playback). */
+export function isSpeechActive(): boolean {
+  return activeSpeechStoppedSettle !== null;
+}
+
+/** Pause native wake-word inference while TTS plays so the detector never hears its own echo. */
+function setPlaybackWakeSuppression(active: boolean): void {
+  try {
+    setWakeWordPlaybackActive(active);
+  } catch {
+    // Wake-word suppression is best-effort and must never break speech playback.
+  }
+}
+
 export function shouldStopSpeechWhenAppLeavesForeground(state: string): boolean {
   return state !== 'active';
 }
@@ -1677,6 +1692,10 @@ export function speak(
   const cloudVoiceForText = cloudVoice && getVoiceLanguageGroup(cloudVoice) === effectiveBase ? cloudVoice : null;
   const useInstalledVoice = Boolean(voiceIdentifier) && !cloudVoice && selectedBase === effectiveBase;
   stopSpeaking();
+  // Suspend native wake detection for the whole utterance (cloud fetch +
+  // playback); the native gate keeps draining AudioRecord and adds a short
+  // cooldown after release. Cleared on finish, failure or stop below.
+  setPlaybackWakeSuppression(true);
   // Speech playback must not continue unexpectedly after the app moves to
   // background — unless this is a voice-conversation turn that explicitly
   // allows background (bubble) playback.
@@ -1713,6 +1732,7 @@ export function speak(
     if (settled) return;
     settled = true;
     cleanup();
+    setPlaybackWakeSuppression(false);
     try {
       callbacks.onStopped?.();
     } catch {
@@ -1723,12 +1743,14 @@ export function speak(
     if (settled || !isCurrent()) return;
     settled = true;
     cleanup();
+    setPlaybackWakeSuppression(false);
     callbacks.onDone?.();
   };
   const fail = (error: unknown) => {
     if (settled || !isCurrent()) return;
     settled = true;
     cleanup();
+    setPlaybackWakeSuppression(false);
     callbacks.onError?.(error);
   };
   activeSpeechStoppedSettle = settleStopped;

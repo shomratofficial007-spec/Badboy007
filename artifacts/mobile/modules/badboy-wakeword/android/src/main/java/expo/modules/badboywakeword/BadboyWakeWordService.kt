@@ -246,7 +246,13 @@ class BadboyWakeWordService : Service() {
    running=true
    BadboyWakeWordBridge.update("listening",true)
    val pcm=ShortArray(hop)
+   var detectionSuppressed=false
    while(running && !stopRequested){val n=rec.read(pcm,0,hop,AudioRecord.READ_BLOCKING);if(n<=0)error("AudioRecord read failed: $n")
+    // Keep draining AudioRecord while Badboy speaks so its buffer cannot hold
+    // stale echo, but never feed playback audio into the wake-word model.
+    val suppress=BadboyWakeWordBridge.playbackGate.isSuppressed()
+    if(suppress!=detectionSuppressed){detectionSuppressed=suppress;resetDetector()}
+    if(suppress)continue
     var inputEnergy=0.0;var voiceBandEnergy=0.0
     for(i in 0 until n){var v=pcm[i]/32768f;inputEnergy+=v.toDouble()*v;filters.forEach{v=it.run(v)};voiceBandEnergy+=v.toDouble()*v;ring[pos]=v;pos=(pos+1)%size}
     filled=min(size,filled+n)
@@ -263,7 +269,12 @@ class BadboyWakeWordService : Service() {
   }
   finally{running=false;try{audio?.stop()}catch(_:Exception){};audio?.release();audio=null;releaseAudioEffects();model?.close();model=null}
  }
+ private fun resetDetector(){
+  ring.fill(0f);pos=0;filled=0;last=0L;streak=0;ema=0.0
+  filters.forEach{it.reset()}
+ }
  private fun infer(){
+  if(BadboyWakeWordBridge.playbackGate.isSuppressed()){resetDetector();return}
   val x=FloatArray(size);var peak=0f;var energy=0.0
   for(i in 0 until size){val v=ring[(pos+i)%size];x[i]=v;peak=max(peak,abs(v));energy+=v.toDouble()*v}
   if(20*log10(sqrt(energy/size).coerceAtLeast(1e-10)) < -55 || peak<1e-5f){streak=0;return}
@@ -348,4 +359,14 @@ class BadboyWakeWordService : Service() {
   if(BadboyWakeWordBridge.state!="error" && BadboyWakeWordBridge.state!="triggered")BadboyWakeWordBridge.stopped()
  }
  override fun onBind(intent:Intent?):IBinder?=null
+}
+private class Biquad(val b0:Double,val b1:Double,val b2:Double,val a1:Double,val a2:Double){
+ var x1=0.0;var x2=0.0;var y1=0.0;var y2=0.0
+ fun reset(){x1=0.0;x2=0.0;y1=0.0;y2=0.0}
+ fun run(f:Float):Float{val x=f.toDouble();val y=b0*x+b1*x1+b2*x2-a1*y1-a2*y2;x2=x1;x1=x;y2=y1;y1=y;return y.toFloat()}
+ companion object{
+  fun hp(fc:Double,q:Double,fs:Double):Biquad{val w=2*PI*fc/fs;val c=cos(w);val a=sin(w)/(2*q);val d=1+a;return Biquad((1+c)/2/d,-(1+c)/d,(1+c)/2/d,-2*c/d,(1-a)/d)}
+  fun notch(fc:Double,q:Double,fs:Double):Biquad{val w=2*PI*fc/fs;val c=cos(w);val a=sin(w)/(2*q);val d=1+a;return Biquad(1/d,-2*c/d,1/d,-2*c/d,(1-a)/d)}
+  fun lp(fc:Double,q:Double,fs:Double):Biquad{val w=2*PI*fc/fs;val c=cos(w);val a=sin(w)/(2*q);val d=1+a;return Biquad((1-c)/2/d,(1-c)/d,(1-c)/2/d,-2*c/d,(1-a)/d)}
+ }
 }

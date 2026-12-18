@@ -28,6 +28,7 @@ let getOfflineWakeWordStatus: typeof import('./wakeWord').getOfflineWakeWordStat
 let isOfflineWakeWordSupported: typeof import('./wakeWord').isOfflineWakeWordSupported;
 let startOfflineWakeWord: typeof import('./wakeWord').startOfflineWakeWord;
 let stopOfflineWakeWord: typeof import('./wakeWord').stopOfflineWakeWord;
+let setWakeWordPlaybackActive: typeof import('./wakeWord').setWakeWordPlaybackActive;
 let subscribeToWakeWord: typeof import('./wakeWord').subscribeToWakeWord;
 let getPlatformOS: typeof import('./wakeWord').getPlatformOS;
 let requestWakeWordMicrophonePermission: typeof import('./wakeWord').requestWakeWordMicrophonePermission;
@@ -57,6 +58,7 @@ before(async () => {
   isOfflineWakeWordSupported = wakeWord.isOfflineWakeWordSupported;
   startOfflineWakeWord = wakeWord.startOfflineWakeWord;
   stopOfflineWakeWord = wakeWord.stopOfflineWakeWord;
+  setWakeWordPlaybackActive = wakeWord.setWakeWordPlaybackActive;
   subscribeToWakeWord = wakeWord.subscribeToWakeWord;
   getPlatformOS = wakeWord.getPlatformOS;
   requestWakeWordMicrophonePermission = wakeWord.requestWakeWordMicrophonePermission;
@@ -77,6 +79,7 @@ function harness(platformOS = 'android', available = true, microphoneGranted = t
     start: async (options?: { threshold?: number }) => { calls.push({ method: 'start', value: options }); return listening; },
     stop: async () => { calls.push({ method: 'stop' }); return stopped; },
     clearUserStoppedWake: async () => { calls.push({ method: 'clearUserStoppedWake' }); return listening; },
+    setPlaybackActive: (active: boolean) => { calls.push({ method: 'setPlaybackActive', value: active }); },
   };
   const bridge = createWakeWordBridge({
     platformOS: () => platformOS,
@@ -299,4 +302,63 @@ test('notification permission is requested only on Android 13+ and uses the exac
   assert.equal(requested, 'android.permission.POST_NOTIFICATIONS');
   assert.equal(await requestWakeWordNotificationPermission('android', 33, { ...permissions, request: async () => 'denied' }), false);
   assert.equal(await requestWakeWordNotificationPermission('ios', 17, permissions), false);
+});
+
+test('playback activity is forwarded to the native wake detector when supported', () => {
+  const { bridge, calls } = harness();
+  bridge.setWakeWordPlaybackActive(true);
+  bridge.setWakeWordPlaybackActive(false);
+  assert.deepEqual(
+    calls.filter((call) => call.method === 'setPlaybackActive').map((call) => call.value),
+    [true, false],
+  );
+});
+
+test('playback activity is a safe no-op when the native wake module is unavailable, unsupported or fails', () => {
+  // Unsupported platform (iOS): no native module is loaded.
+  const ios = harness('ios');
+  ios.bridge.setWakeWordPlaybackActive(true);
+  assert.equal(ios.calls.some((call) => call.method === 'setPlaybackActive'), false);
+
+  // Missing native module: loadNativeModule throws, must be swallowed.
+  const missing = harness('android', false);
+  assert.doesNotThrow(() => missing.bridge.setWakeWordPlaybackActive(true));
+  assert.equal(missing.calls.some((call) => call.method === 'setPlaybackActive'), false);
+
+  // Android build below API 26 reports unsupported.
+  const unsupported = harness('android', true, true, true, false);
+  assert.doesNotThrow(() => unsupported.bridge.setWakeWordPlaybackActive(true));
+  assert.equal(unsupported.calls.some((call) => call.method === 'setPlaybackActive'), false);
+
+  // Native method throwing must not break JS speech playback.
+  const throwing = createWakeWordBridge({
+    platformOS: () => 'android',
+    loadNativeModule: () => ({
+      isSupported: () => true,
+      getStatus: async () => listening,
+      start: async () => listening,
+      stop: async () => stopped,
+      setPlaybackActive: () => { throw new Error('native failure'); },
+    }),
+    createEmitter: () => ({ addListener: () => ({ remove: () => {} }) }),
+  });
+  assert.doesNotThrow(() => throwing.setWakeWordPlaybackActive(true));
+
+  // Older native builds without the method remain compatible.
+  const legacy = createWakeWordBridge({
+    platformOS: () => 'android',
+    loadNativeModule: () => ({
+      isSupported: () => true,
+      getStatus: async () => listening,
+      start: async () => listening,
+      stop: async () => stopped,
+    }),
+    createEmitter: () => ({ addListener: () => ({ remove: () => {} }) }),
+  });
+  assert.doesNotThrow(() => legacy.setWakeWordPlaybackActive(true));
+});
+
+test('production playback suppression export stays safe when the native module is absent', () => {
+  assert.doesNotThrow(() => setWakeWordPlaybackActive(true));
+  assert.doesNotThrow(() => setWakeWordPlaybackActive(false));
 });
