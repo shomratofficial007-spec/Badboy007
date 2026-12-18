@@ -571,7 +571,7 @@ jobs:
           fi
           mkdir -p "$RUNNER_TEMP/previous-apk"
           PREVIOUS_APK="$RUNNER_TEMP/previous-apk/app-release.apk"
-          if ! gh release download "${PREVIOUS_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern 'app-release.apk' -o "${PREVIOUS_APK}" --clobber; then
+          if ! gh release download "${PREVIOUS_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern 'app-release.apk' --output "${PREVIOUS_APK}" --clobber; then
             echo "::error::Could not download app-release.apk from previous release ${PREVIOUS_TAG}; refusing to assume signing compatibility."
             exit 1
           fi

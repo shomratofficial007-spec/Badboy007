@@ -208,7 +208,9 @@ jobs:
           CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
           CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
           PREVIEW_DB_ID: ${{ steps.preview-db.outputs.database_id }}
+          PREVIEW_DB_NAME: ${{ steps.preview-db.outputs.database_name }}
           PREVIEW_WORKER_NAME: badboy-vs-versel-ai-pr-${{ github.event.pull_request.number }}
+          MIGRATE_OUTCOME: ${{ steps.migrate.outcome }}
         run: |
           python3 - <<'PY'
           import json
@@ -219,8 +221,16 @@ jobs:
           account = os.environ["CLOUDFLARE_PREVIEW_ACCOUNT_ID"]
           token = os.environ["CLOUDFLARE_PREVIEW_API_TOKEN"]
           database_id = os.environ["PREVIEW_DB_ID"]
+          database_name = os.environ.get("PREVIEW_DB_NAME", "")
           worker_name = os.environ["PREVIEW_WORKER_NAME"]
+          migrate_outcome = os.environ.get("MIGRATE_OUTCOME", "")
           api_base = f"https://api.cloudflare.com/client/v4/accounts/{account}"
+
+          class ApiError(Exception):
+              def __init__(self, code, detail):
+                  super().__init__(f"HTTP {code}: {detail}")
+                  self.code = code
+                  self.detail = detail
 
           def api(method, path, body=None):
               data = json.dumps(body).encode("utf-8") if body is not None else None
@@ -235,34 +245,69 @@ jobs:
                       return json.loads(response.read().decode("utf-8") or "{}")
               except urllib.error.HTTPError as error:
                   detail = error.read().decode("utf-8", errors="replace")
-                  raise RuntimeError(f"HTTP {error.code}: {detail[:200]}")
+                  raise ApiError(error.code, detail[:200])
+              except urllib.error.URLError as error:
+                  raise ApiError(0, str(error))
 
-          # wrangler deploy binds the new D1 database to the Worker before it
-          # applies workers.dev triggers. If the trigger step failed, the new
-          # Worker may already be serving this database, so deleting it would
-          # break the active preview. Only delete when we can confirm the
-          # deployed Worker is not bound to this database; when verification
-          # is impossible, fail-safe and keep the database.
-          try:
-              script = api("GET", f"/workers/scripts/{worker_name}") or {}
-              bindings = []
-              for binding in (script.get("result") or {}).get("d1_databases") or []:
-                  bindings.append(str(binding.get("database_id") or ""))
-              if database_id in bindings:
-                  print(f"::notice::Keeping failed preview database {database_id}: the active preview Worker {worker_name} is bound to it.")
-              else:
-                  delete = api("DELETE", f"/d1/database/{database_id}") or {}
-                  if delete.get("success", False):
+          def delete_database():
+              try:
+                  deleted = api("DELETE", f"/d1/database/{database_id}") or {}
+                  if deleted.get("success", False):
                       print(f"Deleted failed preview database {database_id}.")
                   else:
-                      print(f"::notice::Could not delete failed preview database {database_id}: {delete.get('errors')}")
-          except urllib.error.HTTPError as error:
-              if error.code == 404:
-                  print(f"::notice::Failed preview database {database_id} or Worker {worker_name} was already absent.")
+                      print(f"::notice::Could not delete failed preview database {database_id}: {deleted.get('errors')}")
+              except ApiError as error:
+                  if error.code == 404:
+                      print(f"::notice::Failed preview database {database_id} was already absent.")
+                  else:
+                      print(f"::notice::Could not delete failed preview database {database_id}: {error}")
+
+          def worker_binds_database():
+              # True: active Worker is bound to this database (keep it).
+              # False: Worker absent (404) or settings show no such binding.
+              # None: verification impossible (keep it, fail-safe).
+              # The script-content endpoint does not describe bindings; the
+              # settings endpoint does.
+              try:
+                  payload = api("GET", f"/workers/scripts/{worker_name}/settings") or {}
+              except ApiError as error:
+                  if error.code == 404:
+                      return False
+                  print(f"::notice::Could not read Worker {worker_name} settings: {error}")
+                  return None
+              for binding in (payload.get("result") or {}).get("bindings") or []:
+                  binding_ids = {
+                      str(binding.get(key) or "")
+                      for key in ("database_id", "namespace_id")
+                  }
+                  binding_names = {
+                      str(binding.get(key) or "")
+                      for key in ("database_name", "name")
+                  }
+                  if database_id in binding_ids or (database_name and database_name in binding_names):
+                      return True
+              return False
+
+          # If migrations did not succeed, this run never started deploying,
+          # so no Worker can be bound to the brand-new database (any live
+          # preview Worker still points at its own older database). Delete
+          # the unused database directly instead of leaking it.
+          # wrangler deploy binds the new D1 database to the Worker BEFORE it
+          # applies workers.dev triggers, so when deploy started and then
+          # failed the Worker may already serve this database: verify via
+          # the settings endpoint and only delete on a confirmed absent
+          # Worker or absent binding. Unknown results keep the database.
+          if migrate_outcome != "success":
+              print(f"::notice::Preview migrations did not succeed (outcome={migrate_outcome or 'unknown'}); deleting the unused new database {database_id}.")
+              delete_database()
+          else:
+              bound = worker_binds_database()
+              if bound is True:
+                  print(f"::notice::Keeping failed preview database {database_id}: the active preview Worker {worker_name} is bound to it.")
+              elif bound is False:
+                  delete_database()
               else:
-                  print(f"::notice::Could not verify or delete failed preview database {database_id}: HTTP {error.code}")
-          except Exception as error:
-              print(f"::notice::Could not verify or delete failed preview database {database_id}: {error}")
+                  print(f"::notice::Keeping failed preview database {database_id}: could not verify Worker bindings.")
           PY
 
       - name: Delete superseded preview databases after successful deploy

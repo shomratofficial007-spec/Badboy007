@@ -26,6 +26,12 @@ export interface TerminalJobPollerDependencies {
   // stops (for example after a notification Exit), the poller must not claim
   // new jobs — an in-flight claim is still allowed to post its result.
   isTerminalRunning?: () => boolean | Promise<boolean>;
+  // True only when the embedded Node server is already listening and accepts
+  // this token (authenticated /health). The native running flag flips true
+  // before Node finishes starting, so claiming a job in that window would
+  // fail permanently on a server that is not listening yet. Checked BEFORE
+  // claiming; an in-flight job keeps its existing result path.
+  isTerminalReady?: (token: string) => boolean | Promise<boolean>;
   onLog?: (message: string) => void;
   intervalMs?: number;
 }
@@ -36,13 +42,22 @@ export async function pollTerminalJobOnce(
   try {
     const running = await dependencies.isTerminalRunning?.() ?? true;
     if (!running) return 'idle';
-    const job = await dependencies.fetchNextJob();
-    if (!job) return 'idle';
+    // Resolve the token and Node readiness BEFORE claiming: claiming marks
+    // the job `running` server-side, so anything that can never reach the
+    // local server (no token yet, listener not up yet) must bail out while
+    // the job is still queued for the next poll.
     const token = await dependencies.getLocalToken();
     if (!token) {
-      dependencies.onLog?.(`job ${job.id}: local terminal token unavailable`);
-      return 'error';
+      dependencies.onLog?.('local terminal token unavailable; not claiming a job');
+      return 'idle';
     }
+    const ready = await dependencies.isTerminalReady?.(token) ?? true;
+    if (!ready) {
+      dependencies.onLog?.('local terminal not ready yet; not claiming a job');
+      return 'idle';
+    }
+    const job = await dependencies.fetchNextJob();
+    if (!job) return 'idle';
     // Never print the AI command itself; it can contain secrets or paths.
     dependencies.onLog?.(`job ${job.id}: running command [REDACTED] (${job.command.length} chars)`);
     let result: TerminalRunResult;
@@ -136,6 +151,22 @@ async function runLocalTerminalCommand(job: TerminalJob, token: string): Promise
   }
 }
 
+async function probeTerminalReady(token: string): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2000);
+  try {
+    const response = await fetch(`${TERMINAL_HTTP_BASE_URL}/health`, {
+      headers: { 'x-badboy-terminal-token': token },
+      signal: controller.signal,
+    });
+    return response.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function startDefaultTerminalJobPolling(
   onLog?: (message: string) => void,
   isTerminalRunning?: () => boolean | Promise<boolean>,
@@ -146,6 +177,7 @@ export function startDefaultTerminalJobPolling(
     runLocalCommand: runLocalTerminalCommand,
     getLocalToken: () => getTerminalLocalToken(),
     isTerminalRunning,
+    isTerminalReady: probeTerminalReady,
     onLog,
   });
 }

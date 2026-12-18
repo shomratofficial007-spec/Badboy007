@@ -76,12 +76,19 @@ describe("PR preview isolation", () => {
     expect(failureCleanup).toContain("failure()");
     expect(failureCleanup).toContain("steps.preview-db.outputs.database_id != ''");
     expect(failureCleanup).toContain("steps.deploy.outcome != 'success'");
-    // The failure cleanup must first check whether the active preview
-    // Worker's D1 bindings already include this database; only delete when
-    // the Worker is not bound to it (fail-safe otherwise).
+    // When migrations failed the deploy never started, so no Worker can be
+    // bound to the new database: delete it directly instead of leaking it
+    // behind a script-content lookup that cannot see bindings and turns a
+    // 404 (absent Worker) into a generic failure.
+    expect(failureCleanup).toContain("MIGRATE_OUTCOME: ${{ steps.migrate.outcome }}");
+    expect(failureCleanup).toContain('if migrate_outcome != "success":');
+    expect(failureCleanup).toContain("delete_database()");
+    // When deploy did start, verify bindings through the settings endpoint
+    // (which describes bindings) and delete only on a confirmed absent
+    // Worker or absent binding; unknown results keep the database.
     expect(failureCleanup).toContain("PREVIEW_WORKER_NAME");
-    expect(failureCleanup).toContain('api("GET", f"/workers/scripts/{worker_name}")');
-    expect(failureCleanup).toContain("d1_databases");
+    expect(failureCleanup).toContain('api("GET", f"/workers/scripts/{worker_name}/settings")');
+    expect(failureCleanup).toContain('"database_id", "namespace_id"');
     expect(failureCleanup).toContain("Keeping failed preview database");
     expect(failureCleanup).toContain('api("DELETE", f"/d1/database/{database_id}")');
     expect(failureCleanup).not.toContain("PREVIEW_DB_BASE");
@@ -281,8 +288,10 @@ describe("release APK signing plumbing", () => {
   it("fails closed when the previous-release signing check cannot be verified", () => {
     const compatStep = source.slice(source.indexOf("Verify in-place update signing compatibility"));
     const compatSection = compatStep.slice(0, compatStep.indexOf("Record signed release APK checksum"));
-    // Previous asset is downloaded to a file path with -o, never a directory.
-    expect(compatSection).toContain('--pattern \'app-release.apk\' -o "${PREVIOUS_APK}"');
+    // Previous asset is downloaded to a file path with --output (gh's -o is
+    // not a release-download flag; -O/--output is), never a directory.
+    expect(compatSection).toContain('--pattern \'app-release.apk\' --output "${PREVIOUS_APK}"');
+    expect(source).not.toMatch(/gh release download[^\n]*\s-o\s/);
     expect(compatSection).not.toContain('"$RUNNER_TEMP/previous-apk" --clobber');
     // The most recent release that actually carries the APK is selected, and
     // lookup/download/certificate failures refuse instead of assuming compat.
