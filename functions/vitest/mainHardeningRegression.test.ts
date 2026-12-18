@@ -31,6 +31,16 @@ describe("PR preview isolation", () => {
     expect(source).not.toContain("secrets.CLOUDFLARE_PREVIEW_D1_DATABASE_ID");
     expect(source).toContain('echo "configured=false" >> "$GITHUB_OUTPUT"');
     expect(source).not.toMatch(/Cloudflare preview deploy needs repository Actions secrets/);
+    // PR code must never receive production Cloudflare credentials (wrangler
+    // itself receives the preview token under the CLOUDFLARE_* env names it
+    // expects), and the checkout must not persist GITHUB_TOKEN for build scripts.
+    expect(source).not.toContain("secrets.CLOUDFLARE_API_TOKEN");
+    expect(source).not.toContain("secrets.CLOUDFLARE_ACCOUNT_ID");
+    expect(source).not.toContain("secrets.CLOUDFLARE_D1_DATABASE_ID");
+    expect(source).toContain("persist-credentials: false");
+    const previewJob = source.slice(source.indexOf("  preview:"), source.indexOf("  cleanup:"));
+    expect(previewJob).toContain("contents: read");
+    expect(previewJob).toContain("pull-requests: write");
   });
 
   it("skips fork PRs and never runs for cross-repository heads", () => {
@@ -92,6 +102,8 @@ describe("PR preview isolation", () => {
   it("cleans up the preview Worker and every per-PR D1 database revision via API when the PR closes", () => {
     expect(source).toContain("github.event.action == 'closed'");
     const cleanup = source.slice(source.indexOf("  cleanup:"));
+    // Job-level least-privilege permissions for the cleanup job.
+    expect(cleanup).toContain("permissions:\n      contents: read\n      pull-requests: write");
     expect(cleanup).toContain('api("DELETE", f"/workers/scripts/{worker_name}")');
     expect(cleanup).toContain('api("DELETE", f"/d1/database/{database_uuid}")');
     expect(cleanup).toContain("badboy-agent-db-pr-${{ github.event.pull_request.number }}");
@@ -200,7 +212,7 @@ describe("release APK signing plumbing", () => {
     expect(source).toContain("secrets.ANDROID_KEYSTORE_PASSWORD");
     expect(source).toContain("secrets.ANDROID_KEY_ALIAS");
     expect(source).toContain("secrets.ANDROID_KEY_PASSWORD");
-    expect(source).toContain('if: steps.signing.outputs.configured == \'true\'');
+    expect(source).toContain("steps.signing.outputs.configured == 'true'");
     expect(source).toContain("verify --print-certs");
   });
 
@@ -212,6 +224,11 @@ describe("release APK signing plumbing", () => {
   it("never exposes the release keystore to pull_request or non-main builds", () => {
     expect(source).toMatch(
       /- name: Prepare release signing keystore\n\s+id: signing\n\s+if: github\.ref == 'refs\/heads\/main' && github\.event_name != 'pull_request'/
+    );
+    // The signature-verify step loads signing secrets too, so it carries the
+    // same strict ref/event gate before the secrets are even bound to its env.
+    expect(source).toMatch(
+      /- name: Verify release APK signature\n\s+id: signature\n[\s\S]*?github\.ref == 'refs\/heads\/main' &&\n\s+github\.event_name != 'pull_request' &&\n\s+steps\.signing\.outputs\.configured == 'true'/
     );
   });
 
@@ -359,6 +376,10 @@ describe("Android wake-word hardening", () => {
     const poller = read("artifacts/mobile/lib/assistant/terminalJobPoller.ts");
 
     expect(nodeTerminal).toContain("evaluateTerminalCommandPolicy");
+    // Fail-closed caller: any non-allow shape or throw is a rejection, never
+    // a bypass (no Promise rejection is involved anywhere in this path).
+    expect(nodeTerminal).toContain("policy.allowed !== true");
+    expect(nodeTerminal).not.toContain("Promise.reject");
     expect(nodeTerminal).toContain("run: [REDACTED]");
     expect(nodeTerminal).not.toContain("command.slice(0, 120)");
     expect(nodeTerminal).not.toContain("msg.slice(0, 200)");

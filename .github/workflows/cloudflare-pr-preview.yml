@@ -36,6 +36,9 @@ jobs:
       github.event.action != 'closed' &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - name: Check preview credentials
         id: creds
@@ -54,6 +57,10 @@ jobs:
       - name: Checkout PR
         if: steps.creds.outputs.configured == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # PR code runs (install/build) in this job; never persist the
+          # GITHUB_TOKEN in git config where it could be read by build scripts.
+          persist-credentials: false
 
       - name: Set up pnpm
         if: steps.creds.outputs.configured == 'true'
@@ -338,6 +345,11 @@ jobs:
 
   cleanup:
     name: Remove Badboy PR preview Worker
+    # Job-level least privilege: cleanup only needs to read sources (none are
+    # checked out) and update the PR conversation when removing leftovers.
+    permissions:
+      contents: read
+      pull-requests: write
     # Preview Worker and every per-PR D1 database revision are deleted when the
     # PR closes or merges.
     if: >-

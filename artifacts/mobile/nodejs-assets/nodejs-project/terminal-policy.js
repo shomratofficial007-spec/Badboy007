@@ -135,6 +135,12 @@ function isDeniedGitArgument(token) {
   );
 }
 
+/**
+ * Synchronous structured policy check. Returns { allowed: true } or
+ * { allowed: false, reason } — never a Promise and never throws for a
+ * string input — so callers enforce the decision in-band (no unhandled
+ * rejection can turn into an allow-by-default bypass).
+ */
 function evaluateTerminalCommandPolicy(command) {
   if (typeof command !== 'string') return reject('command is required');
   const trimmed = command.trim();

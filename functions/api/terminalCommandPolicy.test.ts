@@ -158,3 +158,19 @@ test('Node mirror regexes match Worker policy intent', () => {
   assert.equal(nodePolicy.ALLOWED_COMMAND_PATTERN.source, TERMINAL_ALLOWED_COMMAND_PATTERN.source);
   assert.equal(nodePolicy.DENIED_COMMAND_PATTERN.source, TERMINAL_DENIED_COMMAND_PATTERN.source);
 });
+
+test('policy returns a synchronous structured result, never a Promise rejection', () => {
+  for (const command of ['echo hi', 'rm -rf /', 'settings get x', '']) {
+    for (const result of [
+      evaluateTerminalCommandPolicy(command),
+      nodePolicy.evaluateTerminalCommandPolicy(command),
+    ]) {
+      assert.ok(!(result instanceof Promise), `result must not be a Promise for: ${command}`);
+      assert.equal(typeof result.allowed, 'boolean');
+      if (result.allowed === false) {
+        assert.equal(typeof result.reason, 'string');
+        assert.ok((result.reason ?? '').length > 0);
+      }
+    }
+  }
+});

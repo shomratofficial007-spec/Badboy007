@@ -85,10 +85,20 @@ function runCommand(payload, res) {
     sendJson(res, 400, { error: 'command is required (max 4000 chars)' });
     return;
   }
-  const policy = evaluateTerminalCommandPolicy(command);
-  if (!policy.allowed) {
-    log(`run rejected by security policy: ${policy.reason}`);
-    sendJson(res, 403, { error: `command rejected by terminal security policy: ${policy.reason}` });
+  // The policy is synchronous and returns a structured result
+  // ({ allowed: true } | { allowed: false, reason }); it never returns a
+  // Promise. Fail closed on any unexpected shape or throw so a policy
+  // regression can never become an allow-by-default bypass here.
+  let policy = null;
+  try {
+    policy = evaluateTerminalCommandPolicy(command);
+  } catch {
+    policy = null;
+  }
+  if (!policy || policy.allowed !== true) {
+    const reason = (policy && typeof policy.reason === 'string' && policy.reason) || 'command policy check failed';
+    log(`run rejected by security policy: ${reason}`);
+    sendJson(res, 403, { error: `command rejected by terminal security policy: ${reason}` });
     return;
   }
   if (shuttingDown) {
