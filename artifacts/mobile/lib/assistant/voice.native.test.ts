@@ -15,6 +15,8 @@ let availableServices: string[] = [
 ];
 let defaultServicePackage = 'com.google.android.tts';
 let permissionGranted = true;
+let permissionCheckCount = 0;
+let permissionRequestCount = 0;
 let localeError: Error | null = null;
 let permissionError: Error | null = null;
 let voiceError: Error | null = null;
@@ -28,8 +30,9 @@ let hangStart = false;
 const nativeModule = {
   isRecognitionAvailable: () => true,
   getPermissionsAsync: async () => {
+    permissionCheckCount += 1;
     if (permissionError) throw permissionError;
-    return { status: permissionGranted ? 'granted' : 'denied' };
+    return { granted: permissionGranted, status: permissionGranted ? 'granted' : 'denied' };
   },
   getSupportedLocales: async (options?: { androidRecognitionServicePackage?: string }) => {
     const packageName = options?.androidRecognitionServicePackage;
@@ -40,7 +43,10 @@ const nativeModule = {
   },
   getSpeechRecognitionServices: () => availableServices,
   getDefaultRecognitionService: () => ({ packageName: defaultServicePackage }),
-  requestPermissionsAsync: async () => ({ granted: permissionGranted }),
+  requestPermissionsAsync: async () => {
+    permissionRequestCount += 1;
+    return { granted: permissionGranted, status: permissionGranted ? 'granted' : 'denied' };
+  },
   addListener: (event: string, listener: (payload: any) => void) => {
     listeners.set(event, listener);
     calls.push({ name: 'addListener', value: event });
@@ -107,6 +113,8 @@ function reset() {
   ];
   defaultServicePackage = 'com.google.android.tts';
   permissionGranted = true;
+  permissionCheckCount = 0;
+  permissionRequestCount = 0;
   localeError = null;
   permissionError = null;
   voiceError = null;
@@ -133,11 +141,12 @@ async function flush() {
   await Promise.resolve();
 }
 
-test('native Android dictation selects a compatible locale, requests permission and streams results', async () => {
+test('native Android dictation reuses an existing permission grant without opening the permission dialog', async () => {
   reset();
   const voice = await voicePromise;
   assert.equal(voice.isDictationAvailable(), true);
   assert.equal(await voice.checkMicrophonePermission(), 'granted');
+  permissionCheckCount = 0;
   const transcripts: Array<[string, boolean]> = [];
   const errors: string[] = [];
   let done = 0;
@@ -148,6 +157,8 @@ test('native Android dictation selects a compatible locale, requests permission 
     onDone: () => { done += 1; },
   });
   await waitForStart(1);
+  assert.equal(permissionCheckCount, 1);
+  assert.equal(permissionRequestCount, 0);
   assert.deepEqual(calls.find((call) => call.name === 'start')?.value, {
     lang: 'bn',
     interimResults: true,
@@ -205,9 +216,29 @@ test('native dictation attempts the selected locale even when the provider list 
     onDone: () => { permissionDone += 1; },
   });
   await flush();
+  assert.equal(permissionCheckCount, 1);
+  assert.equal(permissionRequestCount, 1);
   assert.deepEqual(permissionErrors, ['permission-denied']);
   assert.equal(permissionDone, 1);
   assert.equal(calls.some((call) => call.name === 'start'), false);
+});
+
+test('native dictation falls back to the permission request when the permission check fails', async () => {
+  reset();
+  const voice = await voicePromise;
+  permissionError = new Error('permission check unavailable');
+  const errors: string[] = [];
+  const cancel = voice.dictateOnce({
+    lang: 'bn-BD',
+    onTranscript: () => {},
+    onError: (error) => errors.push(error ?? ''),
+  });
+  await waitForStart(1);
+  assert.equal(permissionCheckCount, 1);
+  assert.equal(permissionRequestCount, 1);
+  assert.deepEqual(errors, []);
+  assert.equal(startCalls().length, 1);
+  cancel();
 });
 
 test('native locale and permission provider failures fall back or report unsupported status', async () => {

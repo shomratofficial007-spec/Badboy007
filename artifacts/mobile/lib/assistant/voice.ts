@@ -1070,18 +1070,39 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
       // and re-arm a shorter one once permission has been resolved.
       resetWatchdog(() => nativeModule.abort(), cleanup, finish, 'start_failed', 60000);
       let permission: { granted?: boolean } | null = null;
+      let permissionCheckFailed = false;
       try {
-        permission = await nativeModule.requestPermissionsAsync();
+        // Android's request path always launches the system permission
+        // activity, even when RECORD_AUDIO is already granted. That focus
+        // switch pauses foreground TTS (Test Voice / reply playback) and
+        // cancels it. Reuse an existing grant and only prompt when needed.
+        permission = typeof nativeModule.getPermissionsAsync === 'function'
+          ? await nativeModule.getPermissionsAsync()
+          : null;
       } catch (cause) {
         if (finished || cancelRequested) return;
-        console.error('[BadboyVoice] Native speech permission request failed', {
+        permissionCheckFailed = true;
+        console.warn('[BadboyVoice] Native speech permission check failed; requesting permission', {
           error: cause instanceof Error ? cause.message : String(cause),
           platform: os,
         });
-        cleanup();
-        finish();
-        callbacks.onError?.('permission-denied');
-        return;
+      }
+      if (finished || cancelRequested) return;
+      if (!permission?.granted) {
+        try {
+          permission = await nativeModule.requestPermissionsAsync();
+        } catch (cause) {
+          if (finished || cancelRequested) return;
+          console.error('[BadboyVoice] Native speech permission request failed', {
+            error: cause instanceof Error ? cause.message : String(cause),
+            platform: os,
+            permissionCheckFailed,
+          });
+          cleanup();
+          finish();
+          callbacks.onError?.('permission-denied');
+          return;
+        }
       }
       if (finished || cancelRequested) return;
       if (!permission?.granted) {
