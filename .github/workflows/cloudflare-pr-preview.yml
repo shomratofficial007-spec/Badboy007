@@ -5,10 +5,13 @@ name: Cloudflare PR Preview Deploy
 # secrets instead:
 #   CLOUDFLARE_PREVIEW_API_TOKEN   (Workers Scripts:Edit + D1:Edit)
 #   CLOUDFLARE_PREVIEW_ACCOUNT_ID
-# Each preview run provisions a fresh per-PR D1 database
-# (badboy-agent-db-pr-<number>) so revised migration files are always applied
-# from scratch instead of being skipped by shared migration history, and the
-# PR close job deletes both the preview Worker and the per-PR database.
+# Each preview run provisions a fresh per-run D1 database
+# (badboy-agent-db-pr-<number>-<run_id>-<attempt>) so revised migration files
+# are always applied from scratch instead of being skipped by shared migration
+# history. The previous preview database is only deleted after the new Worker
+# deploys successfully; a failed migration cleans up the new database and
+# leaves the last working preview intact. The PR close job deletes the preview
+# Worker and every per-PR database.
 # When the preview secrets are not configured (including fork PRs, which never
 # receive repository secrets) the jobs are skipped cleanly instead of failing.
 on:
@@ -73,22 +76,19 @@ jobs:
         if: steps.creds.outputs.configured == 'true'
         run: pnpm build
 
-      - name: Deploy isolated PR Worker on a fresh per-PR preview database
-        id: deploy
+      - name: Create fresh per-run preview D1 database
+        id: preview-db
         if: steps.creds.outputs.configured == 'true'
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
           CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
           CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
           PREVIEW_WORKER_NAME: badboy-vs-versel-ai-pr-${{ github.event.pull_request.number }}
-          PREVIEW_DB_NAME: badboy-agent-db-pr-${{ github.event.pull_request.number }}
+          PREVIEW_DB_NAME: badboy-agent-db-pr-${{ github.event.pull_request.number }}-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          # Derive a preview config from wrangler.json so the preview Worker
-          # binds to a per-PR preview D1 database, never the production one.
-          # The database is recreated on every run so revised migrations are
-          # not skipped by filename-only D1 migration history.
+          # Create a never-used database for this exact run and point the
+          # preview Worker at it. The previous run's database is kept until
+          # the new Worker deploys successfully.
           python3 - <<'PY'
           import json
           import os
@@ -100,7 +100,7 @@ jobs:
           database_name = os.environ["PREVIEW_DB_NAME"]
           api_base = f"https://api.cloudflare.com/client/v4/accounts/{account}"
 
-          def api(method, path, body=None, allow_not_found=False):
+          def api(method, path, body=None):
               data = json.dumps(body).encode("utf-8") if body is not None else None
               request = urllib.request.Request(
                   api_base + path,
@@ -115,44 +115,31 @@ jobs:
                   with urllib.request.urlopen(request, timeout=30) as response:
                       payload = json.loads(response.read().decode("utf-8") or "{}")
               except urllib.error.HTTPError as error:
-                  if allow_not_found and error.code == 404:
-                      return []
                   detail = error.read().decode("utf-8", errors="replace")
-                  raise SystemExit(
+                  raise RuntimeError(
                       f"Cloudflare API {method} {path} failed ({error.code}): {detail[:500]}"
                   )
               if not payload.get("success", False):
-                  raise SystemExit(
+                  raise RuntimeError(
                       f"Cloudflare API {method} {path} failed: {payload.get('errors')}"
                   )
               return payload.get("result")
-
-          # Remove any previous database for this PR before creating a fresh one.
-          existing_uuid = None
-          page = 1
-          while existing_uuid is None:
-              rows = api("GET", f"/d1/database?page={page}&per_page=100") or []
-              for row in rows:
-                  if row.get("name") == database_name:
-                      existing_uuid = row.get("uuid")
-                      break
-              if existing_uuid is not None or len(rows) < 100:
-                  break
-              page += 1
-          if existing_uuid:
-              api("DELETE", f"/d1/database/{existing_uuid}", allow_not_found=True)
-
-          created = api("POST", "/d1/database", {"name": database_name}) or {}
-          preview_database_id = created.get("uuid")
-          if not preview_database_id:
-              raise SystemExit("Cloudflare API did not return a preview D1 database id.")
 
           with open("wrangler.json", encoding="utf-8") as handle:
               config = json.load(handle)
 
           databases = config.get("d1_databases") or []
           if not databases:
-              raise SystemExit("wrangler.json has no D1 binding to point at the preview database.")
+              raise RuntimeError("wrangler.json has no D1 binding to point at the preview database.")
+
+          created = api("POST", "/d1/database", {"name": database_name}) or {}
+          preview_database_id = created.get("uuid")
+          if not preview_database_id:
+              raise RuntimeError("Cloudflare API did not return a preview D1 database id.")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"database_id={preview_database_id}\n")
+              output.write(f"database_name={database_name}\n")
 
           config["name"] = os.environ["PREVIEW_WORKER_NAME"]
           config["d1_databases"] = [
@@ -165,12 +152,37 @@ jobs:
           ]
           with open("wrangler.preview.json", "w", encoding="utf-8") as out:
               json.dump(config, out, indent=2)
-          print(f"Prepared fresh per-PR preview database {database_name}.")
+          print(f"Created fresh per-run preview database {database_name}.")
           PY
-          # Fresh per-PR database: every migration in this PR applies cleanly.
+
+      - name: Apply preview migrations
+        id: migrate
+        if: steps.creds.outputs.configured == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
+          PREVIEW_DB_NAME: ${{ steps.preview-db.outputs.database_name }}
+        run: |
+          set -euo pipefail
+          # Never-used database: every migration in this PR applies cleanly.
           pnpm exec wrangler d1 migrations apply "$PREVIEW_DB_NAME" \
             --remote --config wrangler.preview.json 2>&1 | tee migrations.log
+
+      - name: Deploy isolated PR Worker
+        id: deploy
+        if: steps.creds.outputs.configured == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
           pnpm exec wrangler deploy --config wrangler.preview.json 2>&1 | tee deploy.log
+
+      - name: Read preview Worker URL
+        id: preview-url
+        if: steps.deploy.outcome == 'success'
+        run: |
+          set -euo pipefail
           PREVIEW_URL="$(grep -Eo 'https://[^ ]+\.workers\.dev' deploy.log | tail -n 1)"
           if [ -z "$PREVIEW_URL" ]; then
             echo "::error::Wrangler did not report a workers.dev preview URL."
@@ -178,11 +190,119 @@ jobs:
           fi
           echo "url=$PREVIEW_URL" >> "$GITHUB_OUTPUT"
 
+      - name: Delete newly created preview database after failed deploy
+        if: >-
+          failure() &&
+          steps.creds.outputs.configured == 'true' &&
+          steps.preview-db.outputs.database_id != '' &&
+          steps.deploy.outcome != 'success'
+        continue-on-error: true
+        env:
+          CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
+          PREVIEW_DB_ID: ${{ steps.preview-db.outputs.database_id }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          account = os.environ["CLOUDFLARE_PREVIEW_ACCOUNT_ID"]
+          token = os.environ["CLOUDFLARE_PREVIEW_API_TOKEN"]
+          database_id = os.environ["PREVIEW_DB_ID"]
+          request = urllib.request.Request(
+              f"https://api.cloudflare.com/client/v4/accounts/{account}/d1/database/{database_id}",
+              method="DELETE",
+              headers={"Authorization": f"Bearer {token}"},
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  payload = json.loads(response.read().decode("utf-8") or "{}")
+              if not payload.get("success", False):
+                  raise RuntimeError(payload.get("errors"))
+              print(f"Deleted failed preview database {database_id}.")
+          except urllib.error.HTTPError as error:
+              if error.code == 404:
+                  print(f"::notice::Failed preview database {database_id} was already absent.")
+              else:
+                  print(f"::notice::Could not delete failed preview database {database_id}: HTTP {error.code}")
+          except Exception as error:
+              print(f"::notice::Could not delete failed preview database {database_id}: {error}")
+          PY
+
+      - name: Delete superseded preview databases after successful deploy
+        if: >-
+          always() &&
+          steps.creds.outputs.configured == 'true' &&
+          steps.deploy.outcome == 'success'
+        continue-on-error: true
+        env:
+          CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
+          PREVIEW_DB_BASE: badboy-agent-db-pr-${{ github.event.pull_request.number }}
+          KEEP_DB_ID: ${{ steps.preview-db.outputs.database_id }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          account = os.environ["CLOUDFLARE_PREVIEW_ACCOUNT_ID"]
+          token = os.environ["CLOUDFLARE_PREVIEW_API_TOKEN"]
+          base = os.environ["PREVIEW_DB_BASE"]
+          keep_id = os.environ["KEEP_DB_ID"]
+          api_base = f"https://api.cloudflare.com/client/v4/accounts/{account}"
+
+          def api(method, path):
+              request = urllib.request.Request(
+                  api_base + path,
+                  method=method,
+                  headers={"Authorization": f"Bearer {token}"},
+              )
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      payload = json.loads(response.read().decode("utf-8") or "{}")
+              except urllib.error.HTTPError as error:
+                  detail = error.read().decode("utf-8", errors="replace")
+                  raise RuntimeError(f"HTTP {error.code}: {detail[:200]}")
+              if not payload.get("success", False):
+                  raise RuntimeError(str(payload.get("errors")))
+              return payload.get("result")
+
+          try:
+              superseded = []
+              page = 1
+              while True:
+                  rows = api("GET", f"/d1/database?page={page}&per_page=100") or []
+                  for row in rows:
+                      name = str(row.get("name") or "")
+                      if (name == base or name.startswith(f"{base}-")) and row.get("uuid") != keep_id:
+                          superseded.append(row.get("uuid"))
+                  if len(rows) < 100:
+                      break
+                  page += 1
+              deleted = 0
+              for database_id in superseded:
+                  try:
+                      api("DELETE", f"/d1/database/{database_id}")
+                      deleted += 1
+                  except Exception as error:
+                      print(f"::notice::Could not delete superseded preview database {database_id}: {error}")
+              print(f"Deleted {deleted} superseded preview database(s).")
+          except Exception as error:
+              print(f"::notice::Superseded preview database cleanup skipped: {error}")
+          PY
+
       - name: Publish Badboy test link on PR
-        if: steps.creds.outputs.configured == 'true' && steps.deploy.outcome == 'success'
+        if: >-
+          steps.creds.outputs.configured == 'true' &&
+          steps.deploy.outcome == 'success' &&
+          steps.preview-url.outcome == 'success'
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         env:
-          PREVIEW_URL: ${{ steps.deploy.outputs.url }}
+          PREVIEW_URL: ${{ steps.preview-url.outputs.url }}
         with:
           script: |
             const marker = '<!-- badboy-cloudflare-preview -->';
@@ -218,7 +338,8 @@ jobs:
 
   cleanup:
     name: Remove Badboy PR preview Worker
-    # Preview Worker and per-PR D1 database are deleted when the PR closes or merges.
+    # Preview Worker and every per-PR D1 database revision are deleted when the
+    # PR closes or merges.
     if: >-
       github.event.action == 'closed' &&
       github.event.pull_request.head.repo.full_name == github.repository
@@ -240,7 +361,7 @@ jobs:
       # Cleanup calls the Cloudflare API directly instead of checking out the
       # PR head (which may be deleted after merge) or installing the workspace,
       # so a broken lockfile/PR branch can never leave preview resources behind.
-      - name: Delete preview Worker and per-PR D1 database
+      - name: Delete preview Worker and per-PR D1 databases
         if: steps.creds.outputs.configured == 'true'
         env:
           CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
@@ -258,7 +379,7 @@ jobs:
           account = os.environ["CLOUDFLARE_PREVIEW_ACCOUNT_ID"]
           token = os.environ["CLOUDFLARE_PREVIEW_API_TOKEN"]
           worker_name = os.environ["PREVIEW_WORKER_NAME"]
-          database_name = os.environ["PREVIEW_DB_NAME"]
+          database_base = os.environ["PREVIEW_DB_NAME"]
           api_base = f"https://api.cloudflare.com/client/v4/accounts/{account}"
 
           def api(method, path):
@@ -291,26 +412,39 @@ jobs:
           else:
               print(f"::notice::Preview Worker {worker_name} was not present or could not be deleted.")
 
-          database_uuid = None
+          databases = []
           page = 1
-          while database_uuid is None:
+          while True:
               listed, rows = api("GET", f"/d1/database?page={page}&per_page=100")
               if not listed:
-                  rows = []
+                  databases = None
+                  break
               rows = rows or []
               for row in rows:
-                  if row.get("name") == database_name:
-                      database_uuid = row.get("uuid")
-                      break
-              if database_uuid is not None or len(rows) < 100:
+                  name = str(row.get("name") or "")
+                  if (
+                      name == database_base or name.startswith(f"{database_base}-")
+                  ) and row.get("uuid"):
+                      databases.append((name, row.get("uuid")))
+              if len(rows) < 100:
                   break
               page += 1
-          if database_uuid:
-              deleted_database, _ = api("DELETE", f"/d1/database/{database_uuid}")
-              if deleted_database:
-                  print(f"Deleted preview D1 database {database_name}.")
-              else:
-                  print(f"::notice::Preview D1 database {database_name} could not be deleted.")
+
+          if databases is None:
+              print(
+                  f"::notice::Could not list preview D1 databases for {database_base}; "
+                  "per-PR databases may remain."
+              )
+          elif not databases:
+              print(f"::notice::No preview D1 databases found for {database_base}.")
           else:
-              print(f"::notice::Preview D1 database {database_name} was not present.")
+              deleted = 0
+              for name, database_uuid in databases:
+                  deleted_database, _ = api("DELETE", f"/d1/database/{database_uuid}")
+                  if deleted_database:
+                      deleted += 1
+                      print(f"Deleted preview D1 database {name}.")
+                  else:
+                      print(f"::notice::Preview D1 database {name} could not be deleted.")
+              print(f"Deleted {deleted} of {len(databases)} preview D1 database(s).")
           PY

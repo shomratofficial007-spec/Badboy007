@@ -36,6 +36,10 @@ const allowedCommands = [
   'node scripts/check.js',
   'rg TODO src',
   'grep "a.*b" src/file.ts',
+  'grep "settings" src/settings.ts',
+  'echo "open settings now"',
+  'echo "rm -rf /"',
+  "grep 'a;b' src/file.ts",
   'git show HEAD:src/app.ts',
   'git diff -- "src/file.ts"',
   'find . -name "*.ts"',
@@ -72,6 +76,8 @@ const rejectedCommands = [
   'rg --pre sh pattern .',
   'sh -c id',
   'bash -c id',
+  'settings get secure settings',
+  '"rm" -rf .',
   'chmod 777 file',
   'curl http://127.0.0.1:3000',
   'python3 -c "print(1)"',
@@ -112,8 +118,8 @@ const rejectedCommands = [
 ];
 
 test('terminal command policy allows safe read/test/dev commands in Worker and Node', () => {
-  assert.match('echo hello', TERMINAL_ALLOWED_COMMAND_PATTERN);
-  assert.match('rm -rf /', TERMINAL_DENIED_COMMAND_PATTERN);
+  assert.match('echo', TERMINAL_ALLOWED_COMMAND_PATTERN);
+  assert.match('rm', TERMINAL_DENIED_COMMAND_PATTERN);
   for (const command of allowedCommands) {
     const worker = evaluateTerminalCommandPolicy(command);
     const node = nodePolicy.evaluateTerminalCommandPolicy(command);

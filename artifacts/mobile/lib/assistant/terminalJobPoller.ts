@@ -39,7 +39,22 @@ export async function pollTerminalJobOnce(
     }
     // Never print the AI command itself; it can contain secrets or paths.
     dependencies.onLog?.(`job ${job.id}: running command [REDACTED] (${job.command.length} chars)`);
-    const result = await dependencies.runLocalCommand(job, token);
+    let result: TerminalRunResult;
+    try {
+      result = await dependencies.runLocalCommand(job, token);
+    } catch {
+      // The job was already claimed as `running`; without a final result it
+      // would stay stuck forever. Report a sanitized failure instead.
+      dependencies.onLog?.(`job ${job.id}: local terminal request failed`);
+      await dependencies.postJobResult(job.id, {
+        exitCode: null,
+        signal: null,
+        stdout: '',
+        stderr: 'Local terminal request failed before returning a result.',
+        truncated: false,
+      });
+      return 'error';
+    }
     await dependencies.postJobResult(job.id, result);
     dependencies.onLog?.(`job ${job.id}: finished (exit ${result.exitCode ?? 'unknown'})`);
     return 'ran';

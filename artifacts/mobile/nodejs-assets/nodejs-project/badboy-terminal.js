@@ -18,6 +18,7 @@ const MAX_TIMEOUT_MS = 120000;
 let server = null;
 let expectedToken = null;
 let busy = false;
+let shuttingDown = false;
 
 const dataDir = rnBridge.app.datadir();
 const workspaceDir = path.join(dataDir, 'terminal-workspace');
@@ -43,7 +44,13 @@ function tokenMatches(candidate) {
 
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload);
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) });
+  res.writeHead(status, {
+    'Content-Type': 'application/json',
+    'Content-Length': Buffer.byteLength(body),
+    // No keep-alive sockets survive a response, so shutdown can wait for the
+    // one in-flight job response without leaving idle connections behind.
+    'Connection': 'close',
+  });
   res.end(body);
 }
 
@@ -82,6 +89,10 @@ function runCommand(payload, res) {
   if (!policy.allowed) {
     log(`run rejected by security policy: ${policy.reason}`);
     sendJson(res, 403, { error: `command rejected by terminal security policy: ${policy.reason}` });
+    return;
+  }
+  if (shuttingDown) {
+    sendJson(res, 503, { error: 'terminal is shutting down' });
     return;
   }
   if (busy) {
@@ -132,20 +143,26 @@ function runCommand(payload, res) {
   child.stderr.on('data', collect(stderrChunks));
 
   // codeql[js/resource-exhaustion] timeoutMs is clamped to <= MAX_TIMEOUT_MS (120000) above before use; this loopback endpoint is owner-token authenticated and runs one child at a time (busy flag).
-  const timer = setTimeout(() => {
+  let finished = false;
+  let timer = null;
+  const finish = () => {
+    if (finished) return false;
+    finished = true;
+    if (timer) clearTimeout(timer);
+    busy = false;
+    return true;
+  };
+  timer = setTimeout(() => {
     try { child.kill('SIGKILL'); } catch { /* already exited */ }
   }, timeoutMs);
 
   child.on('error', (err) => {
-    clearTimeout(timer);
-    busy = false;
+    if (!finish() || res.writableEnded) return;
     log(`spawn failed: ${err.message}`);
     sendJson(res, 500, { error: 'failed to start shell', detail: err.message });
   });
   child.on('close', (code, signal) => {
-    if (res.writableEnded) return;
-    clearTimeout(timer);
-    busy = false;
+    if (!finish() || res.writableEnded) return;
     log(`exit: ${code === null ? signal : code}`);
     sendJson(res, 200, {
       exitCode: code,
@@ -166,15 +183,18 @@ function shutdownServer(done) {
   const closing = server;
   server = null;
   expectedToken = null;
-  // Drop open keep-alive connections immediately so no further request can be
-  // served after notification Exit / Stop, even from an existing socket.
-  if (typeof closing.closeAllConnections === 'function') {
-    closing.closeAllConnections();
-  }
+  shuttingDown = true;
+  // Stop accepting new connections and reject any request still sent on an
+  // existing socket (expectedToken is cleared). An already-running job keeps
+  // its connection until its final response is written, so the job poller can
+  // still post the result instead of leaving the job stuck as `running`.
   closing.close(() => {
     log('terminal http server stopped');
     if (done) done();
   });
+  if (typeof closing.closeIdleConnections === 'function') {
+    closing.closeIdleConnections();
+  }
 }
 
 function startServer(token) {
@@ -182,6 +202,7 @@ function startServer(token) {
     log('terminal http server already running');
     return;
   }
+  shuttingDown = false;
   expectedToken = typeof token === 'string' && token.length > 0 ? token : null;
   server = http.createServer((req, res) => {
     const tokenHeader = req.headers['x-badboy-terminal-token'];

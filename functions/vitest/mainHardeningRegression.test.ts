@@ -37,24 +37,65 @@ describe("PR preview isolation", () => {
     expect(source).toContain("github.event.pull_request.head.repo.full_name == github.repository");
   });
 
-  it("provisions a fresh per-PR D1 database and points the preview Worker at it", () => {
+  it("provisions a fresh per-run D1 database and points the preview Worker at it", () => {
     expect(source).toContain("wrangler.preview.json");
-    expect(source).toContain("badboy-agent-db-pr-${{ github.event.pull_request.number }}");
+    expect(source).toContain(
+      "badboy-agent-db-pr-${{ github.event.pull_request.number }}-${{ github.run_id }}-${{ github.run_attempt }}",
+    );
     expect(source).toContain("badboy-vs-versel-ai-pr-${{ github.event.pull_request.number }}");
     expect(source).toContain('api("POST", "/d1/database", {"name": database_name})');
-    expect(source).toContain('api("DELETE", f"/d1/database/{existing_uuid}", allow_not_found=True)');
     expect(source).toContain('"database_id": preview_database_id');
     expect(source).toContain('"database_name": database_name');
+    // A failed update must never delete the last working preview database
+    // before the new Worker has actually deployed.
+    const createStep = source.slice(
+      source.indexOf("Create fresh per-run preview D1 database"),
+      source.indexOf("Apply preview migrations"),
+    );
+    expect(createStep).not.toContain('"DELETE"');
+    expect(source).not.toContain("existing_uuid");
     // Revised migration files in a PR must run from scratch every time.
     expect(source).not.toContain("CLOUDFLARE_PREVIEW_D1_DATABASE_ID");
   });
 
-  it("cleans up the preview Worker and per-PR D1 database via API when the PR closes", () => {
+  it("cleans up only the new database when a preview update fails", () => {
+    const failureCleanup = source.slice(
+      source.indexOf("Delete newly created preview database after failed deploy"),
+      source.indexOf("Delete superseded preview databases after successful deploy"),
+    );
+    expect(failureCleanup).toContain("failure()");
+    expect(failureCleanup).toContain("steps.preview-db.outputs.database_id != ''");
+    expect(failureCleanup).toContain("steps.deploy.outcome != 'success'");
+    expect(failureCleanup).toContain('method="DELETE"');
+    expect(failureCleanup).not.toContain("PREVIEW_DB_BASE");
+  });
+
+  it("deletes superseded preview databases only after the new Worker deployed", () => {
+    const deployIndex = source.indexOf(
+      "pnpm exec wrangler deploy --config wrangler.preview.json",
+    );
+    const supersededIndex = source.indexOf(
+      "Delete superseded preview databases after successful deploy",
+    );
+    expect(deployIndex).toBeGreaterThan(-1);
+    expect(supersededIndex).toBeGreaterThan(deployIndex);
+    const superseded = source.slice(
+      supersededIndex,
+      source.indexOf("Publish Badboy test link on PR"),
+    );
+    expect(superseded).toContain("always()");
+    expect(superseded).toContain("steps.deploy.outcome == 'success'");
+    expect(superseded).toContain('name == base or name.startswith(f"{base}-")');
+    expect(superseded).toContain('row.get("uuid") != keep_id');
+  });
+
+  it("cleans up the preview Worker and every per-PR D1 database revision via API when the PR closes", () => {
     expect(source).toContain("github.event.action == 'closed'");
     const cleanup = source.slice(source.indexOf("  cleanup:"));
     expect(cleanup).toContain('api("DELETE", f"/workers/scripts/{worker_name}")');
     expect(cleanup).toContain('api("DELETE", f"/d1/database/{database_uuid}")');
     expect(cleanup).toContain("badboy-agent-db-pr-${{ github.event.pull_request.number }}");
+    expect(cleanup).toContain('name == database_base or name.startswith(f"{database_base}-")');
     // Cleanup must not depend on checking out the PR head or pnpm install,
     // which fail after branch deletion or with a broken PR lockfile.
     expect(cleanup).not.toContain("actions/checkout");
@@ -322,10 +363,16 @@ describe("Android wake-word hardening", () => {
     expect(nodeTerminal).not.toContain("command.slice(0, 120)");
     expect(nodeTerminal).not.toContain("msg.slice(0, 200)");
     expect(nodeTerminal).not.toContain("req.url === '/shutdown'");
-    expect(nodeTerminal).toContain("closeAllConnections");
+    // Graceful shutdown keeps an in-flight job response connected so the
+    // poller can finalize the job, while idle keep-alive sockets close at once.
+    expect(nodeTerminal).not.toContain("closeAllConnections");
+    expect(nodeTerminal).toContain("closing.close(");
+    expect(nodeTerminal).toContain("closeIdleConnections");
+    expect(nodeTerminal).toContain("'Connection': 'close'");
     expect(nodePolicy).toContain("evaluateTerminalCommandPolicy");
     expect(engine).toContain("redirectOutputToLogcat: false");
     expect(poller).toContain("running command [REDACTED]");
     expect(poller).not.toContain("job.command.slice(0, 120)");
+    expect(poller).toContain("local terminal request failed");
   });
 });

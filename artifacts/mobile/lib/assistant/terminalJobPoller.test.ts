@@ -72,3 +72,13 @@ test('poll once reports errors instead of throwing', async () => {
   assert.equal(await pollTerminalJobOnce(deps), 'error');
   assert.ok(logs.some((line) => line.includes('offline')));
 });
+
+test('poll once finalizes a claimed job as failed when the local terminal request fails', async () => {
+  const { deps, posted, logs } = fakeDependencies({
+    runLocalCommand: async () => { throw new Error('socket closed'); },
+  });
+  assert.equal(await pollTerminalJobOnce(deps), 'error');
+  assert.deepEqual(posted, [{ id: 'job-1', exitCode: null }]);
+  assert.ok(logs.some((line) => line.includes('local terminal request failed')));
+  assert.ok(logs.every((line) => !line.includes('echo hi')));
+});

@@ -1,18 +1,50 @@
 'use strict';
 
 /**
- * Mirror of functions/api/terminalCommandPolicy.ts enforced by the embedded
- * Node.js terminal server before spawning a shell. Keep both policies aligned;
- * Vitest checks parity with shared fixtures.
+ * Command policy for the phone terminal bridge.
+ *
+ * This file is the single source of truth enforced both by the Cloudflare
+ * Worker (through functions/api/terminalCommandPolicy.ts) before a job is
+ * queued and by the embedded Node.js terminal runtime before spawning a
+ * shell (defense in depth). Keep policy rules here only, never in a second
+ * copy.
  */
 const MAX_TERMINAL_COMMAND_CHARS = 4000;
 
-const ALLOWED_COMMAND_PATTERN =
-  /^(?:printf|echo|true|false|pwd|ls|cat|head|tail|wc|grep|rg|find|stat|file|du|git|npm|pnpm|yarn|node|tsc|jest)(?=\s|$)/;
+const ALLOWED_COMMAND_NAMES = [
+  'printf', 'echo', 'true', 'false', 'pwd', 'ls', 'cat', 'head', 'tail', 'wc',
+  'grep', 'rg', 'find', 'stat', 'file', 'du', 'git', 'npm', 'pnpm', 'yarn',
+  'node', 'tsc', 'jest',
+];
+const ALLOWED_COMMANDS = new Set(ALLOWED_COMMAND_NAMES);
+const ALLOWED_COMMAND_PATTERN = new RegExp(`^(?:${ALLOWED_COMMAND_NAMES.join('|')})$`);
 
-const DENIED_COMMAND_PATTERN =
-  /(?:^|[\s;&|()<>`$\\])(?:rm|rmdir|dd|mkfs(?:\.[a-z0-9]+)?|mount|umount|reboot|shutdown|poweroff|halt|kill|killall|pkill|su|sudo|chmod|chown|chgrp|mv|cp|ln|touch|mkdir|mknod|tee|truncate|shred|base64|xxd|od|hexdump|curl|wget|nc|ncat|netcat|socat|ssh|scp|sftp|ftp|telnet|adb|fastboot|pm|am|cmd|svc|setprop|getprop|settings|logcat|dumpsys|input|monkey|termux-[a-z-]+|apt(?:-get)?|dpkg|pkg|pip[0-9]*|npx|env|printenv|xargs|chroot|insmod|rmmod|modprobe|sysctl|iptables|ifconfig|ping|nslookup|dig|traceroute|python[0-9.]*|perl|ruby|php|lua|bash|sh|zsh|dash|busybox|eval|exec|source)(?=$|[\s;&|()<>`$\\])/i;
+const DENIED_COMMAND_PATTERN = /^(?:rm|rmdir|dd|mkfs(?:\.[a-z0-9]+)?|mount|umount|reboot|shutdown|poweroff|halt|kill|killall|pkill|su|sudo|chmod|chown|chgrp|mv|cp|ln|touch|mkdir|mknod|tee|truncate|shred|base64|xxd|od|hexdump|curl|wget|nc|ncat|netcat|socat|ssh|scp|sftp|ftp|telnet|adb|fastboot|pm|am|cmd|svc|setprop|getprop|settings|logcat|dumpsys|input|monkey|termux-[a-z-]+|apt(?:-get)?|dpkg|pkg|pip[0-9]*|npx|env|printenv|xargs|chroot|insmod|rmmod|modprobe|sysctl|iptables|ifconfig|ping|nslookup|dig|traceroute|python[0-9.]*|perl|ruby|php|lua|bash|sh|zsh|dash|busybox|eval|exec|source)$/i;
 
+const GIT_READ_SUBCOMMANDS = new Set([
+  'status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'grep', 'describe', 'blame',
+]);
+
+const GIT_DENIED_ARGUMENTS = new Set([
+  '--output', '--ext-diff', '--textconv', '--no-textconv', '--exec', '--upload-pack',
+  '--receive-pack', '--config-env', '--exec-path', '--git-dir', '--work-tree', '-c',
+]);
+
+const PACKAGE_TEST_SUBCOMMANDS = new Set(['test', 'run', 'ls', 'list', '--version', '-v']);
+
+const FIND_DENIED_FLAGS = new Set([
+  '-exec', '-execdir', '-ok', '-okdir', '-delete', '-fprint', '-fprint0', '-fprintf', '-fls',
+]);
+
+const NODE_SCRIPT_PATTERN = /^[A-Za-z0-9_./-]+\.(?:c?js|mjs)$/;
+const NPM_SCRIPT_NAME_PATTERN = /^[A-Za-z0-9:_-]+$/;
+
+/**
+ * Quote-aware shell syntax check. Unquoted characters that can chain commands,
+ * redirect, expand or glob are rejected; inside double quotes only `$` and
+ * backticks expand; single quotes are literal. Backslashes are rejected
+ * everywhere so quoting/escaping can never hide an unsafe token.
+ */
 function findUnsafeShellSyntax(command) {
   let quote = null;
   for (let i = 0; i < command.length; i += 1) {
@@ -38,32 +70,50 @@ function findUnsafeShellSyntax(command) {
   return quote ? 'unterminated quote' : null;
 }
 
-const ALLOWED_COMMANDS = new Set([
-  'printf', 'echo', 'true', 'false', 'pwd', 'ls', 'cat', 'head', 'tail', 'wc',
-  'grep', 'rg', 'find', 'stat', 'file', 'du', 'git', 'npm', 'pnpm', 'yarn',
-  'node', 'tsc', 'jest',
-]);
+/**
+ * Splits a syntactically validated command into shell words with quoting
+ * removed, so program rules only inspect the executable and argument rules
+ * inspect real argument values. Only call after findUnsafeShellSyntax clears
+ * the command.
+ */
+function splitShellWords(command) {
+  const words = [];
+  let current = '';
+  let quote = null;
+  let hasToken = false;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else current += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = null;
+      else current += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (ch === ' ' || ch === '\t') {
+      if (hasToken) {
+        words.push(current);
+        current = '';
+        hasToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+  if (hasToken) words.push(current);
+  return words;
+}
 
-const GIT_READ_SUBCOMMANDS = new Set([
-  'status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'grep', 'describe', 'blame',
-]);
-
-const GIT_DENIED_ARGUMENTS = new Set([
-  '--output', '--ext-diff', '--textconv', '--no-textconv', '--exec', '--upload-pack',
-  '--receive-pack', '--config-env', '--exec-path', '--git-dir', '--work-tree', '-c',
-]);
-
-const PACKAGE_TEST_SUBCOMMANDS = new Set(['test', 'run', 'ls', 'list', '--version', '-v']);
-
-const FIND_DENIED_FLAGS = new Set([
-  '-exec', '-execdir', '-ok', '-okdir', '-delete', '-fprint', '-fprint0', '-fprintf', '-fls',
-]);
-
-const NODE_SCRIPT_PATTERN = /^[A-Za-z0-9_./-]+\.(?:c?js|mjs)$/;
-const NPM_SCRIPT_NAME_PATTERN = /^[A-Za-z0-9:_-]+$/;
-
-function isUnsafePathToken(token) {
-  const value = token.replace(/['"]/g, '');
+function isUnsafePathToken(value) {
   if (!value) return false;
   if (value.startsWith('/') || value.startsWith('~')) return true;
   if (value.includes('..')) return true;
@@ -77,6 +127,14 @@ function reject(reason) {
   return { allowed: false, reason };
 }
 
+function isDeniedGitArgument(token) {
+  if (GIT_DENIED_ARGUMENTS.has(token)) return true;
+  if (token.startsWith('-c') && !token.startsWith('--')) return true;
+  return [...GIT_DENIED_ARGUMENTS].some(
+    (flag) => flag.startsWith('--') && token.startsWith(`${flag}=`),
+  );
+}
+
 function evaluateTerminalCommandPolicy(command) {
   if (typeof command !== 'string') return reject('command is required');
   const trimmed = command.trim();
@@ -87,67 +145,64 @@ function evaluateTerminalCommandPolicy(command) {
   if (unsafeSyntax) {
     return reject(`shell chaining, redirection and expansion are not allowed (${unsafeSyntax})`);
   }
-  if (DENIED_COMMAND_PATTERN.test(trimmed)) {
+
+  const words = splitShellWords(trimmed);
+  const executable = words[0] || '';
+  if (DENIED_COMMAND_PATTERN.test(executable)) {
     return reject('command contains a blocked binary');
   }
-  if (!ALLOWED_COMMAND_PATTERN.test(trimmed)) {
+  if (!ALLOWED_COMMAND_PATTERN.test(executable) || !ALLOWED_COMMANDS.has(executable)) {
     return reject('command is not on the allowlist');
   }
 
-  const tokens = trimmed.split(/\s+/);
-  const executable = tokens[0];
-  if (!ALLOWED_COMMANDS.has(executable)) {
-    return reject('command is not on the allowlist');
-  }
-  for (const token of tokens.slice(1)) {
+  const args = words.slice(1);
+  for (const token of args) {
     if (isUnsafePathToken(token)) {
       return reject('paths must stay inside the terminal workspace');
     }
   }
+
   if (executable === 'git') {
-    const subcommand = tokens[1];
+    const subcommand = args[0];
     if (!subcommand || subcommand.startsWith('-') || !GIT_READ_SUBCOMMANDS.has(subcommand)) {
       return reject('only read-only git subcommands are allowed');
     }
-    const deniedGitArgument = tokens.slice(2).some((token) => {
-      if (GIT_DENIED_ARGUMENTS.has(token)) return true;
-      if (token.startsWith('-c') && !token.startsWith('--')) return true;
-      return [...GIT_DENIED_ARGUMENTS].some(
-        (flag) => flag.startsWith('--') && token.startsWith(`${flag}=`),
-      );
-    });
-    if (deniedGitArgument) {
+    if (args.slice(1).some(isDeniedGitArgument)) {
       return reject('git argument is not allowed');
     }
   }
+
   if (executable === 'npm' || executable === 'pnpm' || executable === 'yarn') {
-    const subcommand = tokens[1];
+    const subcommand = args[0];
     if (!subcommand || !PACKAGE_TEST_SUBCOMMANDS.has(subcommand)) {
       return reject('only package test, run, list and version commands are allowed');
     }
     if (subcommand === 'run') {
-      const script = tokens[2];
+      const script = args[1];
       if (!script || !NPM_SCRIPT_NAME_PATTERN.test(script)) {
         return reject('package script name is invalid');
       }
     }
   }
+
   if (executable === 'node') {
-    const second = tokens[1];
+    const second = args[0];
     if (!second) return reject('node requires --version or a workspace script');
     const isVersion = second === '--version' || second === '-v';
     if (!isVersion && (second.startsWith('-') || !NODE_SCRIPT_PATTERN.test(second))) {
       return reject('node eval and inline code flags are not allowed');
     }
   }
+
   if (executable === 'find') {
-    if (tokens.slice(1).some((token) => FIND_DENIED_FLAGS.has(token))) {
+    if (args.some((token) => FIND_DENIED_FLAGS.has(token))) {
       return reject('find may not execute commands or write files');
     }
   }
+
   if (executable === 'rg') {
     if (
-      tokens.slice(1).some(
+      args.some(
         (token) =>
           token === '--pre' ||
           token.startsWith('--pre=') ||
@@ -158,6 +213,7 @@ function evaluateTerminalCommandPolicy(command) {
       return reject('rg preprocessor commands are not allowed');
     }
   }
+
   return { allowed: true };
 }
 
