@@ -32,6 +32,11 @@ export interface TerminalJobPollerDependencies {
   // fail permanently on a server that is not listening yet. Checked BEFORE
   // claiming; an in-flight job keeps its existing result path.
   isTerminalReady?: (token: string) => boolean | Promise<boolean>;
+  // True after stop() — checked after async readiness probes and again
+  // immediately before claim so a stop that races a successful /health
+  // response cannot claim a job against a terminal that is already shutting
+  // down.
+  isCancelled?: () => boolean;
   onLog?: (message: string) => void;
   intervalMs?: number;
 }
@@ -40,6 +45,7 @@ export async function pollTerminalJobOnce(
   dependencies: TerminalJobPollerDependencies,
 ): Promise<'idle' | 'ran' | 'error'> {
   try {
+    if (dependencies.isCancelled?.()) return 'idle';
     const running = await dependencies.isTerminalRunning?.() ?? true;
     if (!running) return 'idle';
     // Resolve the token and Node readiness BEFORE claiming: claiming marks
@@ -54,6 +60,18 @@ export async function pollTerminalJobOnce(
     const ready = await dependencies.isTerminalReady?.(token) ?? true;
     if (!ready) {
       dependencies.onLog?.('local terminal not ready yet; not claiming a job');
+      return 'idle';
+    }
+    // Re-check after the async readiness probe: stop() may have raced the
+    // /health response. Claiming now would mark the job running and then
+    // fail permanently against a stopped terminal.
+    if (dependencies.isCancelled?.()) {
+      dependencies.onLog?.('terminal poller cancelled before claim; not claiming a job');
+      return 'idle';
+    }
+    const runningAfterReady = await dependencies.isTerminalRunning?.() ?? true;
+    if (!runningAfterReady) {
+      dependencies.onLog?.('terminal stopped before claim; not claiming a job');
       return 'idle';
     }
     const job = await dependencies.fetchNextJob();
@@ -88,10 +106,14 @@ export async function pollTerminalJobOnce(
 export function startTerminalJobPolling(dependencies: TerminalJobPollerDependencies): { stop: () => void } {
   let inFlight = false;
   let stopped = false;
+  const depsWithCancel: TerminalJobPollerDependencies = {
+    ...dependencies,
+    isCancelled: () => stopped || (dependencies.isCancelled?.() ?? false),
+  };
   const tick = () => {
     if (stopped || inFlight) return;
     inFlight = true;
-    void pollTerminalJobOnce(dependencies).finally(() => {
+    void pollTerminalJobOnce(depsWithCancel).finally(() => {
       inFlight = false;
     });
   };
