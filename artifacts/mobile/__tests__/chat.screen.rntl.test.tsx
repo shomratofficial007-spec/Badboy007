@@ -20,7 +20,10 @@ import {
   speak,
   stopSpeaking,
 } from '@/lib/assistant/voice';
-import { shouldContinueVoiceConversation } from '@/lib/assistant/voiceConversation';
+import {
+  shouldContinueVoiceConversation,
+  shouldContinueVoiceSession,
+} from '@/lib/assistant/voiceConversation';
 
 import { useAssistant } from '@/context/AssistantContext';
 import {
@@ -189,6 +192,7 @@ jest.mock('@/lib/assistant/voice', () => ({
   getVoiceErrorMessage: jest.fn(() => ''),
   getVoiceLanguageLabel: jest.fn((code: string) => code),
   isDictationAvailable: jest.fn(() => false),
+  isSpeechActive: jest.fn(() => false),
   speak: jest.fn(() => true),
   stopSpeaking: jest.fn(async () => {}),
   shouldUseNativeAndroidDictation: jest.fn(() => false),
@@ -330,6 +334,61 @@ describe('ChatScreen UI', () => {
   // Full ChatScreen render + abort handling under coverage can exceed Jest's
   // default 5s budget on loaded CI runners; give this async integration test
   // an explicit CI-safe timeout instead of failing on timing.
+  it('stops an active live voice session without reopening the microphone or restarting capture', async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = 'android';
+    try {
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(true);
+      jest.mocked(shouldContinueVoiceSession).mockReturnValue(true);
+      jest.mocked(shouldUseNativeAndroidDictation).mockReturnValue(false);
+      jest.mocked(transcribeRecordedAudio).mockResolvedValue('থামার আগের কথা');
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockResolvedValue({
+        granted: true,
+      } as never);
+      mockAudioRecorder.record.mockClear();
+      mockAudioRecorder.prepareToRecordAsync.mockClear();
+
+      await render(
+        <AssistantMockProvider
+          initialSettings={{
+            voiceProcessingConsent: true,
+            voiceInputEnabled: true,
+            voiceOutputEnabled: true,
+          }}
+        >
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+
+      await fireEvent.press(screen.getByLabelText('লাইভ ভয়েস কথোপকথন শুরু করুন'));
+      await waitFor(() => expect(mockAudioRecorder.record).toHaveBeenCalledTimes(1));
+      expect(screen.getByLabelText('লাইভ ভয়েস কথোপকথন বন্ধ করুন')).toBeOnTheScreen();
+
+      await fireEvent.press(screen.getByLabelText('লাইভ ভয়েস কথোপকথন বন্ধ করুন'));
+      await waitFor(() =>
+        expect(screen.getByLabelText('লাইভ ভয়েস কথোপকথন শুরু করুন')).toBeOnTheScreen(),
+      );
+      // Give any stale timer/continuation a chance to reopen capture.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(mockAudioRecorder.record).toHaveBeenCalledTimes(1);
+      expect(mockAudioRecorder.prepareToRecordAsync).toHaveBeenCalledTimes(1);
+      expect(stopSpeaking).toHaveBeenCalled();
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(false);
+      jest.mocked(shouldContinueVoiceSession).mockReturnValue(false);
+      jest.mocked(shouldUseNativeAndroidDictation).mockReturnValue(false);
+      jest.mocked(transcribeRecordedAudio).mockReset().mockResolvedValue('');
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockResolvedValue({
+        granted: false,
+      } as never);
+      mockAudioRecorder.isRecording = false;
+      mockAudioRecorder.uri = null;
+    }
+  }, 15_000);
+
   it('stops an active generation from the composer and keeps the partial answer', async () => {
     mockStreamAgenticReply.mockImplementationOnce(async (...args: unknown[]) => {
       const onChunk = args[3] as (chunk: string) => void;
