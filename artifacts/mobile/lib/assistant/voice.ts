@@ -6,6 +6,7 @@
 // Text-to-speech runs through native TTS engine on mobile or browser local voices on web.
 
 import { sanitizeSpeechText } from './speechText';
+import { setWakeWordPlaybackActive } from './wakeWord';
 
 export function shouldRestartContinuousRecognition(continuous: boolean, finished: boolean, cancelRequested: boolean): boolean {
   return continuous && !finished && !cancelRequested;
@@ -485,6 +486,11 @@ interface SpeechCallbacks {
   onTranscript: (text: string, isFinal: boolean) => void;
   /** Keep the native recognizer alive across final segments for Live Voice Conversation. */
   continuous?: boolean;
+  /**
+   * Return false once the owning voice session was stopped/replaced. Continuous
+   * recognizer restarts are then abandoned instead of reopening the microphone.
+   */
+  shouldContinue?: () => boolean;
   onConfidence?: (confidence: number | null) => void;
   onError?: (errorType?: string) => void;
   onDone?: () => void;
@@ -719,6 +725,9 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
     let androidLanguageSwitchOptions: AndroidSpeechLanguageSwitchOptions | null = null;
     let recognitionPlans: AndroidSpeechRecognitionPlan[] | null = null;
     let planIndex = 0;
+    // A stopped/replaced session must not be revived by a delayed recognizer
+    // restart or provider-retry timer.
+    const canContinue = () => callbacks.shouldContinue?.() !== false;
     const finish = () => {
       if (finished) return;
       finished = true;
@@ -766,6 +775,7 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
     };
 
     const scheduleFallbackAttempt = (reason: string) => {
+      if (!canContinue()) return false;
       if (!canAdvanceToFallback(reason)) return false;
       planIndex += 1;
       retryingWithFallback = true;
@@ -794,6 +804,11 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
       retryTimer = setTimeout(() => {
         retryTimer = null;
         if (finished || cancelRequested) return;
+        if (!canContinue()) {
+          cleanup();
+          finish();
+          return;
+        }
         retryingWithFallback = false;
         registerNativeListeners();
         void startCurrentNativeAttempt();
@@ -801,8 +816,10 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
       return true;
     };
 
-    const scheduleNativeRestart = () => {
-      if (!shouldRestartContinuousRecognition(Boolean(callbacks.continuous), finished, cancelRequested) || restartTimer) return;
+    const scheduleNativeRestart = (): boolean => {
+      if (!canContinue()) return false;
+      if (!shouldRestartContinuousRecognition(Boolean(callbacks.continuous), finished, cancelRequested)) return false;
+      if (restartTimer) return true;
       clearWatchdog();
       attemptGeneration += 1;
       // Detach the finished segment so a late callback cannot fire twice
@@ -811,13 +828,19 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
       restartTimer = setTimeout(() => {
         restartTimer = null;
         if (finished || cancelRequested) return;
+        if (!canContinue()) {
+          cleanup();
+          finish();
+          return;
+        }
         registerNativeListeners();
         void startCurrentNativeAttempt();
       }, 350);
+      return true;
     };
 
     async function startCurrentNativeAttempt(): Promise<void> {
-      if (finished || cancelRequested) return;
+      if (finished || cancelRequested || !canContinue()) return;
       applyCurrentPlan();
       attemptStarted = false;
       // A start that never resolves is a startup failure; once start() resolves,
@@ -843,6 +866,12 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
           ...(recognitionServicePackage && os === 'android' ? { androidRecognitionServicePackage: recognitionServicePackage } : {}),
           ...(androidLanguageSwitchOptions ?? {}),
         }));
+        if (finished || cancelRequested) return;
+        if (!canContinue()) {
+          cleanup();
+          finish();
+          return;
+        }
         attemptStarted = true;
         // Re-arm from the moment the recognizer actually started listening.
         if (!finished && !cancelRequested) {
@@ -972,6 +1001,11 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
         'result',
         (event: { results?: Array<{ transcript?: string; confidence?: number }>; isFinal?: boolean }) => {
           if (generation !== attemptGeneration || retryingWithFallback || finished || cancelRequested) return;
+          if (!canContinue()) {
+            cleanup();
+            finish();
+            return;
+          }
           const results = event.results ?? [];
           if (!results.length) return;
           const transcript = selectBestRecognitionTranscript(results);
@@ -1019,6 +1053,11 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
 
       const errSub = nativeModule.addListener('error', (event: { error?: string; message?: string }) => {
         if (generation !== attemptGeneration || retryingWithFallback || finished || cancelRequested) return;
+        if (!canContinue()) {
+          cleanup();
+          finish();
+          return;
+        }
         // Keep diagnostic details in Android logs without logging recognized speech.
         const errorType = event?.error ?? 'speech_error';
         console.error('[BadboyVoice] Native speech-recognition error', {
@@ -1035,7 +1074,9 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
         // Recover from provider silence/network interruptions in Live Voice mode.
         // Keep listeners attached and restart only after this recognizer reports its error.
         if (callbacks.continuous && !cancelRequested && ['no-speech', 'no_match', 'network', 'speech_timeout'].includes(errorType)) {
-          scheduleNativeRestart();
+          if (scheduleNativeRestart()) return;
+          cleanup();
+          finish();
           return;
         }
         cleanup();
@@ -1050,10 +1091,9 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
 
       const endSub = nativeModule.addListener('end', () => {
         if (generation !== attemptGeneration || retryingWithFallback || finished || cancelRequested) return;
-        if (shouldRestartContinuousRecognition(Boolean(callbacks.continuous), finished, cancelRequested)) {
+        if (scheduleNativeRestart()) {
           // Android recognizers may terminate a segment after silence/provider limits.
           // Restart only after the previous native session has emitted end.
-          scheduleNativeRestart();
           return;
         }
         cleanup();
@@ -1070,18 +1110,39 @@ export function dictateOnce(callbacks: SpeechCallbacks): () => void {
       // and re-arm a shorter one once permission has been resolved.
       resetWatchdog(() => nativeModule.abort(), cleanup, finish, 'start_failed', 60000);
       let permission: { granted?: boolean } | null = null;
+      let permissionCheckFailed = false;
       try {
-        permission = await nativeModule.requestPermissionsAsync();
+        // Android's request path always launches the system permission
+        // activity, even when RECORD_AUDIO is already granted. That focus
+        // switch pauses foreground TTS (Test Voice / reply playback) and
+        // cancels it. Reuse an existing grant and only prompt when needed.
+        permission = typeof nativeModule.getPermissionsAsync === 'function'
+          ? await nativeModule.getPermissionsAsync()
+          : null;
       } catch (cause) {
         if (finished || cancelRequested) return;
-        console.error('[BadboyVoice] Native speech permission request failed', {
+        permissionCheckFailed = true;
+        console.warn('[BadboyVoice] Native speech permission check failed; requesting permission', {
           error: cause instanceof Error ? cause.message : String(cause),
           platform: os,
         });
-        cleanup();
-        finish();
-        callbacks.onError?.('permission-denied');
-        return;
+      }
+      if (finished || cancelRequested) return;
+      if (!permission?.granted) {
+        try {
+          permission = await nativeModule.requestPermissionsAsync();
+        } catch (cause) {
+          if (finished || cancelRequested) return;
+          console.error('[BadboyVoice] Native speech permission request failed', {
+            error: cause instanceof Error ? cause.message : String(cause),
+            platform: os,
+            permissionCheckFailed,
+          });
+          cleanup();
+          finish();
+          callbacks.onError?.('permission-denied');
+          return;
+        }
       }
       if (finished || cancelRequested) return;
       if (!permission?.granted) {
@@ -1428,6 +1489,20 @@ let activeSpeechCleanup: (() => void) | null = null;
 let activeSpeechStoppedSettle: (() => void) | null = null;
 let speechRunId = 0;
 
+/** True while Badboy TTS is being fetched/played (including cloud playback). */
+export function isSpeechActive(): boolean {
+  return activeSpeechStoppedSettle !== null;
+}
+
+/** Pause native wake-word inference while TTS plays so the detector never hears its own echo. */
+function setPlaybackWakeSuppression(active: boolean): void {
+  try {
+    setWakeWordPlaybackActive(active);
+  } catch {
+    // Wake-word suppression is best-effort and must never break speech playback.
+  }
+}
+
 export function shouldStopSpeechWhenAppLeavesForeground(state: string): boolean {
   return state !== 'active';
 }
@@ -1656,6 +1731,10 @@ export function speak(
   const cloudVoiceForText = cloudVoice && getVoiceLanguageGroup(cloudVoice) === effectiveBase ? cloudVoice : null;
   const useInstalledVoice = Boolean(voiceIdentifier) && !cloudVoice && selectedBase === effectiveBase;
   stopSpeaking();
+  // Suspend native wake detection for the whole utterance (cloud fetch +
+  // playback); the native gate keeps draining AudioRecord and adds a short
+  // cooldown after release. Cleared on finish, failure or stop below.
+  setPlaybackWakeSuppression(true);
   // Speech playback must not continue unexpectedly after the app moves to
   // background — unless this is a voice-conversation turn that explicitly
   // allows background (bubble) playback.
@@ -1692,6 +1771,7 @@ export function speak(
     if (settled) return;
     settled = true;
     cleanup();
+    setPlaybackWakeSuppression(false);
     try {
       callbacks.onStopped?.();
     } catch {
@@ -1702,12 +1782,14 @@ export function speak(
     if (settled || !isCurrent()) return;
     settled = true;
     cleanup();
+    setPlaybackWakeSuppression(false);
     callbacks.onDone?.();
   };
   const fail = (error: unknown) => {
     if (settled || !isCurrent()) return;
     settled = true;
     cleanup();
+    setPlaybackWakeSuppression(false);
     callbacks.onError?.(error);
   };
   activeSpeechStoppedSettle = settleStopped;

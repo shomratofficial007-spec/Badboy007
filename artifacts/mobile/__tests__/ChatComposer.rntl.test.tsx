@@ -47,7 +47,8 @@ const baseProps = {
   voiceInputEnabled: true,
   voiceProcessingConsent: true,
   onToggleVoice: jest.fn(),
-  onToggleLiveVoice: jest.fn(),
+  onStartLiveVoice: jest.fn(),
+  onStopLiveVoice: jest.fn(),
 };
 
 describe('ChatComposer', () => {
@@ -114,6 +115,65 @@ describe('ChatComposer', () => {
 
     expect(screen.getByLabelText('লাইভ ভয়েস কথোপকথন চলছে')).toBeDisabled();
     expect(screen.getByLabelText('লাইভ ভয়েস কথোপকথন বন্ধ করুন')).toBeOnTheScreen();
+  });
+
+  it('uses separate start and stop handlers so phone-off never restarts a session', async () => {
+    const onStartLiveVoice = jest.fn();
+    const onStopLiveVoice = jest.fn();
+    const { rerender } = await render(
+      <ChatComposer
+        {...baseProps}
+        onStartLiveVoice={onStartLiveVoice}
+        onStopLiveVoice={onStopLiveVoice}
+      />,
+    );
+
+    await fireEvent.press(screen.getByLabelText('লাইভ ভয়েস কথোপকথন শুরু করুন'));
+    expect(onStartLiveVoice).toHaveBeenCalledTimes(1);
+    expect(onStopLiveVoice).not.toHaveBeenCalled();
+
+    await rerender(
+      <ChatComposer
+        {...baseProps}
+        voiceSessionMode="live"
+        onStartLiveVoice={onStartLiveVoice}
+        onStopLiveVoice={onStopLiveVoice}
+      />,
+    );
+    await fireEvent.press(screen.getByLabelText('লাইভ ভয়েস কথোপকথন বন্ধ করুন'));
+    expect(onStopLiveVoice).toHaveBeenCalledTimes(1);
+    expect(onStartLiveVoice).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps phone-off bound to stop while a reply is generating or ready to send', async () => {
+    const onStartLiveVoice = jest.fn();
+    const onStopLiveVoice = jest.fn();
+    const { rerender } = await render(
+      <ChatComposer
+        {...baseProps}
+        voiceSessionMode="live"
+        busy
+        onStopGenerating={jest.fn()}
+        onStartLiveVoice={onStartLiveVoice}
+        onStopLiveVoice={onStopLiveVoice}
+      />,
+    );
+
+    await fireEvent.press(screen.getByLabelText('লাইভ ভয়েস কথোপকথন বন্ধ করুন'));
+    expect(onStopLiveVoice).toHaveBeenCalledTimes(1);
+
+    await rerender(
+      <ChatComposer
+        {...baseProps}
+        voiceSessionMode="live"
+        draft="উত্তর"
+        onStartLiveVoice={onStartLiveVoice}
+        onStopLiveVoice={onStopLiveVoice}
+      />,
+    );
+    await fireEvent.press(screen.getByLabelText('লাইভ ভয়েস কথোপকথন বন্ধ করুন'));
+    expect(onStopLiveVoice).toHaveBeenCalledTimes(2);
+    expect(onStartLiveVoice).not.toHaveBeenCalled();
   });
 
   it('switches send to a stop action while the assistant is generating', async () => {

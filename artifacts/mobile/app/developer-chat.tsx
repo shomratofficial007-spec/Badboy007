@@ -782,7 +782,8 @@ export default function DeveloperChatScreen() {
         voiceInputEnabled={settings.voiceInputEnabled}
         voiceProcessingConsent={settings.voiceProcessingConsent}
         onToggleVoice={() => void toggleDictation()}
-        onToggleLiveVoice={() => setError('লাইভ ভয়েস কথোপকথন ডেভেলপার চ্যাটে এখনো নেই — mic বাটন দিয়ে বলুন, লেখা draft-এ আসবে।')}
+        onStartLiveVoice={() => setError('লাইভ ভয়েস কথোপকথন ডেভেলপার চ্যাটে এখনো নেই — mic বাটন দিয়ে বলুন, লেখা draft-এ আসবে।')}
+        onStopLiveVoice={() => setError('লাইভ ভয়েস কথোপকথন ডেভেলপার চ্যাটে এখনো নেই — mic বাটন দিয়ে বলুন, লেখা draft-এ আসবে।')}
       />
     </KeyboardAvoidingView>
   );

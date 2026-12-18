@@ -31,7 +31,10 @@ interface ChatComposerProps {
   voiceInputEnabled: boolean;
   voiceProcessingConsent: boolean;
   onToggleVoice: () => void;
-  onToggleLiveVoice: () => void;
+  /** Starts a new live-voice conversation; must never stop an active one. */
+  onStartLiveVoice: () => void;
+  /** Always stops the active voice conversation; never starts a new one. */
+  onStopLiveVoice: () => void;
 }
 
 /** Composer row: attachments, text input, dictation and send/live-voice action. */
@@ -56,7 +59,8 @@ export function ChatComposer({
   voiceInputEnabled,
   voiceProcessingConsent,
   onToggleVoice,
-  onToggleLiveVoice,
+  onStartLiveVoice,
+  onStopLiveVoice,
 }: ChatComposerProps) {
   const voiceButtonLabel =
     voiceSessionMode === 'wake' || voiceSessionMode === 'live'
@@ -168,7 +172,7 @@ export function ChatComposer({
           </Pressable>
           {liveVoiceActive ? (
             <Pressable
-              onPress={onToggleLiveVoice}
+              onPress={onStopLiveVoice}
               accessibilityRole="button"
               accessibilityLabel="লাইভ ভয়েস কথোপকথন বন্ধ করুন"
               style={[styles.roundButton, { backgroundColor: colors.primary }]}
@@ -195,7 +199,7 @@ export function ChatComposer({
           </Pressable>
           {liveVoiceActive ? (
             <Pressable
-              onPress={onToggleLiveVoice}
+              onPress={onStopLiveVoice}
               accessibilityRole="button"
               accessibilityLabel="লাইভ ভয়েস কথোপকথন বন্ধ করুন"
               style={[styles.roundButton, { backgroundColor: colors.primary }]}
@@ -206,7 +210,7 @@ export function ChatComposer({
         </>
       ) : (
         <Pressable
-          onPress={onToggleLiveVoice}
+          onPress={liveVoiceActive ? onStopLiveVoice : onStartLiveVoice}
           accessibilityRole="button"
           accessibilityLabel={liveVoiceActive ? 'লাইভ ভয়েস কথোপকথন বন্ধ করুন' : 'লাইভ ভয়েস কথোপকথন শুরু করুন'}
           disabled={liveVoiceDisabled}

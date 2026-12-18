@@ -29,6 +29,9 @@ class BadboyWakeWordModule : Module() {
     // floor excluded Android 8-13 devices even though the TFLite/AudioRecord
     // pipeline itself needs nothing newer (verified on an Android 12 device).
     Function("isSupported") { Build.VERSION.SDK_INT >= 26 }
+    Function("setPlaybackActive") { active: Boolean ->
+      BadboyWakeWordBridge.playbackGate.setPlaybackActive(active)
+    }
     AsyncFunction("getStatus") { BadboyWakeWordBridge.status() }
     AsyncFunction("getCombinedStatus") {
       val context = appContext.reactContext ?: throw IllegalStateException("Android context unavailable")
@@ -153,6 +156,9 @@ class BadboyWakeWordModule : Module() {
 
 internal object BadboyWakeWordBridge {
   @Volatile var emit: ((String, Bundle) -> Unit)? = null
+  // Shared by the module (JS thread) and service (detector thread) so TTS
+  // playback pauses wake inference in the same process.
+  val playbackGate = WakeWordPlaybackGate(clock = { android.os.SystemClock.elapsedRealtime() })
   @Volatile var state = "stopped"
   @Volatile var loaded = false
   @Volatile var wakeRunning = false
