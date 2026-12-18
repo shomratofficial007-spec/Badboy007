@@ -165,7 +165,67 @@ function evaluateTerminalCommandPolicy(command) {
   }
 
   const args = words.slice(1);
-  for (const token of args) {
+
+  // For grep/rg the first non-option argument is the search pattern, not a
+  // path. Patterns commonly contain "https://" or other URL-like text that
+  // isUnsafePathToken would reject. Only path-like arguments (file operands
+  // and -f/--file pattern-file options) are checked for traversal.
+  const pathCheckArgs = (() => {
+    if (executable !== 'grep' && executable !== 'rg') return args;
+    const pathArgs = [];
+    let patternSeen = false;
+    for (let i = 0; i < args.length; i += 1) {
+      const token = args[i];
+      if (token === '--') {
+        // Everything after -- is operands; first is still pattern if not seen.
+        for (let j = i + 1; j < args.length; j += 1) {
+          if (!patternSeen) {
+            patternSeen = true;
+            continue;
+          }
+          pathArgs.push(args[j]);
+        }
+        break;
+      }
+      if (token.startsWith('-')) {
+        // Combined short options like -nH or long options.
+        // -f / --file / -e take a following argument that is a pattern or file.
+        const isFileOpt =
+          token === '-f' ||
+          token === '--file' ||
+          token.startsWith('--file=') ||
+          token === '-e' ||
+          token === '--regexp' ||
+          token.startsWith('--regexp=');
+        if (token.startsWith('--file=') || token.startsWith('--regexp=')) {
+          // Value is attached; for --file= the value is a path.
+          if (token.startsWith('--file=')) {
+            pathArgs.push(token.slice('--file='.length));
+          }
+          // --regexp= value is a pattern, skip path check.
+          continue;
+        }
+        if (isFileOpt && i + 1 < args.length) {
+          const next = args[i + 1];
+          if (token === '-f' || token === '--file') {
+            pathArgs.push(next);
+          }
+          // -e / --regexp next is pattern — skip.
+          i += 1;
+          continue;
+        }
+        continue;
+      }
+      if (!patternSeen) {
+        patternSeen = true;
+        continue; // search pattern
+      }
+      pathArgs.push(token);
+    }
+    return pathArgs;
+  })();
+
+  for (const token of pathCheckArgs) {
     if (isUnsafePathToken(token)) {
       return reject('paths must stay inside the terminal workspace');
     }
