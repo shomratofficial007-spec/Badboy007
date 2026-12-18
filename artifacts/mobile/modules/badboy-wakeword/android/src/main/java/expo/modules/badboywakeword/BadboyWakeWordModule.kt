@@ -158,7 +158,7 @@ internal object BadboyWakeWordBridge {
   @Volatile var emit: ((String, Bundle) -> Unit)? = null
   // Shared by the module (JS thread) and service (detector thread) so TTS
   // playback pauses wake inference in the same process.
-  val playbackGate = WakeWordPlaybackGate { android.os.SystemClock.elapsedRealtime() }
+  val playbackGate = WakeWordPlaybackGate(clock = { android.os.SystemClock.elapsedRealtime() })
   @Volatile var state = "stopped"
   @Volatile var loaded = false
   @Volatile var wakeRunning = false
