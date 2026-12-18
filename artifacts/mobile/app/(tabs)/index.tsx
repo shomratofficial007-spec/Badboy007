@@ -50,6 +50,7 @@ import {
   getVoiceErrorMessage,
   getVoiceLanguageLabel,
   isDictationAvailable,
+  isSpeechActive,
   speak,
   stopSpeaking,
   shouldFallbackToRecordedDictation,
@@ -1718,6 +1719,18 @@ export default function ChatScreen() {
     setWakeWordReady(false);
     const subscription = subscribeToWakeWord(() => {
       if (!active || wakeHandoffRef.current) return;
+      if (isSpeechActive()) {
+        // A detection that raced with TTS start must never launch recognition
+        // over playback. The native service stops itself when it triggers, so
+        // queue a re-arm now: the native playback gate keeps inference paused
+        // until TTS finishes and its echo cooldown elapses.
+        wakeHandoffRef.current = true;
+        void wakeWordLifecycle.enqueueStop()
+          .then(() => (active ? startWakeWordIfPermitted() : undefined))
+          .catch(() => undefined)
+          .finally(() => { wakeHandoffRef.current = false; });
+        return;
+      }
       wakeHandoffRef.current = true;
       setVoiceSession('wake');
       setWakeDetected(true);
