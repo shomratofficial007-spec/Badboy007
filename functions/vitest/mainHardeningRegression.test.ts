@@ -76,7 +76,14 @@ describe("PR preview isolation", () => {
     expect(failureCleanup).toContain("failure()");
     expect(failureCleanup).toContain("steps.preview-db.outputs.database_id != ''");
     expect(failureCleanup).toContain("steps.deploy.outcome != 'success'");
-    expect(failureCleanup).toContain('method="DELETE"');
+    // The failure cleanup must first check whether the active preview
+    // Worker's D1 bindings already include this database; only delete when
+    // the Worker is not bound to it (fail-safe otherwise).
+    expect(failureCleanup).toContain("PREVIEW_WORKER_NAME");
+    expect(failureCleanup).toContain('api("GET", f"/workers/scripts/{worker_name}")');
+    expect(failureCleanup).toContain("d1_databases");
+    expect(failureCleanup).toContain("Keeping failed preview database");
+    expect(failureCleanup).toContain('api("DELETE", f"/d1/database/{database_id}")');
     expect(failureCleanup).not.toContain("PREVIEW_DB_BASE");
   });
 
@@ -95,8 +102,12 @@ describe("PR preview isolation", () => {
     );
     expect(superseded).toContain("always()");
     expect(superseded).toContain("steps.deploy.outcome == 'success'");
-    expect(superseded).toContain('name == base or name.startswith(f"{base}-")');
-    expect(superseded).toContain('row.get("uuid") != keep_id');
+    // Only this run's own older attempts (base-<run_id>-<attempt>) are
+    // superseded; other runs of the same PR must never be deleted here.
+    expect(superseded).toContain("superseded_re = re.compile");
+    expect(superseded).toContain("if not match or row.get(\"uuid\") == keep_id:");
+    expect(superseded).toContain("if database_run_id == run_id and attempt < run_attempt:");
+    expect(superseded).toContain("superseded.append((name, row.get(\"uuid\")))");
   });
 
   it("cleans up the preview Worker and every per-PR D1 database revision via API when the PR closes", () => {
@@ -397,5 +408,24 @@ describe("Android wake-word hardening", () => {
     expect(poller).toContain("running command [REDACTED]");
     expect(poller).not.toContain("job.command.slice(0, 120)");
     expect(poller).toContain("local terminal request failed");
+  });
+});
+
+describe("Android Gradle Kotlin plugin seeding for included builds", () => {
+  it("patches the expo-modules-autolinking included build settings in both APK workflows", () => {
+    for (const name of ["android-apk-free.yml", "android-apk.yml"]) {
+      const source = workflow(name);
+      expect(source).toContain(
+        "Patch expo-modules-autolinking included build settings for the Kotlin plugin",
+      );
+      expect(source).toContain("-path '*/expo-modules-autolinking/android/expo-gradle-plugin/settings.gradle.kts'");
+      expect(source).toContain("python3 .github/scripts/patch-kotlin-plugin-settings.py");
+    }
+  });
+
+  it("provides a script that maps the Kotlin JVM plugin id to its Maven module", () => {
+    const script = read(".github/scripts/patch-kotlin-plugin-settings.py");
+    expect(script).toContain("kotlin-gradle-plugin:${requested.version}");
+    expect(script).toContain("LOCAL_PLUGIN_REPO");
   });
 });
