@@ -162,7 +162,9 @@ export default function DeveloperChatScreen() {
       if (!mounted) return;
       setTerminalRunning(!!status.terminalRunning);
       if (status.terminalRunning) setEngineState('running');
-      else if (engineState === 'running') setEngineState('idle');
+      // Functional update: this subscription is registered once, so reading
+      // `engineState` here would see the stale initial value and never clear.
+      else setEngineState((current) => (current === 'running' ? 'idle' : current));
     });
     return () => {
       mounted = false;

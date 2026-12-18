@@ -266,6 +266,28 @@ describe("release APK signing plumbing", () => {
     expect(publishSection).toContain("github.ref == 'refs/heads/main'");
   });
 
+  it("fails closed when the previous-release signing check cannot be verified", () => {
+    const compatStep = source.slice(source.indexOf("Verify in-place update signing compatibility"));
+    const compatSection = compatStep.slice(0, compatStep.indexOf("Upload APK artifact"));
+    // Previous asset is downloaded to a file path with -o, never a directory.
+    expect(compatSection).toContain('--pattern \'app-release.apk\' -o "${PREVIOUS_APK}"');
+    expect(compatSection).not.toContain('"$RUNNER_TEMP/previous-apk" --clobber');
+    // The most recent release that actually carries the APK is selected, and
+    // lookup/download/certificate failures refuse instead of assuming compat.
+    expect(compatSection).toContain("--limit 20");
+    expect(compatSection).toContain("refusing to assume signing compatibility");
+    expect(compatSection).not.toContain("compatible=true\" >> \"$GITHUB_OUTPUT\"\n            exit 0\n          fi\n          PREVIOUS_APK");
+  });
+
+  it("verifies the resolved release tag commit before and after publishing", () => {
+    expect(source).not.toContain("targetCommitish");
+    expect(source).toContain("git/ref/tags/${RELEASE_TAG}");
+    expect(source).toContain("git/tags/${obj_sha}");
+    expect(source).toContain('while [ "${obj_type}" = "tag" ]');
+    expect(source).toContain("already points at commit");
+    expect(source).toContain("VERIFIED_TAG_COMMIT");
+  });
+
   it("publishes only the exact APK built and signed in this workflow run", () => {
     expect(source).toContain("apk_sha256: ${{ steps.apk_checksum.outputs.sha256 }}");
     expect(source).toContain("EXPECTED_SHA256: ${{ needs.build-apk.outputs.apk_sha256 }}");

@@ -455,34 +455,50 @@ jobs:
           APK="artifacts/mobile/android/app/build/outputs/apk/release/app-release.apk"
           APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           test -s "$APK"
-          NEW_DIGEST="$("$APKSIGNER" verify --print-certs "$APK" | grep -m1 'certificate SHA-256 digest:' | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')"
+          NEW_DIGEST="$("$APKSIGNER" verify --print-certs "$APK" | grep -m1 'certificate SHA-256 digest:' | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f' || true)"
           if [ -z "$NEW_DIGEST" ]; then
             echo "::error::Could not read the new APK signing certificate."
             exit 1
           fi
-          PREVIOUS_TAG="$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 1 --json tagName --jq '.[0].tagName // empty' 2>/dev/null || true)"
+          # Fail closed: only a confirmed absence of any earlier release with
+          # an app-release.apk asset may skip the comparison. Lookup, download
+          # and certificate failures must never be treated as "compatible".
+          if ! RELEASE_TAGS="$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 20 --json tagName,isDraft --jq '[.[] | select(.isDraft == false)][].tagName' 2>/dev/null)"; then
+            echo "::error::Could not list previous releases; refusing to assume signing compatibility."
+            exit 1
+          fi
+          PREVIOUS_TAG=""
+          if [ -n "${RELEASE_TAGS}" ]; then
+            while IFS= read -r CANDIDATE_TAG; do
+              [ -n "${CANDIDATE_TAG}" ] || continue
+              if ! ASSETS="$(gh release view "${CANDIDATE_TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name' 2>/dev/null)"; then
+                echo "::error::Could not inspect release ${CANDIDATE_TAG} assets; refusing to assume signing compatibility."
+                exit 1
+              fi
+              case $'\n'"${ASSETS}"$'\n' in
+                *$'\napp-release.apk\n'*)
+                  PREVIOUS_TAG="${CANDIDATE_TAG}"
+                  break
+                  ;;
+              esac
+            done <<< "${RELEASE_TAGS}"
+          fi
           if [ -z "${PREVIOUS_TAG:-}" ]; then
-            echo "No previous release; in-place update compatibility check skipped."
+            echo "No previous release with app-release.apk; in-place update compatibility check skipped."
             echo "compatible=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           mkdir -p "$RUNNER_TEMP/previous-apk"
-          if ! gh release download "${PREVIOUS_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern 'app-release.apk' -o "$RUNNER_TEMP/previous-apk" --clobber 2>/dev/null; then
-            echo "::notice::Previous release ${PREVIOUS_TAG} has no app-release.apk asset; in-place update compatibility check skipped."
-            echo "compatible=true" >> "$GITHUB_OUTPUT"
-            exit 0
+          PREVIOUS_APK="$RUNNER_TEMP/previous-apk/app-release.apk"
+          if ! gh release download "${PREVIOUS_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern 'app-release.apk' -o "${PREVIOUS_APK}" --clobber; then
+            echo "::error::Could not download app-release.apk from previous release ${PREVIOUS_TAG}; refusing to assume signing compatibility."
+            exit 1
           fi
-          PREVIOUS_APK="$(find "$RUNNER_TEMP/previous-apk" -name 'app-release.apk' | head -n 1 || true)"
-          if [ -z "${PREVIOUS_APK:-}" ]; then
-            echo "::notice::Previous release ${PREVIOUS_TAG} has no app-release.apk asset; in-place update compatibility check skipped."
-            echo "compatible=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          OLD_DIGEST="$("$APKSIGNER" verify --print-certs "$PREVIOUS_APK" | grep -m1 'certificate SHA-256 digest:' | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')"
+          test -s "${PREVIOUS_APK}"
+          OLD_DIGEST="$("$APKSIGNER" verify --print-certs "${PREVIOUS_APK}" | grep -m1 'certificate SHA-256 digest:' | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f' || true)"
           if [ -z "${OLD_DIGEST:-}" ]; then
-            echo "::notice::Could not read the previous APK signing certificate; in-place update compatibility check skipped."
-            echo "compatible=true" >> "$GITHUB_OUTPUT"
-            exit 0
+            echo "::error::Could not read the previous APK signing certificate from release ${PREVIOUS_TAG}; refusing to assume signing compatibility."
+            exit 1
           fi
           if [ "$OLD_DIGEST" != "$NEW_DIGEST" ]; then
             echo "compatible=false" >> "$GITHUB_OUTPUT"
@@ -589,10 +605,56 @@ jobs:
           # at the default branch tip. main may advance while a release awaits
           # owner approval; without --target the tag would move to a newer
           # commit whose source no longer matches the signed APK.
+          #
+          # Verify the resolved Git tag itself, not release metadata:
+          # the release target field is only recorded when GitHub creates the tag, and
+          # an existing tag without a release would silently keep pointing at
+          # the wrong commit. Resolve refs/tags/<tag> through the Git
+          # database API, peeling annotated tags until a commit SHA remains.
+          resolve_tag_commit() {
+            local sha_and_type obj_sha obj_type
+            if ! sha_and_type="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" --jq '.object.sha + " " + .object.type' 2>/dev/null)"; then
+              return 1
+            fi
+            obj_sha="${sha_and_type%% *}"
+            obj_type="${sha_and_type##* }"
+            while [ "${obj_type}" = "tag" ]; do
+              if ! sha_and_type="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${obj_sha}" --jq '.object.sha + " " + .object.type' 2>/dev/null)"; then
+                return 1
+              fi
+              obj_sha="${sha_and_type%% *}"
+              obj_type="${sha_and_type##* }"
+            done
+            if [ "${obj_type}" != "commit" ] || [ -z "${obj_sha}" ]; then
+              return 1
+            fi
+            printf '%s' "${obj_sha}"
+          }
+          TAG_COMMIT=""
+          TAG_ERROR_FILE="$RUNNER_TEMP/tag-ref-error.txt"
+          if TAG_COMMIT="$(resolve_tag_commit)"; then
+            if [ "${TAG_COMMIT}" != "${BUILD_SHA}" ]; then
+              echo "::error::Release tag ${RELEASE_TAG} already points at commit ${TAG_COMMIT}, not the build commit ${BUILD_SHA}. Refusing to publish an APK whose tag source does not match."
+              exit 1
+            fi
+          else
+            # Only a confirmed absence (HTTP 404 on the ref) may proceed; any
+            # other resolution failure must stop the publish.
+            if ! gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" >/dev/null 2>"${TAG_ERROR_FILE}"; then
+              if ! grep -Eqi '404|not found' "${TAG_ERROR_FILE}"; then
+                echo "::error::Could not resolve release tag ${RELEASE_TAG} to a commit; refusing to publish an unverified tag."
+                cat "${TAG_ERROR_FILE}"
+                exit 1
+              fi
+            else
+              echo "::error::Release tag ${RELEASE_TAG} exists but could not be peeled to a commit; refusing to publish an unverified tag."
+              exit 1
+            fi
+            TAG_COMMIT=""
+          fi
           if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            EXISTING_TARGET="$(gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --json targetCommitish -q '.targetCommitish' 2>/dev/null || true)"
-            if [ -n "${EXISTING_TARGET}" ] && [ "${EXISTING_TARGET}" != "${BUILD_SHA}" ]; then
-              echo "::error::Release tag ${RELEASE_TAG} already targets ${EXISTING_TARGET}, not the build commit ${BUILD_SHA}. Refusing to clobber a tag that points at a different commit."
+            if [ -z "${TAG_COMMIT}" ]; then
+              echo "::error::Release ${RELEASE_TAG} exists but its tag could not be resolved to the build commit ${BUILD_SHA}; refusing to clobber it."
               exit 1
             fi
             gh release upload "${RELEASE_TAG}" "$APK" --repo "${GITHUB_REPOSITORY}" --clobber
@@ -602,4 +664,11 @@ jobs:
               --title "Badboy AI ${RELEASE_TAG}" \
               --notes "${NOTES}" \
               --target "${BUILD_SHA}"
+          fi
+          # Re-resolve after create/upload so an absent-tag create that did
+          # not land on the build commit is caught before publishing ends.
+          VERIFIED_TAG_COMMIT="$(resolve_tag_commit || true)"
+          if [ "${VERIFIED_TAG_COMMIT}" != "${BUILD_SHA}" ]; then
+            echo "::error::Release tag ${RELEASE_TAG} resolves to '${VERIFIED_TAG_COMMIT:-unresolved}', not the build commit ${BUILD_SHA}; refusing to trust this release."
+            exit 1
           fi
