@@ -22,6 +22,27 @@ test('poll once runs the claimed job locally and posts its bounded result', asyn
   assert.equal(await pollTerminalJobOnce(deps), 'ran');
   assert.deepEqual(posted, [{ id: 'job-1', exitCode: 0 }]);
   assert.ok(logs.some((line) => line.includes('job-1')));
+  assert.ok(logs.some((line) => line.includes('[REDACTED]')));
+  assert.ok(logs.some((line) => line.includes('finished (exit 0)')));
+  assert.ok(logs.every((line) => !line.includes('echo hi')));
+});
+
+test('poll once never logs raw AI command text or secrets', async () => {
+  const secretCommand = 'echo ghp_supersecrettoken1234567890';
+  const { deps, logs } = fakeDependencies({
+    fetchNextJob: async () => ({
+      id: 'job-secret',
+      command: secretCommand,
+      cwd: null,
+      timeoutMs: 5000,
+      status: 'running',
+    }),
+  });
+  assert.equal(await pollTerminalJobOnce(deps), 'ran');
+  assert.ok(logs.some((line) => line.includes('job-secret')));
+  assert.ok(logs.some((line) => line.includes('[REDACTED]')));
+  assert.ok(logs.every((line) => !line.includes('ghp_supersecrettoken')));
+  assert.ok(logs.every((line) => !line.includes(secretCommand)));
 });
 
 test('poll once is idle when no job is queued', async () => {

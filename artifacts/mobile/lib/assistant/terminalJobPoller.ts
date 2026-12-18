@@ -37,9 +37,11 @@ export async function pollTerminalJobOnce(
       dependencies.onLog?.(`job ${job.id}: local terminal token unavailable`);
       return 'error';
     }
-    dependencies.onLog?.(`job ${job.id}: ${job.command.slice(0, 120)}`);
+    // Never print the AI command itself; it can contain secrets or paths.
+    dependencies.onLog?.(`job ${job.id}: running command [REDACTED] (${job.command.length} chars)`);
     const result = await dependencies.runLocalCommand(job, token);
     await dependencies.postJobResult(job.id, result);
+    dependencies.onLog?.(`job ${job.id}: finished (exit ${result.exitCode ?? 'unknown'})`);
     return 'ran';
   } catch (cause) {
     dependencies.onLog?.(cause instanceof Error ? cause.message : 'terminal job polling failed');

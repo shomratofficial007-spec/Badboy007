@@ -47,6 +47,9 @@ jobs:
       # Only 'true' when the APK was verified against the configured release
       # keystore. Publish-release refuses to publish a debug-signed APK.
       release_signed: ${{ steps.signature.outputs.release_signed || 'false' }}
+      # Checksum of the exact APK built in this run; publish-release verifies
+      # the downloaded artifact against it before creating a GitHub release.
+      apk_sha256: ${{ steps.apk_checksum.outputs.sha256 }}
     env:
       ANDROID_HOME: ${{ github.workspace }}/.android-sdk
       ANDROID_SDK_ROOT: ${{ github.workspace }}/.android-sdk
@@ -402,6 +405,20 @@ jobs:
       - name: Verify release APK exists
         run: test -s artifacts/mobile/android/app/build/outputs/apk/release/app-release.apk
 
+      - name: Record release APK checksum
+        id: apk_checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="artifacts/mobile/android/app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          SHA256="$(sha256sum "$APK" | awk '{print $1}')"
+          if [ -z "$SHA256" ]; then
+            echo "::error::Could not compute the release APK checksum."
+            exit 1
+          fi
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -420,7 +437,10 @@ jobs:
     needs: build-apk
     # Never publish automatically. A pull_request or push event has no release_tag
     # input, so publishing there would fail tag validation and bypass owner approval.
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.publish_release == true &&
+      github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     # The production Environment requires Owner review and allows only
     # protected branches, so a manual dispatch alone cannot publish a release.
@@ -454,12 +474,19 @@ jobs:
 
       - name: Verify release APK
         shell: bash
+        env:
+          EXPECTED_SHA256: ${{ needs.build-apk.outputs.apk_sha256 }}
         run: |
           set -euo pipefail
           APK="release-assets/app-release.apk"
           test -s "$APK"
+          ACTUAL_SHA256="$(sha256sum "$APK" | awk '{print $1}')"
+          if [ -z "$EXPECTED_SHA256" ] || [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::Release APK checksum does not match the APK built in this workflow run."
+            exit 1
+          fi
           echo "APK size: $(wc -c < "$APK") bytes"
-          echo "APK sha256: $(sha256sum "$APK" | awk '{print $1}')"
+          echo "APK sha256: $ACTUAL_SHA256"
 
       - name: Create or update GitHub release
         env:

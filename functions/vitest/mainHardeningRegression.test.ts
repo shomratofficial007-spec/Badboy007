@@ -28,7 +28,7 @@ describe("PR preview isolation", () => {
   it("uses preview-only credentials and skips cleanly when they are not configured", () => {
     expect(source).toContain("secrets.CLOUDFLARE_PREVIEW_API_TOKEN");
     expect(source).toContain("secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID");
-    expect(source).toContain("secrets.CLOUDFLARE_PREVIEW_D1_DATABASE_ID");
+    expect(source).not.toContain("secrets.CLOUDFLARE_PREVIEW_D1_DATABASE_ID");
     expect(source).toContain('echo "configured=false" >> "$GITHUB_OUTPUT"');
     expect(source).not.toMatch(/Cloudflare preview deploy needs repository Actions secrets/);
   });
@@ -37,26 +37,41 @@ describe("PR preview isolation", () => {
     expect(source).toContain("github.event.pull_request.head.repo.full_name == github.repository");
   });
 
-  it("points the preview Worker at the preview D1 database via a generated config", () => {
+  it("provisions a fresh per-PR D1 database and points the preview Worker at it", () => {
     expect(source).toContain("wrangler.preview.json");
-    expect(source).toContain('config["d1_databases"]');
-    expect(source).toContain("CLOUDFLARE_PREVIEW_D1_DATABASE_ID");
+    expect(source).toContain("badboy-agent-db-pr-${{ github.event.pull_request.number }}");
+    expect(source).toContain("badboy-vs-versel-ai-pr-${{ github.event.pull_request.number }}");
+    expect(source).toContain('api("POST", "/d1/database", {"name": database_name})');
+    expect(source).toContain('api("DELETE", f"/d1/database/{existing_uuid}", allow_not_found=True)');
+    expect(source).toContain('"database_id": preview_database_id');
+    expect(source).toContain('"database_name": database_name');
+    // Revised migration files in a PR must run from scratch every time.
+    expect(source).not.toContain("CLOUDFLARE_PREVIEW_D1_DATABASE_ID");
   });
 
-  it("cleans up the preview Worker when the PR closes", () => {
+  it("cleans up the preview Worker and per-PR D1 database via API when the PR closes", () => {
     expect(source).toContain("github.event.action == 'closed'");
-    expect(source).toContain("wrangler delete --name");
+    const cleanup = source.slice(source.indexOf("  cleanup:"));
+    expect(cleanup).toContain('api("DELETE", f"/workers/scripts/{worker_name}")');
+    expect(cleanup).toContain('api("DELETE", f"/d1/database/{database_uuid}")');
+    expect(cleanup).toContain("badboy-agent-db-pr-${{ github.event.pull_request.number }}");
+    // Cleanup must not depend on checking out the PR head or pnpm install,
+    // which fail after branch deletion or with a broken PR lockfile.
+    expect(cleanup).not.toContain("actions/checkout");
+    expect(cleanup).not.toContain("pnpm install");
+    expect(cleanup).not.toContain("wrangler delete --name");
   });
 
-  it("applies preview D1 migrations before deploy and uses the workspace-pinned wrangler for cleanup", () => {
-    const migrateIndex = source.indexOf("wrangler d1 migrations apply badboy-agent-db");
+  it("applies preview D1 migrations before deploy and uses the workspace-pinned wrangler", () => {
+    const migrateIndex = source.indexOf(
+      'wrangler d1 migrations apply "$PREVIEW_DB_NAME"',
+    );
     const deployIndex = source.indexOf("wrangler deploy --config wrangler.preview.json");
     expect(migrateIndex).toBeGreaterThan(-1);
     expect(deployIndex).toBeGreaterThan(migrateIndex);
     expect(source).toContain("--remote --config wrangler.preview.json");
     expect(source).not.toContain("npx --yes --package=wrangler");
     expect(source).toContain("pnpm install --frozen-lockfile");
-    expect(source).toContain("pnpm exec wrangler delete --name");
   });
 });
 
@@ -177,12 +192,23 @@ describe("release APK signing plumbing", () => {
   it("gates publish-release behind the production environment approval rule", () => {
     const publishSection = source.slice(source.indexOf("  publish-release:"));
     expect(publishSection).toContain("environment: production");
+    expect(publishSection).toContain("github.ref == 'refs/heads/main'");
   });
 
-  it("includes the release signing plugin JavaScript in Sonar LCOV coverage", () => {
+  it("publishes only the exact APK built and signed in this workflow run", () => {
+    expect(source).toContain("apk_sha256: ${{ steps.apk_checksum.outputs.sha256 }}");
+    expect(source).toContain("EXPECTED_SHA256: ${{ needs.build-apk.outputs.apk_sha256 }}");
+    expect(source).toContain(
+      "Release APK checksum does not match the APK built in this workflow run.",
+    );
+    expect(source).toContain("Record release APK checksum");
+  });
+
+  it("includes the release signing plugin JavaScript and terminal policy tests in Sonar LCOV coverage", () => {
     const sonar = workflow("sonarcloud.yml");
     expect(sonar).toContain("--extension=.js");
     expect(sonar).toContain("--include='artifacts/mobile/plugins/**/*.js'");
+    expect(sonar).toContain("functions/api/terminalCommandPolicy.test.ts");
   });
 });
 
@@ -247,13 +273,59 @@ describe("Android wake-word hardening", () => {
     expect(service).not.toMatch(/onTaskRemoved[\s\S]*setAction\(ACTION_START_WAKE\)/);
   });
 
-  it("shuts down the loopback terminal server from notification Exit without UI", () => {
-    expect(receiver).toContain("TerminalServerControl.shutdownAsync(appContext)");
+  it("shuts down the terminal server from notification Exit through app-local IPC without HTTP or tokens", () => {
+    expect(receiver).toContain("TerminalServerControl.shutdownAsync { pendingResult.finish() }");
     expect(receiver).toContain("saved.terminalRunning && !updated.terminalRunning");
-    expect(module).toContain("TerminalServerControl.shutdownAsync(context)");
-    expect(terminalControl).toContain("http://127.0.0.1:3000/shutdown");
-    expect(terminalControl).toContain("x-badboy-terminal-token");
-    expect(terminalControl).toContain('getString(TOKEN_KEY, null)');
-    expect(terminalControl).toContain('requestMethod = "POST"');
+    expect(module).toContain("TerminalServerControl.shutdownAsync()");
+    expect(terminalControl).toContain('EVENTS_CHANNEL = "_EVENTS_"');
+    expect(terminalControl).toContain("sendMessageToNodeChannel");
+    expect(terminalControl).toContain("terminal-control");
+    expect(terminalControl).not.toContain("http://");
+    expect(terminalControl).not.toContain("x-badboy-terminal-token");
+    expect(terminalControl).not.toContain("badboy_terminal");
+  });
+
+  it("registers the Android security policy plugin for loopback cleartext and token backup exclusion", () => {
+    const appJson = JSON.parse(read("artifacts/mobile/app.json"));
+    expect(appJson.expo.plugins).toContain("./plugins/with-android-security-policy");
+    expect(appJson.expo.android).not.toHaveProperty("usesCleartextTraffic");
+
+    const securityPlugin = read("artifacts/mobile/plugins/with-android-security-policy.js");
+    expect(securityPlugin).toContain('cleartextTrafficPermitted="false"');
+    expect(securityPlugin).toContain('cleartextTrafficPermitted="true"');
+    expect(securityPlugin).toContain('<domain includeSubdomains="false">localhost</domain>');
+    expect(securityPlugin).toContain('<domain includeSubdomains="false">127.0.0.1</domain>');
+    expect(securityPlugin).toContain("DEBUG_NETWORK_SECURITY_CONFIG_XML");
+    expect(securityPlugin).toContain('path.join(variantXmlDir, "network_security_config.xml")');
+    expect(securityPlugin).toContain('android:usesCleartextTraffic');
+    expect(securityPlugin).toContain("@xml/network_security_config");
+    expect(securityPlugin).toContain("@xml/secure_store_backup_rules");
+    expect(securityPlugin).toContain("@xml/secure_store_data_extraction_rules");
+    expect(securityPlugin).toContain('path="badboy_terminal.xml"');
+    expect(securityPlugin).toContain("<cloud-backup>");
+    expect(securityPlugin).toContain("<device-transfer>");
+    expect(securityPlugin).toContain("RNNodeJsMobileModule");
+  });
+
+  it("redacts terminal command logs and disables Node logcat output in release", () => {
+    const nodeTerminal = read(
+      "artifacts/mobile/nodejs-assets/nodejs-project/badboy-terminal.js",
+    );
+    const nodePolicy = read(
+      "artifacts/mobile/nodejs-assets/nodejs-project/terminal-policy.js",
+    );
+    const engine = read("artifacts/mobile/lib/assistant/terminalEngine.ts");
+    const poller = read("artifacts/mobile/lib/assistant/terminalJobPoller.ts");
+
+    expect(nodeTerminal).toContain("evaluateTerminalCommandPolicy");
+    expect(nodeTerminal).toContain("run: [REDACTED]");
+    expect(nodeTerminal).not.toContain("command.slice(0, 120)");
+    expect(nodeTerminal).not.toContain("msg.slice(0, 200)");
+    expect(nodeTerminal).not.toContain("req.url === '/shutdown'");
+    expect(nodeTerminal).toContain("closeAllConnections");
+    expect(nodePolicy).toContain("evaluateTerminalCommandPolicy");
+    expect(engine).toContain("redirectOutputToLogcat: false");
+    expect(poller).toContain("running command [REDACTED]");
+    expect(poller).not.toContain("job.command.slice(0, 120)");
   });
 });

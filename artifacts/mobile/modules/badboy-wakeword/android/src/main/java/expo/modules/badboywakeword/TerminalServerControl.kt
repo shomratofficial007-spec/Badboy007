@@ -1,32 +1,33 @@
 package expo.modules.badboywakeword
 
-import android.content.Context
-import java.net.HttpURLConnection
-import java.net.URL
-
 /**
- * Shuts down the loopback terminal HTTP server owned by the embedded Node.js
- * runtime. Notification "Exit" actions and the in-app Stop path both use this
- * helper so the server stops accepting requests even when the React Native UI
- * is not running. The request only targets 127.0.0.1 and authenticates with
- * the app-local terminal token stored by BadboyWakeWordModule.
+ * Asks the embedded Node.js terminal runtime to stop its loopback HTTP server.
+ *
+ * Notification "Exit" actions and the in-app Stop path both use this helper so
+ * the server stops accepting requests even when the React Native UI is not
+ * running. The stop message is delivered over nodejs-mobile's app-local
+ * rn-bridge (in-process native bridge) instead of HTTP: no socket is opened
+ * and no terminal token is sent to an unverified local listener. Cleartext
+ * network policy is therefore irrelevant to shutdown.
  */
 internal object TerminalServerControl {
-  private const val TERMINAL_PREFS = "badboy_terminal"
-  private const val TOKEN_KEY = "token"
-  private const val SHUTDOWN_URL = "http://127.0.0.1:3000/shutdown"
-  private const val TIMEOUT_MS = 2000
+  private const val NODE_MODULE_CLASS = "com.janeasystems.rn_nodejs_mobile.RNNodeJsMobileModule"
+  private const val EVENTS_CHANNEL = "_EVENTS_"
+  // Serialized rn-bridge MessageCodec envelope for event "terminal-control"
+  // with payload [{ action: "stop" }].
+  private const val STOP_ENVELOPE = """{"event":"terminal-control","payload":"[{\"action\":\"stop\"}]"}"""
 
-  fun shutdownAsync(context: Context, onDone: (() -> Unit)? = null) {
-    val appContext = context.applicationContext ?: context
-    val token = appContext.getSharedPreferences(TERMINAL_PREFS, Context.MODE_PRIVATE)
-      .getString(TOKEN_KEY, null)
-    if (token.isNullOrBlank()) {
-      onDone?.invoke()
-      return
-    }
+  internal fun stopEnvelope(): String = STOP_ENVELOPE
+
+  fun shutdownAsync(onDone: (() -> Unit)? = null) {
     try {
-      val worker = Thread({ requestShutdown(token, onDone) }, "BadboyTerminalShutdown")
+      val worker = Thread({
+        try {
+          sendStopToNode()
+        } finally {
+          onDone?.invoke()
+        }
+      }, "BadboyTerminalShutdown")
       worker.isDaemon = true
       worker.start()
     } catch (_: Exception) {
@@ -34,24 +35,24 @@ internal object TerminalServerControl {
     }
   }
 
-  private fun requestShutdown(token: String, onDone: (() -> Unit)?) {
-    var connection: HttpURLConnection? = null
-    try {
-      connection = (URL(SHUTDOWN_URL).openConnection() as HttpURLConnection).apply {
-        requestMethod = "POST"
-        connectTimeout = TIMEOUT_MS
-        readTimeout = TIMEOUT_MS
-        doOutput = true
-        setRequestProperty("x-badboy-terminal-token", token)
-        setRequestProperty("Content-Length", "0")
-      }
-      connection.outputStream.use { }
-      connection.responseCode
-    } catch (_: Exception) {
-      // The Node runtime or loopback server may already be stopped.
-    } finally {
-      connection?.disconnect()
-      onDone?.invoke()
+  /**
+   * Sends the stop event through the nodejs-mobile native bridge. Returns
+   * false when Node was never started in this process or the bridge is absent
+   * (in which case there is no terminal server to stop).
+   */
+  internal fun sendStopToNode(): Boolean {
+    return try {
+      val moduleClass = Class.forName(NODE_MODULE_CLASS)
+      val instance = moduleClass.getField("_instance").get(null) ?: return false
+      val send = moduleClass.getMethod(
+        "sendMessageToNodeChannel",
+        String::class.java,
+        String::class.java,
+      )
+      send.invoke(instance, EVENTS_CHANNEL, STOP_ENVELOPE)
+      true
+    } catch (_: Throwable) {
+      false
     }
   }
 }

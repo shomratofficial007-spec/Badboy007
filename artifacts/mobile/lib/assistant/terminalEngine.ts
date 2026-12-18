@@ -103,7 +103,10 @@ export function createTerminalEngineBridge(dependencies: TerminalEngineBridgeDep
         ? await native.startTerminal()
         : { ...stoppedStatus(), terminalRunning: true, state: 'starting' };
       if (!nodeStarted) {
-        runner.start(TERMINAL_NODE_SCRIPT, { redirectOutputToLogcat: true });
+        // Never mirror embedded Node stdout/stderr into logcat: command output
+        // may contain secrets. Live output still reaches the UI over the
+        // rn-bridge terminal-log channel.
+        runner.start(TERMINAL_NODE_SCRIPT, { redirectOutputToLogcat: false });
         nodeStarted = true;
       }
       const token = native?.getTerminalToken?.() ?? undefined;

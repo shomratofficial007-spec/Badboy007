@@ -1,4 +1,8 @@
 import type { D1Database } from './agentStorage.ts';
+import {
+  assertTerminalCommandAllowed,
+  TerminalCommandPolicyError,
+} from './terminalCommandPolicy.ts';
 
 /**
  * Durable queue between the authenticated Worker and the phone's internal
@@ -83,6 +87,7 @@ export async function createTerminalJob(
   ownerId: string,
   input: { command: string; cwd?: string | null; timeoutMs?: number },
 ): Promise<CreatedTerminalJob> {
+  assertTerminalCommandAllowed(input.command);
   const now = new Date().toISOString();
   const jobIdValue = crypto.randomUUID();
   const cwd = typeof input.cwd === 'string' && input.cwd.trim() ? input.cwd.trim().slice(0, 200) : null;
@@ -229,7 +234,10 @@ export async function handleTerminalJobRequest(
       if (!job) return json({ error: 'Terminal job not found.' }, 404);
       return json({ job });
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof TerminalCommandPolicyError) {
+      return json({ error: error.message }, 400);
+    }
     return json({ error: 'Terminal job storage could not be read or updated.' }, 503);
   }
 

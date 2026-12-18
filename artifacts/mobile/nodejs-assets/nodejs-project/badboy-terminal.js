@@ -6,6 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const rnBridge = require('rn-bridge');
+const { evaluateTerminalCommandPolicy } = require('./terminal-policy.js');
 
 const HOST = '127.0.0.1';
 const PORT = 3000;
@@ -28,7 +29,7 @@ function log(message) {
   try {
     rnBridge.channel.post('terminal-log', line);
   } catch {
-    // React Native side may not be listening yet; the log line still went to logcat.
+    // React Native side may not be listening yet.
   }
 }
 
@@ -77,6 +78,12 @@ function runCommand(payload, res) {
     sendJson(res, 400, { error: 'command is required (max 4000 chars)' });
     return;
   }
+  const policy = evaluateTerminalCommandPolicy(command);
+  if (!policy.allowed) {
+    log(`run rejected by security policy: ${policy.reason}`);
+    sendJson(res, 403, { error: `command rejected by terminal security policy: ${policy.reason}` });
+    return;
+  }
   if (busy) {
     sendJson(res, 409, { error: 'terminal is busy' });
     return;
@@ -94,7 +101,8 @@ function runCommand(payload, res) {
   }
 
   busy = true;
-  log(`run: ${command.slice(0, 120)}`);
+  // Never log raw command text: it may contain secrets or sensitive paths.
+  log(`run: [REDACTED] (${command.length} chars)`);
   const child = spawn('/system/bin/sh', ['-c', command], {
     cwd,
     env: {
@@ -158,6 +166,11 @@ function shutdownServer(done) {
   const closing = server;
   server = null;
   expectedToken = null;
+  // Drop open keep-alive connections immediately so no further request can be
+  // served after notification Exit / Stop, even from an existing socket.
+  if (typeof closing.closeAllConnections === 'function') {
+    closing.closeAllConnections();
+  }
   closing.close(() => {
     log('terminal http server stopped');
     if (done) done();
@@ -178,11 +191,6 @@ function startServer(token) {
     }
     if (req.method === 'GET' && req.url === '/health') {
       sendJson(res, 200, { ok: true, busy, port: PORT });
-      return;
-    }
-    if (req.method === 'POST' && req.url === '/shutdown') {
-      sendJson(res, 200, { ok: true });
-      shutdownServer();
       return;
     }
     if (req.method === 'POST' && req.url === '/run') {
@@ -226,7 +234,9 @@ rnBridge.channel.on('terminal-control', (payload) => {
 });
 
 rnBridge.channel.on('message', (msg) => {
-  log(`message from react native: ${typeof msg === 'string' ? msg.slice(0, 200) : JSON.stringify(msg).slice(0, 200)}`);
+  const type = typeof msg === 'string' ? 'string' : Array.isArray(msg) ? 'array' : typeof msg;
+  const length = typeof msg === 'string' ? msg.length : 0;
+  log(`message from react native: type=${type} length=${length}`);
 });
 
 log('badboy terminal node project loaded');

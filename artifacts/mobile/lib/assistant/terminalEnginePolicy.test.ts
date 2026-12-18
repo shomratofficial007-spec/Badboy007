@@ -53,9 +53,18 @@ test('terminal log redacts secrets, splits lines and stays bounded', () => {
   assert.equal(redacted.includes('abc123'), false);
   assert.ok(redacted.includes('[REDACTED]'));
 
+  const tokenRedacted = redactTerminalText(
+    'ghp_abcdefghijklmnopqrstuvwxyz0123456789\npassword: hunter2\nsk-abcdefghijklmnopqrstuvwx',
+  );
+  assert.equal(tokenRedacted.includes('ghp_abcdefghijklmnopqrstuvwxyz0123456789'), false);
+  assert.equal(tokenRedacted.includes('hunter2'), false);
+  assert.equal(tokenRedacted.includes('sk-abcdefghijklmnopqrstuvwx'), false);
+
   let entries = appendTerminalLog([], 'line one\nline two');
   assert.equal(entries.length, 2);
   entries = appendTerminalLog(entries, 'third', '2026-01-01T00:00:00.000Z', 2);
   assert.equal(entries.length, 2);
   assert.equal(entries[1].text, 'third');
+  const live = appendTerminalLog([], '> npm test\n> 3 passed');
+  assert.deepEqual(live.map((entry) => entry.text), ['> npm test', '> 3 passed']);
 });

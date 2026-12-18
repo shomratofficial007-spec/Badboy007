@@ -21,7 +21,6 @@
     },
     "android": {
       "package": "com.badboyai.assistant",
-      "usesCleartextTraffic": true,
       "permissions": [
         "RECORD_AUDIO",
         "FOREGROUND_SERVICE",
@@ -66,7 +65,8 @@
       "./plugins/with-android-min-sdk",
       "./plugins/with-android-bundled-debug",
       "./plugins/with-android-tflite-no-compress",
-      "./plugins/with-android-release-signing"
+      "./plugins/with-android-release-signing",
+      "./plugins/with-android-security-policy"
     ],
     "experiments": {
       "typedRoutes": true,

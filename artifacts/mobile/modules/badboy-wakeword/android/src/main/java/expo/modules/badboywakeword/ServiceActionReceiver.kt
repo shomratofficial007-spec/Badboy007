@@ -35,7 +35,7 @@ class ServiceActionReceiver : BroadcastReceiver() {
     // a notification Exit must also ask it to shut down even when no UI exists.
     if (saved.terminalRunning && !updated.terminalRunning) {
       val pendingResult = goAsync()
-      TerminalServerControl.shutdownAsync(appContext) { pendingResult.finish() }
+      TerminalServerControl.shutdownAsync { pendingResult.finish() }
     }
   }
 }
