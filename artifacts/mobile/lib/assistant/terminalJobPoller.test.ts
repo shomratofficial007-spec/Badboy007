@@ -45,6 +45,23 @@ test('poll once never logs raw AI command text or secrets', async () => {
   assert.ok(logs.every((line) => !line.includes(secretCommand)));
 });
 
+test('poll once stays idle when the native terminal engine is not running', async () => {
+  let fetched = false;
+  let claimed = false;
+  const { deps, logs } = fakeDependencies({
+    isTerminalRunning: () => false,
+    fetchNextJob: async () => {
+      fetched = true;
+      return { id: 'job-1', command: 'echo hi', cwd: null, timeoutMs: 5000, status: 'running' };
+    },
+    postJobResult: async () => { claimed = true; },
+  });
+  assert.equal(await pollTerminalJobOnce(deps), 'idle');
+  assert.equal(fetched, false);
+  assert.equal(claimed, false);
+  assert.ok(logs.every((line) => !line.includes('job-1')));
+});
+
 test('poll once is idle when no job is queued', async () => {
   const { deps, posted } = fakeDependencies({ fetchNextJob: async () => null });
   assert.equal(await pollTerminalJobOnce(deps), 'idle');

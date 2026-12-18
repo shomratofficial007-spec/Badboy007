@@ -51,6 +51,7 @@ import {
   startTerminalEngine,
   stopTerminalEngine,
   subscribeToTerminalLogs,
+  subscribeToTerminalStatus,
 } from '@/lib/assistant/terminalEngine';
 import { startDefaultTerminalJobPolling } from '@/lib/assistant/terminalJobPoller';
 import { evaluateTerminalCapability, type TerminalCapability } from '@/lib/assistant/terminalEnginePolicy';
@@ -119,6 +120,11 @@ export default function DeveloperChatScreen() {
   const [capability, setCapability] = useState<TerminalCapability | null>(null);
   const [engineState, setEngineState] = useState<TerminalEngineUiState>('idle');
   const [engineError, setEngineError] = useState<string | null>(null);
+  // True only while the native terminal engine is actually running. Kept in
+  // sync with the native onTerminalStatus event so the job poller can stop
+  // claiming work the moment the terminal stops (notification Exit, stop
+  // button, or crash).
+  const [terminalRunning, setTerminalRunning] = useState(false);
   const [logs, setLogs] = useState<TerminalLogEntry[]>([]);
   const [logsOpen, setLogsOpen] = useState(false);
   const [pendingAttachments, setPendingAttachments] = useState<AgenticAttachmentInput[]>([]);
@@ -143,24 +149,39 @@ export default function DeveloperChatScreen() {
       .then((value) => { if (mounted) setCapability(value); })
       .catch(() => undefined);
     getTerminalEngineStatus()
-      .then((status) => { if (mounted && status.terminalRunning) setEngineState('running'); })
+      .then((status) => {
+        if (!mounted) return;
+        setTerminalRunning(!!status.terminalRunning);
+        if (status.terminalRunning) setEngineState('running');
+      })
       .catch(() => undefined);
-    const subscription = subscribeToTerminalLogs((text) => {
+    const logSubscription = subscribeToTerminalLogs((text) => {
       if (mounted) setLogs((current) => appendTerminalLog(current, text));
+    });
+    const statusSubscription = subscribeToTerminalStatus((status) => {
+      if (!mounted) return;
+      setTerminalRunning(!!status.terminalRunning);
+      if (status.terminalRunning) setEngineState('running');
+      else if (engineState === 'running') setEngineState('idle');
     });
     return () => {
       mounted = false;
-      subscription.remove();
+      logSubscription.remove();
+      statusSubscription.remove();
     };
   }, []);
 
   useEffect(() => {
-    if (engineState !== 'running') return undefined;
-    const polling = startDefaultTerminalJobPolling((message) => {
-      setLogs((current) => appendTerminalLog(current, message));
-    });
+    if (!terminalRunning) return undefined;
+    // Never claim a new job while the native terminal engine is stopped: a
+    // claimed job on a stopped engine can never run and would be marked
+    // failed forever. An in-flight claim is still allowed to post its result.
+    const polling = startDefaultTerminalJobPolling(
+      (message) => setLogs((current) => appendTerminalLog(current, message)),
+      () => terminalRunning,
+    );
     return () => polling.stop();
-  }, [engineState]);
+  }, [terminalRunning]);
 
   const persistThread = useCallback(async (thread: DeveloperThread) => {
     const saved = await saveDeveloperThread(thread);

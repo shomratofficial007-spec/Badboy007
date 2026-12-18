@@ -38,6 +38,8 @@ const allowedCommands = [
   'grep "a.*b" src/file.ts',
   'grep "settings" src/settings.ts',
   'echo "open settings now"',
+  'echo "Loading..."',
+  'cat file..txt',
   'echo "rm -rf /"',
   "grep 'a;b' src/file.ts",
   'git show HEAD:src/app.ts',

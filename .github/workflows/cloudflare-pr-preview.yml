@@ -208,6 +208,7 @@ jobs:
           CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
           CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
           PREVIEW_DB_ID: ${{ steps.preview-db.outputs.database_id }}
+          PREVIEW_WORKER_NAME: badboy-vs-versel-ai-pr-${{ github.event.pull_request.number }}
         run: |
           python3 - <<'PY'
           import json
@@ -218,24 +219,50 @@ jobs:
           account = os.environ["CLOUDFLARE_PREVIEW_ACCOUNT_ID"]
           token = os.environ["CLOUDFLARE_PREVIEW_API_TOKEN"]
           database_id = os.environ["PREVIEW_DB_ID"]
-          request = urllib.request.Request(
-              f"https://api.cloudflare.com/client/v4/accounts/{account}/d1/database/{database_id}",
-              method="DELETE",
-              headers={"Authorization": f"Bearer {token}"},
-          )
+          worker_name = os.environ["PREVIEW_WORKER_NAME"]
+          api_base = f"https://api.cloudflare.com/client/v4/accounts/{account}"
+
+          def api(method, path, body=None):
+              data = json.dumps(body).encode("utf-8") if body is not None else None
+              request = urllib.request.Request(
+                  api_base + path,
+                  data=data,
+                  method=method,
+                  headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+              )
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      return json.loads(response.read().decode("utf-8") or "{}")
+              except urllib.error.HTTPError as error:
+                  detail = error.read().decode("utf-8", errors="replace")
+                  raise RuntimeError(f"HTTP {error.code}: {detail[:200]}")
+
+          # wrangler deploy binds the new D1 database to the Worker before it
+          # applies workers.dev triggers. If the trigger step failed, the new
+          # Worker may already be serving this database, so deleting it would
+          # break the active preview. Only delete when we can confirm the
+          # deployed Worker is not bound to this database; when verification
+          # is impossible, fail-safe and keep the database.
           try:
-              with urllib.request.urlopen(request, timeout=30) as response:
-                  payload = json.loads(response.read().decode("utf-8") or "{}")
-              if not payload.get("success", False):
-                  raise RuntimeError(payload.get("errors"))
-              print(f"Deleted failed preview database {database_id}.")
+              script = api("GET", f"/workers/scripts/{worker_name}") or {}
+              bindings = []
+              for binding in (script.get("result") or {}).get("d1_databases") or []:
+                  bindings.append(str(binding.get("database_id") or ""))
+              if database_id in bindings:
+                  print(f"::notice::Keeping failed preview database {database_id}: the active preview Worker {worker_name} is bound to it.")
+              else:
+                  delete = api("DELETE", f"/d1/database/{database_id}") or {}
+                  if delete.get("success", False):
+                      print(f"Deleted failed preview database {database_id}.")
+                  else:
+                      print(f"::notice::Could not delete failed preview database {database_id}: {delete.get('errors')}")
           except urllib.error.HTTPError as error:
               if error.code == 404:
-                  print(f"::notice::Failed preview database {database_id} was already absent.")
+                  print(f"::notice::Failed preview database {database_id} or Worker {worker_name} was already absent.")
               else:
-                  print(f"::notice::Could not delete failed preview database {database_id}: HTTP {error.code}")
+                  print(f"::notice::Could not verify or delete failed preview database {database_id}: HTTP {error.code}")
           except Exception as error:
-              print(f"::notice::Could not delete failed preview database {database_id}: {error}")
+              print(f"::notice::Could not verify or delete failed preview database {database_id}: {error}")
           PY
 
       - name: Delete superseded preview databases after successful deploy
@@ -248,18 +275,29 @@ jobs:
           CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
           CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
           PREVIEW_DB_BASE: badboy-agent-db-pr-${{ github.event.pull_request.number }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           KEEP_DB_ID: ${{ steps.preview-db.outputs.database_id }}
         run: |
           python3 - <<'PY'
           import json
           import os
+          import re
           import urllib.error
           import urllib.request
 
           account = os.environ["CLOUDFLARE_PREVIEW_ACCOUNT_ID"]
           token = os.environ["CLOUDFLARE_PREVIEW_API_TOKEN"]
           base = os.environ["PREVIEW_DB_BASE"]
+          run_id = os.environ["RUN_ID"]
+          run_attempt = int(os.environ["RUN_ATTEMPT"])
           keep_id = os.environ["KEEP_DB_ID"]
+          # Same PR, same worker name, but each run gets its own database
+          # (base-<run_id>-<attempt>). Only this run's own older attempts are
+          # superseded; databases created by other runs of the same PR (for
+          # example a re-run of an older commit) must never be deleted here.
+          # The PR close job removes every per-PR database.
+          superseded_re = re.compile(f"^{re.escape(base)}-(\\d+)-(\\d+)$")
           api_base = f"https://api.cloudflare.com/client/v4/accounts/{account}"
 
           def api(method, path):
@@ -285,18 +323,23 @@ jobs:
                   rows = api("GET", f"/d1/database?page={page}&per_page=100") or []
                   for row in rows:
                       name = str(row.get("name") or "")
-                      if (name == base or name.startswith(f"{base}-")) and row.get("uuid") != keep_id:
-                          superseded.append(row.get("uuid"))
+                      match = superseded_re.match(name)
+                      if not match or row.get("uuid") == keep_id:
+                          continue
+                      database_run_id, attempt = match.group(1), int(match.group(2))
+                      if database_run_id == run_id and attempt < run_attempt:
+                          superseded.append((name, row.get("uuid")))
                   if len(rows) < 100:
                       break
                   page += 1
               deleted = 0
-              for database_id in superseded:
+              for name, database_id in superseded:
                   try:
                       api("DELETE", f"/d1/database/{database_id}")
                       deleted += 1
+                      print(f"Deleted superseded preview database {name}.")
                   except Exception as error:
-                      print(f"::notice::Could not delete superseded preview database {database_id}: {error}")
+                      print(f"::notice::Could not delete superseded preview database {name}: {error}")
               print(f"Deleted {deleted} superseded preview database(s).")
           except Exception as error:
               print(f"::notice::Superseded preview database cleanup skipped: {error}")

@@ -116,7 +116,10 @@ function splitShellWords(command) {
 function isUnsafePathToken(value) {
   if (!value) return false;
   if (value.startsWith('/') || value.startsWith('~')) return true;
-  if (value.includes('..')) return true;
+  // Reject '..' as a path segment (traversal), but allow dots inside a name
+  // (for example `echo "Loading..."` or `file..txt`) — only a real '..'
+  // segment can escape the workspace.
+  if (value.split('/').some((segment) => segment === '..')) return true;
   if (/(^|[=:,])\//.test(value) || /(^|[=:,])~/.test(value)) return true;
   // Short/long options must not smuggle a path or home expansion.
   if (value.startsWith('-') && /[\\/~]/.test(value)) return true;

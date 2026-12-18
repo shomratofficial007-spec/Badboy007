@@ -22,6 +22,10 @@ export interface TerminalJobPollerDependencies {
   postJobResult: (jobId: string, result: TerminalRunResult) => Promise<void>;
   runLocalCommand: (job: TerminalJob, token: string) => Promise<TerminalRunResult>;
   getLocalToken: () => string | null | Promise<string | null>;
+  // True only while the native terminal engine is actually running. When it
+  // stops (for example after a notification Exit), the poller must not claim
+  // new jobs — an in-flight claim is still allowed to post its result.
+  isTerminalRunning?: () => boolean | Promise<boolean>;
   onLog?: (message: string) => void;
   intervalMs?: number;
 }
@@ -30,6 +34,8 @@ export async function pollTerminalJobOnce(
   dependencies: TerminalJobPollerDependencies,
 ): Promise<'idle' | 'ran' | 'error'> {
   try {
+    const running = await dependencies.isTerminalRunning?.() ?? true;
+    if (!running) return 'idle';
     const job = await dependencies.fetchNextJob();
     if (!job) return 'idle';
     const token = await dependencies.getLocalToken();
@@ -130,12 +136,16 @@ async function runLocalTerminalCommand(job: TerminalJob, token: string): Promise
   }
 }
 
-export function startDefaultTerminalJobPolling(onLog?: (message: string) => void): { stop: () => void } {
+export function startDefaultTerminalJobPolling(
+  onLog?: (message: string) => void,
+  isTerminalRunning?: () => boolean | Promise<boolean>,
+): { stop: () => void } {
   return startTerminalJobPolling({
     fetchNextJob: fetchNextTerminalJob,
     postJobResult: postTerminalJobResult,
     runLocalCommand: runLocalTerminalCommand,
     getLocalToken: () => getTerminalLocalToken(),
+    isTerminalRunning,
     onLog,
   });
 }

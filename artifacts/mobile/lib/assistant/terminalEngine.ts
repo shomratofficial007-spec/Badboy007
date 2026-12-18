@@ -150,6 +150,29 @@ export function createTerminalEngineBridge(dependencies: TerminalEngineBridgeDep
         },
       };
     },
+
+    subscribeToTerminalStatus(listener: (status: TerminalCombinedStatus) => void): Subscription {
+      const native = nativeModule();
+      if (!native) return { remove() {} };
+      const { EventEmitter } = require('expo-modules-core');
+      const emitter = new EventEmitter(native as never);
+      const handler = (data: { wakeWordRunning?: unknown; terminalRunning?: unknown; state?: unknown }) => {
+        listener({
+          wakeWordRunning: Boolean(data.wakeWordRunning),
+          terminalRunning: Boolean(data.terminalRunning),
+          state: typeof data.state === 'string' ? data.state : 'stopped',
+        });
+      };
+      emitter.addListener('onTerminalStatus', handler as never);
+      return {
+        remove() {
+          (emitter as { removeListener?: (event: string, listener: unknown) => void }).removeListener?.(
+            'onTerminalStatus',
+            handler as never,
+          );
+        },
+      };
+    },
   };
 }
 
@@ -178,6 +201,7 @@ export const getTerminalEngineStatus = bridge.getStatus;
 export const startTerminalEngine = bridge.startEngine;
 export const stopTerminalEngine = bridge.stopEngine;
 export const subscribeToTerminalLogs = bridge.subscribeToLogs;
+export const subscribeToTerminalStatus = bridge.subscribeToTerminalStatus;
 export const getTerminalTotalRamBytes = bridge.getTotalRamBytes;
 export const openTerminalBatteryOptimizationSettings = bridge.openBatteryOptimizationSettings;
 export const getTerminalLocalToken = bridge.getLocalToken;
