@@ -234,20 +234,32 @@ describe("release APK signing plumbing", () => {
     expect(source).toContain("ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}");
   });
 
-  it("never exposes the release keystore to pull_request or non-main builds", () => {
-    expect(source).toMatch(
-      /- name: Prepare release signing keystore\n\s+id: signing\n\s+if: github\.ref == 'refs\/heads\/main' && github\.event_name != 'pull_request'/
+  it("keeps the release keystore out of the build job and inside the production-environment signing job", () => {
+    const buildSection = source.slice(
+      source.indexOf("  build-apk:"),
+      source.indexOf("  sign-release-apk:"),
     );
-    // The signature-verify step loads signing secrets too, so it carries the
-    // same strict ref/event gate before the secrets are even bound to its env.
-    expect(source).toMatch(
-      /- name: Verify release APK signature\n\s+id: signature\n[\s\S]*?github\.ref == 'refs\/heads\/main' &&\n\s+github\.event_name != 'pull_request' &&\n\s+steps\.signing\.outputs\.configured == 'true'/
+    const signSection = source.slice(
+      source.indexOf("  sign-release-apk:"),
+      source.indexOf("  publish-release:"),
     );
+    // The general CI build job must never even reference the signing secrets:
+    // they belong only to production-environment secrets, which GitHub exposes
+    // solely to a job that declares `environment: production`.
+    expect(buildSection).not.toContain("secrets.ANDROID_KEYSTORE");
+    expect(buildSection).not.toContain("Prepare release signing keystore");
+    expect(signSection).toContain("environment: production");
+    expect(signSection).toContain("inputs.publish_release == true");
+    expect(signSection).toContain("github.ref == 'refs/heads/main'");
+    expect(signSection).toContain("secrets.ANDROID_KEYSTORE_BASE64");
+    expect(signSection).toContain("zipalign");
+    expect(signSection).toContain('apksigner" sign');
+    expect(source).toContain("needs: [build-apk, sign-release-apk]");
   });
 
   it("refuses to publish an APK that was not verified against the release key", () => {
     expect(source).toContain("release_signed: ${{ steps.signature.outputs.release_signed || 'false' }}");
-    expect(source).toContain("if: needs.build-apk.outputs.release_signed != 'true'");
+    expect(source).toContain("if: needs.sign-release-apk.outputs.release_signed != 'true'");
     expect(source).toContain("Refusing to publish");
   });
 
@@ -268,7 +280,7 @@ describe("release APK signing plumbing", () => {
 
   it("fails closed when the previous-release signing check cannot be verified", () => {
     const compatStep = source.slice(source.indexOf("Verify in-place update signing compatibility"));
-    const compatSection = compatStep.slice(0, compatStep.indexOf("Upload APK artifact"));
+    const compatSection = compatStep.slice(0, compatStep.indexOf("Record signed release APK checksum"));
     // Previous asset is downloaded to a file path with -o, never a directory.
     expect(compatSection).toContain('--pattern \'app-release.apk\' -o "${PREVIOUS_APK}"');
     expect(compatSection).not.toContain('"$RUNNER_TEMP/previous-apk" --clobber');
@@ -290,7 +302,8 @@ describe("release APK signing plumbing", () => {
 
   it("publishes only the exact APK built and signed in this workflow run", () => {
     expect(source).toContain("apk_sha256: ${{ steps.apk_checksum.outputs.sha256 }}");
-    expect(source).toContain("EXPECTED_SHA256: ${{ needs.build-apk.outputs.apk_sha256 }}");
+    expect(source).toContain("EXPECTED_SHA256: ${{ needs.sign-release-apk.outputs.apk_sha256 }}");
+    expect(source).toContain("name: badboy-ai-release-signed-apk");
     expect(source).toContain(
       "Release APK checksum does not match the APK built in this workflow run.",
     );
@@ -430,6 +443,19 @@ describe("Android wake-word hardening", () => {
     expect(poller).toContain("running command [REDACTED]");
     expect(poller).not.toContain("job.command.slice(0, 120)");
     expect(poller).toContain("local terminal request failed");
+  });
+
+  it("does not let a stale initial terminal snapshot overwrite a live status event", () => {
+    const developerChat = read("artifacts/mobile/app/developer-chat.tsx");
+    // The initial getTerminalEngineStatus() snapshot can resolve after a
+    // live onTerminalStatus event (e.g. notification Exit). Only the live
+    // event may apply once one has been seen; the snapshot must not
+    // resurrect a stopped terminal and let the poller claim jobs on it.
+    expect(developerChat).toContain("terminalStatusEventSeenRef");
+    expect(developerChat).toContain("if (terminalStatusEventSeenRef.current) return;");
+    expect(developerChat).toContain("terminalStatusEventSeenRef.current = true;");
+    expect(developerChat).toContain("setTerminalRunning(!!status.terminalRunning)");
+    expect(developerChat).not.toContain("setTerminalRunning(!status.terminalRunning)");
   });
 });
 

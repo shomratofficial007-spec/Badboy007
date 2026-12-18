@@ -133,6 +133,12 @@ export default function DeveloperChatScreen() {
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   // Only the playback that owns the active speaking state may clear it.
   const speakingOwnerRef = useRef<string | null>(null);
+  // Set once any live onTerminalStatus event arrives. The initial status
+  // fetch below is a snapshot taken at mount; if a live event (for example a
+  // notification Exit) lands before that snapshot resolves, applying the
+  // stale snapshot afterwards would resurrect a stopped terminal and make
+  // the poller claim jobs the stopped server can never run.
+  const terminalStatusEventSeenRef = useRef(false);
   const stopDictationRef = useRef<(() => void) | null>(null);
   const scrollRef = useRef<ScrollView>(null);
 
@@ -151,6 +157,9 @@ export default function DeveloperChatScreen() {
     getTerminalEngineStatus()
       .then((status) => {
         if (!mounted) return;
+        // A live status event that arrived after mount is newer than this
+        // snapshot; never let the snapshot overwrite it.
+        if (terminalStatusEventSeenRef.current) return;
         setTerminalRunning(!!status.terminalRunning);
         if (status.terminalRunning) setEngineState('running');
       })
@@ -160,6 +169,7 @@ export default function DeveloperChatScreen() {
     });
     const statusSubscription = subscribeToTerminalStatus((status) => {
       if (!mounted) return;
+      terminalStatusEventSeenRef.current = true;
       setTerminalRunning(!!status.terminalRunning);
       if (status.terminalRunning) setEngineState('running');
       // Functional update: this subscription is registered once, so reading
