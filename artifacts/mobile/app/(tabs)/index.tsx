@@ -1793,13 +1793,32 @@ export default function ChatScreen() {
           }
         });
     };
-    void startWakeWordIfPermitted();
     const syncWakeWordDisabledFromNativeStop = () => {
       wakeWordAllowedRef.current = false;
       wakeWordLifecycle.invalidate();
       setWakeWordReady(false);
       updateSettings({ wakeWordEnabled: false });
     };
+    // First mount must honor a notification Mic Exit that happened while
+    // this screen was not alive to hear the terminal-status event: read
+    // the native latch BEFORE any auto-start, because native start clears
+    // it. Only the explicit Settings toggle-on clears the latch (see
+    // SettingsVoiceSection), after which this check passes normally.
+    void (async () => {
+      try {
+        const status = await getOfflineWakeWordStatus();
+        if (!active || !wakeWordLifecycle.isCurrent(generation)) return;
+        if (status.userStoppedWake) {
+          if (voiceSessionModeRef.current === null && !wakeHandoffRef.current) {
+            syncWakeWordDisabledFromNativeStop();
+          }
+          return;
+        }
+      } catch {
+        if (!active || !wakeWordLifecycle.isCurrent(generation)) return;
+      }
+      await startWakeWordIfPermitted();
+    })();
     // The notification "Exit" (Mic) handler stops the native listener without
     // touching the persisted JS setting. Mirror that explicit stop while the
     // app is alive so the foreground handler cannot immediately restart capture.

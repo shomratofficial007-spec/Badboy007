@@ -312,6 +312,9 @@ test('Settings exposes voice consent, input/output, auto-speak, auto-submit and 
     assert.ok(control, `missing Settings control: ${title}`);
     control.onValueChange(true);
   }
+  // Wake-word toggle-on first clears the native Mic Exit latch
+  // asynchronously, then flips the setting.
+  await new Promise<void>((resolve) => setImmediate(resolve));
   assert.deepEqual(settingsUpdates.slice(0, 6), [
     { voiceProcessingConsent: true },
     { voiceInputEnabled: true },

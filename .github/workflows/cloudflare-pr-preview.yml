@@ -14,6 +14,10 @@ name: Cloudflare PR Preview Deploy
 # Worker and every per-PR database.
 # When the preview secrets are not configured (including fork PRs, which never
 # receive repository secrets) the jobs are skipped cleanly instead of failing.
+# The preview token can edit the whole preview account, so it is only
+# released to PRs a maintainer has reviewed and labeled `preview`: an
+# unlabeled same-repo PR runs no Cloudflare step at all, and a labeled PR
+# keeps its label when closed, so cleanup below still runs for it.
 on:
   pull_request:
     types: [opened, synchronize, reopened, closed]
@@ -33,7 +37,8 @@ jobs:
     name: Deploy Badboy PR test preview
     if: >-
       github.event.action != 'closed' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.labels.*.name, 'preview')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -379,7 +384,10 @@ jobs:
 
   cleanup:
     name: Cleanup Badboy PR test preview
-    if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.labels.*.name, 'preview')
     runs-on: ubuntu-latest
     # Cleanup only uses the Cloudflare API token; it never needs GitHub write
     # scopes, so drop the workflow-level pull-requests: write grant here.

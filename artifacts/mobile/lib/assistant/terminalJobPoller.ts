@@ -39,6 +39,11 @@ export interface TerminalJobPollerDependencies {
   isCancelled?: () => boolean;
   onLog?: (message: string) => void;
   intervalMs?: number;
+  // Delay between result-post retries (tests pass 0). A failed POST never
+  // turns a finished command into a failure result: the SAME result is
+  // re-posted, and a server "already finished" reply counts as success.
+  retryDelayMs?: number;
+  maxPostAttempts?: number;
 }
 
 export async function pollTerminalJobOnce(
@@ -80,11 +85,33 @@ export async function pollTerminalJobOnce(
     if (!job) return 'idle';
     // Never log raw AI command text: it can contain secrets or tokens.
     dependencies.onLog?.(`claimed terminal job ${job.id}: [REDACTED]`);
+    const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+    // Posting the result is a separate failure domain from running the
+    // command. A transient Worker failure must never rewrite a completed
+    // command as failed: re-post the SAME result, and treat the server's
+    // "already finished" (409) reply as success because an earlier POST
+    // evidently landed and its stored result is final.
+    const postResultWithRetry = async (result: TerminalRunResult): Promise<void> => {
+      const maxAttempts = Math.max(1, dependencies.maxPostAttempts ?? 3);
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          await dependencies.postJobResult(job.id, result);
+          return;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (message.includes('already finished')) {
+            dependencies.onLog?.(`terminal job ${job.id} result already recorded server-side; keeping it`);
+            return;
+          }
+          if (attempt >= maxAttempts) throw error;
+          dependencies.onLog?.(`terminal job ${job.id} result post attempt ${attempt} failed (${message}); retrying same result`);
+          await sleep(dependencies.retryDelayMs ?? 250 * attempt);
+        }
+      }
+    };
+    let result: TerminalRunResult;
     try {
-      const result = await dependencies.runLocalCommand(job, token);
-      await dependencies.postJobResult(job.id, result);
-      dependencies.onLog?.(`terminal job ${job.id} finished (exit ${result.exitCode})`);
-      return 'ran';
+      result = await dependencies.runLocalCommand(job, token);
     } catch (error) {
       // The job was already claimed as `running`; without a final result it
       // would stay stuck. Post a failure result so the queue can move on.
@@ -92,7 +119,7 @@ export async function pollTerminalJobOnce(
       // pretending it ran and exited non-zero.
       const message = error instanceof Error ? error.message : String(error);
       dependencies.onLog?.(`terminal job ${job.id} local terminal request failed: ${message}`);
-      await dependencies.postJobResult(job.id, {
+      await postResultWithRetry({
         exitCode: null,
         stdout: '',
         stderr: message,
@@ -100,6 +127,15 @@ export async function pollTerminalJobOnce(
       });
       return 'error';
     }
+    try {
+      await postResultWithRetry(result);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      dependencies.onLog?.(`terminal job ${job.id} finished locally but its result could not be posted after retries: ${message}`);
+      return 'error';
+    }
+    dependencies.onLog?.(`terminal job ${job.id} finished (exit ${result.exitCode})`);
+    return 'ran';
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     dependencies.onLog?.(`terminal poller error: ${message}`);

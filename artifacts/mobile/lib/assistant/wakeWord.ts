@@ -23,6 +23,7 @@ type NativeWakeWordModule = {
   getStatus(): Promise<WakeWordStatus>;
   start(options?: { threshold?: number }): Promise<WakeWordStatus>;
   stop(): Promise<WakeWordStatus>;
+  clearUserStoppedWake?(): Promise<WakeWordStatus>;
 };
 type NativeWakeWordEventMap = {
   onWakeWordDetected(event: WakeWordEvent): void;
@@ -93,6 +94,18 @@ export function createWakeWordBridge(dependencies: WakeWordBridgeDependencies) {
     async stopOfflineWakeWord(): Promise<WakeWordStatus> {
       const native = nativeModule();
       return native ? native.stop() : unavailableStatus();
+    },
+
+    /**
+     * Clears the native notification Mic Exit latch without starting
+     * capture. Only the explicit Settings toggle-on may call this; older
+     * native builds without the method simply report false.
+     */
+    async clearOfflineWakeWordUserStop(): Promise<boolean> {
+      const native = nativeModule();
+      if (!native?.clearUserStoppedWake) return false;
+      await native.clearUserStoppedWake();
+      return true;
     },
 
     subscribeToWakeWordStatus(listener: (status: WakeWordStatus) => void): Subscription {
@@ -196,5 +209,6 @@ export const isOfflineWakeWordSupported = bridge.isOfflineWakeWordSupported;
 export const getOfflineWakeWordStatus = bridge.getOfflineWakeWordStatus;
 export const startOfflineWakeWord = bridge.startOfflineWakeWord;
 export const stopOfflineWakeWord = bridge.stopOfflineWakeWord;
+export const clearOfflineWakeWordUserStop = bridge.clearOfflineWakeWordUserStop;
 export const subscribeToWakeWordStatus = bridge.subscribeToWakeWordStatus;
 export const subscribeToWakeWord = bridge.subscribeToWakeWord;

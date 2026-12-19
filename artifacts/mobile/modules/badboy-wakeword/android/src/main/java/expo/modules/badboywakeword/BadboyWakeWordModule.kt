@@ -147,6 +147,19 @@ class BadboyWakeWordModule : Module() {
       }
       Bundle().apply { putString("state", "starting"); putBoolean("enabled", true); putBoolean("modelLoaded", false) }
     }
+    AsyncFunction("clearUserStoppedWake") {
+      // Called only from the explicit Settings toggle-on path. Clears the
+      // notification Mic Exit latch WITHOUT starting capture, so the
+      // subsequent setting-driven start is a deliberate user enable rather
+      // than the first-mount auto-start reviving an explicit Exit.
+      val context = appContext.reactContext
+      if (context != null) {
+        CombinedServiceState.markUserStoppedWake(context, false)
+        BadboyWakeWordBridge.userStoppedWake = false
+      }
+      val ctx = appContext.reactContext
+      if (ctx != null) BadboyWakeWordBridge.combinedStatus(ctx) else BadboyWakeWordBridge.status()
+    }
     AsyncFunction("stop") {
       val context = appContext.reactContext
       if (context != null) {
