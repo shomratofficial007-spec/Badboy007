@@ -23,6 +23,7 @@ class BadboyWakeWordService : Service() {
   const val ACTION_STOP_WAKE="expo.modules.badboywakeword.STOP_WAKE"
   const val ACTION_STOP_TERMINAL="expo.modules.badboywakeword.STOP_TERMINAL"
   const val ACTION_STOP_ALL="expo.modules.badboywakeword.STOP_ALL"
+  const val ACTION_RESTORE_STATE="expo.modules.badboywakeword.RESTORE_STATE"
   const val NOTIFICATION_ID=7401
  }
  @Volatile private var running=false
@@ -46,11 +47,7 @@ class BadboyWakeWordService : Service() {
    val action=intent?.action
    val saved=CombinedServiceState.load(this)
    if(action==ACTION_STOP_TERMINAL||action==ACTION_STOP_WAKE||action==ACTION_STOP_ALL){
-    val updated=when(action){
-     ACTION_STOP_TERMINAL->saved.copy(terminalRunning=false)
-     ACTION_STOP_WAKE->saved.copy(wakeWordRunning=false)
-     else->NotificationState.STOPPED
-    }
+    val updated=NotificationState.afterStopAction(saved,action)
     CombinedServiceState.save(this,updated)
     if(action!=ACTION_STOP_TERMINAL)stopWakeWorker()
     BadboyWakeWordBridge.terminalUpdated(updated)
@@ -64,12 +61,9 @@ class BadboyWakeWordService : Service() {
     refreshNotification(updated)
     return START_STICKY
    }
-   var wantWake=if(action==ACTION_START_TERMINAL)saved.wakeWordRunning else true
-   var wantTerminal=when(action){
-    ACTION_START_TERMINAL->true
-    ACTION_START_WAKE->saved.terminalRunning
-    else->saved.terminalRunning
-   }
+   val desired=NotificationState.desiredFlags(saved,action)
+   var wantWake=desired.wakeWordRunning
+   var wantTerminal=desired.terminalRunning
    if(wantWake&&checkSelfPermission("android.permission.RECORD_AUDIO")!=PackageManager.PERMISSION_GRANTED){
     wantWake=false
     BadboyWakeWordBridge.update("error",false,"Microphone permission is required to start Hey Badboy.")
@@ -84,7 +78,8 @@ class BadboyWakeWordService : Service() {
     stopSelf()
     return START_NOT_STICKY
    }
-   threshold=(intent?.getDoubleExtra("threshold",0.696)?:0.696).toFloat()
+   val thresholdExtra=intent?.takeIf{it.hasExtra("threshold")}?.getDoubleExtra("threshold",0.696)
+   threshold=(thresholdExtra?:getSharedPreferences(PREFS_NAME,android.content.Context.MODE_PRIVATE).getFloat(PREF_THRESHOLD,0.696f).toDouble()).toFloat()
    val combined=NotificationState.CombinedFlags(wantWake,wantTerminal)
    CombinedServiceState.save(this,combined)
    startForegroundCompat(combined)
@@ -325,7 +320,7 @@ class BadboyWakeWordService : Service() {
   runCatching {
    val saved = CombinedServiceState.load(this)
    if (saved.wakeWordRunning || saved.terminalRunning) {
-    val restart = Intent(this, BadboyWakeWordService::class.java).setAction(ACTION_START_WAKE)
+    val restart = Intent(this, BadboyWakeWordService::class.java).setAction(ACTION_RESTORE_STATE)
     if (Build.VERSION.SDK_INT >= 26) startForegroundService(restart) else startService(restart)
    }
   }

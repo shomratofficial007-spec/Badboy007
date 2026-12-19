@@ -22,6 +22,44 @@ test('poll once runs the claimed job locally and posts its bounded result', asyn
   assert.equal(await pollTerminalJobOnce(deps), 'ran');
   assert.deepEqual(posted, [{ id: 'job-1', exitCode: 0 }]);
   assert.ok(logs.some((line) => line.includes('job-1')));
+  assert.ok(logs.some((line) => line.includes('[REDACTED]')));
+  assert.ok(logs.some((line) => line.includes('finished (exit 0)')));
+  assert.ok(logs.every((line) => !line.includes('echo hi')));
+});
+
+test('poll once never logs raw AI command text or secrets', async () => {
+  const secretCommand = 'echo ghp_supersecrettoken1234567890';
+  const { deps, logs } = fakeDependencies({
+    fetchNextJob: async () => ({
+      id: 'job-secret',
+      command: secretCommand,
+      cwd: null,
+      timeoutMs: 5000,
+      status: 'running',
+    }),
+  });
+  assert.equal(await pollTerminalJobOnce(deps), 'ran');
+  assert.ok(logs.some((line) => line.includes('job-secret')));
+  assert.ok(logs.some((line) => line.includes('[REDACTED]')));
+  assert.ok(logs.every((line) => !line.includes('ghp_supersecrettoken')));
+  assert.ok(logs.every((line) => !line.includes(secretCommand)));
+});
+
+test('poll once stays idle when the native terminal engine is not running', async () => {
+  let fetched = false;
+  let claimed = false;
+  const { deps, logs } = fakeDependencies({
+    isTerminalRunning: () => false,
+    fetchNextJob: async () => {
+      fetched = true;
+      return { id: 'job-1', command: 'echo hi', cwd: null, timeoutMs: 5000, status: 'running' };
+    },
+    postJobResult: async () => { claimed = true; },
+  });
+  assert.equal(await pollTerminalJobOnce(deps), 'idle');
+  assert.equal(fetched, false);
+  assert.equal(claimed, false);
+  assert.ok(logs.every((line) => !line.includes('job-1')));
 });
 
 test('poll once is idle when no job is queued', async () => {
@@ -30,18 +68,55 @@ test('poll once is idle when no job is queued', async () => {
   assert.deepEqual(posted, []);
 });
 
-test('poll once fails closed without a local token and never runs remotely', async () => {
+test('poll once stays idle without a local token and never claims or runs remotely', async () => {
   let ran = false;
+  let fetched = false;
   const { deps, logs } = fakeDependencies({
     getLocalToken: () => null,
+    fetchNextJob: async () => {
+      fetched = true;
+      return { id: 'job-1', command: 'echo hi', cwd: null, timeoutMs: 5000, status: 'running' };
+    },
     runLocalCommand: async () => {
       ran = true;
       return { exitCode: 0, stdout: '', stderr: '', truncated: false };
     },
   });
-  assert.equal(await pollTerminalJobOnce(deps), 'error');
+  // Token is resolved before claiming, so nothing is marked running
+  // server-side while the local server cannot be reached yet.
+  assert.equal(await pollTerminalJobOnce(deps), 'idle');
+  assert.equal(fetched, false);
   assert.equal(ran, false);
   assert.ok(logs.some((line) => line.includes('token')));
+});
+
+test('poll once stays idle before the local server is ready and never claims', async () => {
+  let fetched = false;
+  const { deps, posted } = fakeDependencies({
+    isTerminalReady: async () => false,
+    fetchNextJob: async () => {
+      fetched = true;
+      return { id: 'job-1', command: 'echo hi', cwd: null, timeoutMs: 5000, status: 'running' };
+    },
+  });
+  // The native running flag flips before Node listens; claiming in that
+  // window would fail the job forever on connection-refused.
+  assert.equal(await pollTerminalJobOnce(deps), 'idle');
+  assert.equal(fetched, false);
+  assert.deepEqual(posted, []);
+});
+
+test('poll once claims only after the local server reports ready', async () => {
+  const seenTokens: string[] = [];
+  const { deps, posted } = fakeDependencies({
+    isTerminalReady: async (token) => {
+      seenTokens.push(token);
+      return true;
+    },
+  });
+  assert.equal(await pollTerminalJobOnce(deps), 'ran');
+  assert.deepEqual(seenTokens, ['local-token']);
+  assert.deepEqual(posted, [{ id: 'job-1', exitCode: 0 }]);
 });
 
 test('poll once reports errors instead of throwing', async () => {
@@ -50,4 +125,14 @@ test('poll once reports errors instead of throwing', async () => {
   });
   assert.equal(await pollTerminalJobOnce(deps), 'error');
   assert.ok(logs.some((line) => line.includes('offline')));
+});
+
+test('poll once finalizes a claimed job as failed when the local terminal request fails', async () => {
+  const { deps, posted, logs } = fakeDependencies({
+    runLocalCommand: async () => { throw new Error('socket closed'); },
+  });
+  assert.equal(await pollTerminalJobOnce(deps), 'error');
+  assert.deepEqual(posted, [{ id: 'job-1', exitCode: null }]);
+  assert.ok(logs.some((line) => line.includes('local terminal request failed')));
+  assert.ok(logs.every((line) => !line.includes('echo hi')));
 });

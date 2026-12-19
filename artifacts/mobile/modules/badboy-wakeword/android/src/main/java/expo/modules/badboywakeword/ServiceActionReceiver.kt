@@ -14,12 +14,7 @@ class ServiceActionReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context?, intent: Intent?) {
     val appContext = context ?: return
     val saved = CombinedServiceState.load(appContext)
-    val updated = when (intent?.action) {
-      BadboyWakeWordService.ACTION_STOP_TERMINAL -> saved.copy(terminalRunning = false)
-      BadboyWakeWordService.ACTION_STOP_WAKE -> saved.copy(wakeWordRunning = false)
-      BadboyWakeWordService.ACTION_STOP_ALL -> NotificationState.STOPPED
-      else -> saved
-    }
+    val updated = NotificationState.afterStopAction(saved, intent?.action)
     CombinedServiceState.save(appContext, updated)
     BadboyWakeWordBridge.terminalUpdated(updated)
 
@@ -34,6 +29,13 @@ class ServiceActionReceiver : BroadcastReceiver() {
       }
     } else {
       appContext.stopService(serviceIntent)
+    }
+
+    // The loopback Node terminal server lives outside this Android service, so
+    // a notification Exit must also ask it to shut down even when no UI exists.
+    if (saved.terminalRunning && !updated.terminalRunning) {
+      val pendingResult = goAsync()
+      TerminalServerControl.shutdownAsync { pendingResult.finish() }
     }
   }
 }

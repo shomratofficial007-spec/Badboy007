@@ -43,6 +43,11 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    outputs:
+      # Checksum of the exact APK built in this run (debug-signed here; the
+      # sign-release-apk job re-signs it under the production Environment and
+      # publish-release verifies that signed artifact instead).
+      apk_sha256: ${{ steps.apk_checksum.outputs.sha256 }}
     env:
       ANDROID_HOME: ${{ github.workspace }}/.android-sdk
       ANDROID_SDK_ROOT: ${{ github.workspace }}/.android-sdk
@@ -51,10 +56,10 @@ jobs:
       EXPO_PUBLIC_DOMAIN: ${{ vars.API_DOMAIN || 'badboy-vs-versel-ai.shomratofficial007.workers.dev' }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           package-manager-cache: false
@@ -70,7 +75,7 @@ jobs:
           pnpm --version
 
       - name: Set up Java 17
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '17'
@@ -132,12 +137,23 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
+      # Release signing deliberately does NOT happen in this job: repository
+      # secrets here would be reachable by any workflow run on this branch
+      # shape. The keystore lives only as production-Environment secrets and
+      # is used exclusively by the sign-release-apk job below, which GitHub
+      # only starts after Owner approval of the production deployment. This
+      # build therefore always uses Expo's debug signing config; it proves
+      # the release code compiles and produces the APK artifact that the
+      # signing job re-signs. The with-android-release-signing plugin is
+      # intentionally left without keystore env here (it no-ops), so local
+      # developer builds can still opt into Gradle signing with their own
+      # environment variables.
       - name: Generate native Android project
         working-directory: artifacts/mobile
         run: pnpm exec expo prebuild --platform android --no-install --non-interactive
 
       - name: Cache Gradle plugin and dependency downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.gradle/caches/modules-2/files-2.1
@@ -298,6 +314,16 @@ jobs:
           grep -q 'org.jetbrains.kotlin:kotlin-gradle-plugin' "$SETTINGS_FILE"
           echo "Using the preinstalled JDK; Kotlin plugin resolves from Maven Central via a mirror."
 
+      - name: Patch expo-modules-autolinking included build settings for the Kotlin plugin
+        shell: bash
+        env:
+          LOCAL_PLUGIN_REPO: ${{ runner.temp }}/badboy-plugin-repo
+        run: |
+          set -euo pipefail
+          SETTINGS_FILE="$(find node_modules/.pnpm -path '*/expo-modules-autolinking/android/expo-gradle-plugin/settings.gradle.kts' -print -quit)"
+          test -n "$SETTINGS_FILE"
+          python3 .github/scripts/patch-kotlin-plugin-settings.py "$SETTINGS_FILE"
+
       - name: Build installable release APK with embedded JavaScript bundle
         working-directory: artifacts/mobile/android
         shell: bash
@@ -334,24 +360,294 @@ jobs:
       - name: Verify release APK exists
         run: test -s artifacts/mobile/android/app/build/outputs/apk/release/app-release.apk
 
+      - name: Record release APK checksum
+        id: apk_checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="artifacts/mobile/android/app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          SHA256="$(sha256sum "$APK" | awk '{print $1}')"
+          if [ -z "$SHA256" ]; then
+            echo "::error::Could not compute the release APK checksum."
+            exit 1
+          fi
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+
       - name: Upload APK artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: badboy-ai-release-apk
           path: artifacts/mobile/android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
 
+  # Release signing runs ONLY in this job. It targets the production
+  # GitHub Environment (required Owner reviewer + protected-branches-only
+  # deployment policy), so GitHub will not even start it — and the
+  # ANDROID_KEYSTORE_* environment secrets are never exposed — until the
+  # Owner approves the deployment. Store those four secrets ONLY as
+  # production-environment secrets, never as repository secrets: this job
+  # needs them, and no other job in any workflow may reference them.
+  # The job only runs for an Owner-triggered publish dispatch on main, so
+  # ordinary PR/push CI never waits on approval and never sees the key.
+  sign-release-apk:
+    name: Sign release APK (production environment)
+    needs: build-apk
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.publish_release == true &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: production
+    permissions:
+      contents: read
+    outputs:
+      # Only 'true' when the signed APK's certificate was verified against
+      # the configured release keystore. Publish-release refuses otherwise.
+      release_signed: ${{ steps.signature.outputs.release_signed || 'false' }}
+      # Checksum of the exact signed APK; publish-release verifies the
+      # downloaded signed artifact against it before creating a release.
+      apk_sha256: ${{ steps.signed_checksum.outputs.sha256 }}
+      # 'true' when the signed APK's certificate matches the previous
+      # release's certificate, so an in-place update keeps app data.
+      update_compatible: ${{ steps.update_compat.outputs.compatible || 'false' }}
+    env:
+      ANDROID_HOME: ${{ github.workspace }}/.android-sdk
+      ANDROID_SDK_ROOT: ${{ github.workspace }}/.android-sdk
+    steps:
+      - name: Download built release APK
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: badboy-ai-release-apk
+          path: built-apk
+
+      - name: Install Android build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip -o "$RUNNER_TEMP/android-cmdline-tools.zip"
+          unzip -q "$RUNNER_TEMP/android-cmdline-tools.zip" -d "$ANDROID_HOME/cmdline-tools"
+          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          # sdkmanager closes stdin after licenses are accepted; keep SIGPIPE
+          # from aborting the job (same pattern as the build job).
+          set +o pipefail
+          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true
+          set -o pipefail
+          sdkmanager --sdk_root="$ANDROID_HOME" "build-tools;36.0.0"
+          test -x "$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          test -x "$ANDROID_HOME/build-tools/36.0.0/zipalign"
+
+      - name: Prepare release signing keystore
+        id: signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] \
+            || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] \
+            || [ -z "$ANDROID_KEY_ALIAS" ] \
+            || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Release signing secrets are not configured as production-environment secrets; the built APK stays debug-signed and publish-release will refuse it. Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD under Settings > Environments > production (never as repository secrets)."
+            exit 0
+          fi
+          KEYSTORE_PATH="$RUNNER_TEMP/badboy-release.keystore"
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          test -s "$KEYSTORE_PATH"
+          {
+            echo "keystore_path=$KEYSTORE_PATH"
+            echo "configured=true"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH"
+            echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
+            echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS"
+            echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Sign release APK with release keystore
+        if: steps.signing.outputs.configured == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILT_APK="$(find built-apk -name 'app-release.apk' | head -n 1)"
+          test -n "$BUILT_APK"
+          test -s "$BUILT_APK"
+          mkdir -p signed-out
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          # Re-align first, then replace the debug signature with the release
+          # key. zipalign must run before apksigner signs, or alignment breaks.
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$BUILT_APK" signed-out/app-release-aligned.apk
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$ANDROID_KEYSTORE_PATH" \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_KEY_PASSWORD \
+            --out signed-out/app-release.apk \
+            signed-out/app-release-aligned.apk
+          rm -f signed-out/app-release.apk.idsig
+          "$BUILD_TOOLS/zipalign" -c -p 4 signed-out/app-release.apk
+          test -s signed-out/app-release.apk
+
+      - name: Verify release APK signature
+        id: signature
+        if: steps.signing.outputs.configured == 'true'
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          APK="signed-out/app-release.apk"
+          test -s "$APK"
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$APKSIGNER" verify --print-certs "$APK" | tee apksigner.txt
+          ACTUAL="$(grep -m1 'certificate SHA-256 digest:' apksigner.txt | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')"
+          EXPECTED="$(keytool -list -v -keystore "$ANDROID_KEYSTORE_PATH" -alias "$ANDROID_KEY_ALIAS" -storepass:env ANDROID_KEYSTORE_PASSWORD | grep -m1 'SHA256:' | awk '{print $2}' | tr -d ':' | tr 'A-F' 'a-f')"
+          if [ -z "$ACTUAL" ] || [ -z "$EXPECTED" ] || [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "::error::Release APK signature does not match the configured release keystore."
+            exit 1
+          fi
+          echo "Verified release APK certificate SHA-256: $ACTUAL"
+          echo "release_signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Verify in-place update signing compatibility
+        # Runs only in this production-environment job after signing, so only
+        # an Owner-approved publish dispatch can rotate the release key. An
+        # APK signed with a different release key than the previous release
+        # cannot update in place — Android rejects it and wipes app data.
+        if: steps.signing.outputs.configured == 'true'
+        id: update_compat
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="signed-out/app-release.apk"
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          test -s "$APK"
+          NEW_DIGEST="$("$APKSIGNER" verify --print-certs "$APK" | grep -m1 'certificate SHA-256 digest:' | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f' || true)"
+          if [ -z "$NEW_DIGEST" ]; then
+            echo "::error::Could not read the new APK signing certificate."
+            exit 1
+          fi
+          # Fail closed: only a confirmed absence of any earlier release with
+          # an app-release.apk asset may skip the comparison. Lookup, download
+          # and certificate failures must never be treated as "compatible".
+          if ! RELEASE_TAGS="$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 20 --json tagName,isDraft --jq '[.[] | select(.isDraft == false)][].tagName' 2>/dev/null)"; then
+            echo "::error::Could not list previous releases; refusing to assume signing compatibility."
+            exit 1
+          fi
+          PREVIOUS_TAG=""
+          if [ -n "${RELEASE_TAGS}" ]; then
+            while IFS= read -r CANDIDATE_TAG; do
+              [ -n "${CANDIDATE_TAG}" ] || continue
+              if ! ASSETS="$(gh release view "${CANDIDATE_TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name' 2>/dev/null)"; then
+                echo "::error::Could not inspect release ${CANDIDATE_TAG} assets; refusing to assume signing compatibility."
+                exit 1
+              fi
+              case $'\n'"${ASSETS}"$'\n' in
+                *$'\napp-release.apk\n'*)
+                  PREVIOUS_TAG="${CANDIDATE_TAG}"
+                  break
+                  ;;
+              esac
+            done <<< "${RELEASE_TAGS}"
+          fi
+          if [ -z "${PREVIOUS_TAG:-}" ]; then
+            echo "No previous release with app-release.apk; in-place update compatibility check skipped."
+            echo "compatible=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/previous-apk"
+          PREVIOUS_APK="$RUNNER_TEMP/previous-apk/app-release.apk"
+          if ! gh release download "${PREVIOUS_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern 'app-release.apk' --output "${PREVIOUS_APK}" --clobber; then
+            echo "::error::Could not download app-release.apk from previous release ${PREVIOUS_TAG}; refusing to assume signing compatibility."
+            exit 1
+          fi
+          test -s "${PREVIOUS_APK}"
+          OLD_DIGEST="$("$APKSIGNER" verify --print-certs "${PREVIOUS_APK}" | grep -m1 'certificate SHA-256 digest:' | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f' || true)"
+          if [ -z "${OLD_DIGEST:-}" ]; then
+            echo "::error::Could not read the previous APK signing certificate from release ${PREVIOUS_TAG}; refusing to assume signing compatibility."
+            exit 1
+          fi
+          if [ "$OLD_DIGEST" != "$NEW_DIGEST" ]; then
+            echo "compatible=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Previous release ${PREVIOUS_TAG} was signed with certificate ${OLD_DIGEST} but this APK is signed with ${NEW_DIGEST}. Publishing with a different release key blocks in-place updates and wipes app data."
+            exit 0
+          fi
+          echo "compatible=true" >> "$GITHUB_OUTPUT"
+          echo "In-place update signing certificate matches previous release ${PREVIOUS_TAG}."
+
+      - name: Record signed release APK checksum
+        id: signed_checksum
+        if: steps.signing.outputs.configured == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="signed-out/app-release.apk"
+          test -s "$APK"
+          SHA256="$(sha256sum "$APK" | awk '{print $1}')"
+          if [ -z "$SHA256" ]; then
+            echo "::error::Could not compute the signed release APK checksum."
+            exit 1
+          fi
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+
+      - name: Upload signed release APK artifact
+        if: steps.signing.outputs.configured == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: badboy-ai-release-signed-apk
+          path: signed-out/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove temporary signing keystore
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/badboy-release.keystore"
+
   publish-release:
     name: Publish release APK (Owner-triggered)
-    needs: build-apk
+    needs: [build-apk, sign-release-apk]
     # Never publish automatically. A pull_request or push event has no release_tag
     # input, so publishing there would fail tag validation and bypass owner approval.
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.publish_release == true &&
+      github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    # The production Environment requires Owner review and allows only
+    # protected branches, so a manual dispatch alone cannot publish a release.
+    environment: production
     permissions:
       contents: write
     steps:
+      - name: Require release-signed APK
+        if: needs.sign-release-apk.outputs.release_signed != 'true'
+        shell: bash
+        run: |
+          echo "::error::Refusing to publish: the APK was not signed with the configured release keystore. Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD as production-environment secrets (Settings > Environments > production) first."
+          exit 1
+
+      - name: Require update-compatible release signing
+        if: needs.sign-release-apk.outputs.update_compatible != 'true'
+        shell: bash
+        run: |
+          echo "::error::Refusing to publish: this APK's release signing certificate differs from the previous release's certificate. Android rejects an in-place update signed with a different key and wipes app data. Either reuse the release key, or verify and document a data-migration path before publishing."
+          exit 1
+
       - name: Validate release tag
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
@@ -363,24 +659,32 @@ jobs:
             exit 1
           fi
 
-      - name: Download release APK
-        uses: actions/download-artifact@v7
+      - name: Download signed release APK
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          name: badboy-ai-release-apk
+          name: badboy-ai-release-signed-apk
           path: release-assets
 
       - name: Verify release APK
         shell: bash
+        env:
+          EXPECTED_SHA256: ${{ needs.sign-release-apk.outputs.apk_sha256 }}
         run: |
           set -euo pipefail
           APK="release-assets/app-release.apk"
           test -s "$APK"
+          ACTUAL_SHA256="$(sha256sum "$APK" | awk '{print $1}')"
+          if [ -z "$EXPECTED_SHA256" ] || [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::Release APK checksum does not match the APK built in this workflow run."
+            exit 1
+          fi
           echo "APK size: $(wc -c < "$APK") bytes"
-          echo "APK sha256: $(sha256sum "$APK" | awk '{print $1}')"
+          echo "APK sha256: $ACTUAL_SHA256"
 
       - name: Create or update GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          BUILD_SHA: ${{ github.sha }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           RELEASE_NOTES: ${{ inputs.release_notes }}
         shell: bash
@@ -394,11 +698,74 @@ jobs:
             NOTES="Badboy AI sideload APK for ${RELEASE_TAG}."
           fi
           NOTES="${NOTES}"$'\n\n'"SHA-256: \`${SHA256}\`"
+          # Point the tag at the exact commit this APK was built from, never
+          # at the default branch tip. main may advance while a release awaits
+          # owner approval; without --target the tag would move to a newer
+          # commit whose source no longer matches the signed APK.
+          #
+          # Verify the resolved Git tag itself, not release metadata:
+          # the release target field is only recorded when GitHub creates the tag, and
+          # an existing tag without a release would silently keep pointing at
+          # the wrong commit. Resolve refs/tags/<tag> through the Git
+          # database API, peeling annotated tags until a commit SHA remains.
+          resolve_tag_commit() {
+            local sha_and_type obj_sha obj_type
+            if ! sha_and_type="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" --jq '.object.sha + " " + .object.type' 2>/dev/null)"; then
+              return 1
+            fi
+            obj_sha="${sha_and_type%% *}"
+            obj_type="${sha_and_type##* }"
+            while [ "${obj_type}" = "tag" ]; do
+              if ! sha_and_type="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${obj_sha}" --jq '.object.sha + " " + .object.type' 2>/dev/null)"; then
+                return 1
+              fi
+              obj_sha="${sha_and_type%% *}"
+              obj_type="${sha_and_type##* }"
+            done
+            if [ "${obj_type}" != "commit" ] || [ -z "${obj_sha}" ]; then
+              return 1
+            fi
+            printf '%s' "${obj_sha}"
+          }
+          TAG_COMMIT=""
+          TAG_ERROR_FILE="$RUNNER_TEMP/tag-ref-error.txt"
+          if TAG_COMMIT="$(resolve_tag_commit)"; then
+            if [ "${TAG_COMMIT}" != "${BUILD_SHA}" ]; then
+              echo "::error::Release tag ${RELEASE_TAG} already points at commit ${TAG_COMMIT}, not the build commit ${BUILD_SHA}. Refusing to publish an APK whose tag source does not match."
+              exit 1
+            fi
+          else
+            # Only a confirmed absence (HTTP 404 on the ref) may proceed; any
+            # other resolution failure must stop the publish.
+            if ! gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" >/dev/null 2>"${TAG_ERROR_FILE}"; then
+              if ! grep -Eqi '404|not found' "${TAG_ERROR_FILE}"; then
+                echo "::error::Could not resolve release tag ${RELEASE_TAG} to a commit; refusing to publish an unverified tag."
+                cat "${TAG_ERROR_FILE}"
+                exit 1
+              fi
+            else
+              echo "::error::Release tag ${RELEASE_TAG} exists but could not be peeled to a commit; refusing to publish an unverified tag."
+              exit 1
+            fi
+            TAG_COMMIT=""
+          fi
           if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            if [ -z "${TAG_COMMIT}" ]; then
+              echo "::error::Release ${RELEASE_TAG} exists but its tag could not be resolved to the build commit ${BUILD_SHA}; refusing to clobber it."
+              exit 1
+            fi
             gh release upload "${RELEASE_TAG}" "$APK" --repo "${GITHUB_REPOSITORY}" --clobber
           else
             gh release create "${RELEASE_TAG}" "$APK" \
               --repo "${GITHUB_REPOSITORY}" \
               --title "Badboy AI ${RELEASE_TAG}" \
-              --notes "${NOTES}"
+              --notes "${NOTES}" \
+              --target "${BUILD_SHA}"
+          fi
+          # Re-resolve after create/upload so an absent-tag create that did
+          # not land on the build commit is caught before publishing ends.
+          VERIFIED_TAG_COMMIT="$(resolve_tag_commit || true)"
+          if [ "${VERIFIED_TAG_COMMIT}" != "${BUILD_SHA}" ]; then
+            echo "::error::Release tag ${RELEASE_TAG} resolves to '${VERIFIED_TAG_COMMIT:-unresolved}', not the build commit ${BUILD_SHA}; refusing to trust this release."
+            exit 1
           fi

@@ -370,7 +370,7 @@ export const TOOL_DEFINITIONS = [
     type: "function",
     function: {
       name: "terminal_run",
-      description: "Run a shell command on the owner's phone through the internal terminal engine (Developer Mode only). Returns exit code, stdout and stderr (bounded). Use to inspect local files and run tests; read stderr carefully and fix/rerun within tool limits. The phone terminal engine must be enabled or the job times out waiting.",
+      description: "Run a shell command on the owner's phone through the internal terminal engine (Developer Mode only). Returns exit code, stdout and stderr (bounded). Use to inspect local files and run tests; read stderr carefully and fix/rerun within tool limits. Only single allowlisted read/test/dev commands are accepted: no shell chaining, redirection, network tools, installs, eval flags, file writes/deletes or paths outside the terminal workspace; the Worker enforces this policy server-side before queueing. The phone terminal engine must be enabled or the job times out waiting.",
       parameters: {
         type: "object",
         properties: {

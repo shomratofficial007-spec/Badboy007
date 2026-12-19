@@ -35,4 +35,29 @@ internal object NotificationState {
     if (flags.wakeWordRunning) add(ForegroundKind.MICROPHONE)
     if (flags.terminalRunning) add(ForegroundKind.SPECIAL_USE)
   }
+
+  /**
+   * Resolves the flags a start command should run with. Explicit start
+   * actions enable only their own feature while preserving the other saved
+   * flag. Restoration (task removal, boot receiver, or a system sticky
+   * restart without an action) reproduces the saved flags exactly so a
+   * feature the user stopped never comes back on its own.
+   */
+  fun desiredFlags(saved: CombinedFlags, action: String?): CombinedFlags = when (action) {
+    BadboyWakeWordService.ACTION_START_WAKE -> saved.copy(wakeWordRunning = true)
+    BadboyWakeWordService.ACTION_START_TERMINAL -> saved.copy(terminalRunning = true)
+    else -> saved
+  }
+
+  /**
+   * Applies a notification "Exit" action to the persisted flags. Stopping wake
+   * listening clears wakeWordRunning, which also clears the boot-restore flag
+   * in CombinedServiceState.
+   */
+  fun afterStopAction(flags: CombinedFlags, action: String?): CombinedFlags = when (action) {
+    BadboyWakeWordService.ACTION_STOP_TERMINAL -> flags.copy(terminalRunning = false)
+    BadboyWakeWordService.ACTION_STOP_WAKE -> flags.copy(wakeWordRunning = false)
+    BadboyWakeWordService.ACTION_STOP_ALL -> STOPPED
+    else -> flags
+  }
 }

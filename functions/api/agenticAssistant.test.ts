@@ -533,6 +533,25 @@ test("native terminal_run tool queues a phone job and returns its output to the 
   assert.match(toolMessage.content, /"exitCode":0/);
 });
 
+test("terminal_run rejects policy-violating commands before creating a job", async () => {
+  let prepared = false;
+  const guardDb = {
+    prepare: () => {
+      prepared = true;
+      throw new Error("must not queue a rejected command");
+    },
+  };
+  const outcome = await executeTerminalRunTool(
+    JSON.stringify({ command: "rm -rf /" }),
+    { AGENT_DB: guardDb } as never,
+    "owner-a",
+    true,
+  );
+  assert.equal(outcome.ok, false);
+  assert.match(JSON.stringify(outcome.result), /terminal security policy/);
+  assert.equal(prepared, false);
+});
+
 test("terminal_run executor fails closed outside Developer Mode", async () => {
   const outcome = await executeTerminalRunTool(
     JSON.stringify({ command: "echo hi" }),

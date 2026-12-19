@@ -97,6 +97,8 @@ class BadboyWakeWordModule : Module() {
         val updated = saved.copy(terminalRunning = false)
         CombinedServiceState.save(context, updated)
         BadboyWakeWordBridge.terminalUpdated(updated)
+        // Same app-local IPC shutdown path used by the notification Exit.
+        TerminalServerControl.shutdownAsync()
         if (updated.wakeWordRunning || saved.terminalRunning) {
           val intent = Intent(context, BadboyWakeWordService::class.java)
             .setAction(BadboyWakeWordService.ACTION_STOP_TERMINAL)
@@ -141,6 +143,12 @@ class BadboyWakeWordModule : Module() {
     }
     AsyncFunction("stop") {
       val context = appContext.reactContext
+      if (context != null) {
+        // Persist the stopped wake state so CombinedServiceState stays in sync
+        // with the boot-restore flag and a reboot cannot restart listening.
+        val updated = CombinedServiceState.load(context).copy(wakeWordRunning = false)
+        CombinedServiceState.save(context, updated)
+      }
       context?.stopService(Intent(context, BadboyWakeWordService::class.java))
       context?.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)?.edit()
         ?.putBoolean(PREF_ENABLED, false)
