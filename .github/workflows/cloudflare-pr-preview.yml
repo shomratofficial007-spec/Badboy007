@@ -33,13 +33,16 @@ permissions:
   contents: read
   pull-requests: write
 
-concurrency:
-  group: cloudflare-pr-preview-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+# Concurrency is job-level (below), not workflow-level: a run whose jobs
+# are all skipped (e.g. an unrelated label event) must not enter the group
+# and cancel a deploy or cleanup already in progress.
 
 jobs:
   preview:
     name: Deploy Badboy PR test preview
+    concurrency:
+      group: cloudflare-pr-preview-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     if: >-
       github.event.action != 'closed' &&
       (github.event.action != 'labeled' || github.event.label.name == 'preview') &&
@@ -429,6 +432,9 @@ jobs:
     if: >-
       github.event.action == 'closed' &&
       github.event.pull_request.head.repo.full_name == github.repository
+    concurrency:
+      group: cloudflare-pr-preview-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     # Cleanup only uses the Cloudflare API token; it never needs GitHub write
     # scopes, so drop the workflow-level pull-requests: write grant here.
