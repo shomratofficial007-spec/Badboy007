@@ -1,1 +1,430 @@
-PLACEHOLDER_LOAD
+name: Cloudflare PR Preview Deploy
+
+# Preview deployments must never touch production Cloudflare credentials or the
+# production D1 database from wrangler.json. They use dedicated preview-only
+# secrets instead.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+    branches:
+      - main
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: cloudflare-pr-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    name: Deploy Badboy PR test preview
+    if: >-
+      github.event.action != 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check preview credentials
+        id: creds
+        env:
+          CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_PREVIEW_API_TOKEN" ] || [ -z "$CLOUDFLARE_PREVIEW_ACCOUNT_ID" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::PR preview deploy skipped: preview-only Cloudflare secrets are not configured."
+            exit 0
+          fi
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout PR
+        if: steps.creds.outputs.configured == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        if: steps.creds.outputs.configured == 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10.8.1
+
+      - name: Set up Node.js
+        if: steps.creds.outputs.configured == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        if: steps.creds.outputs.configured == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Build and typecheck
+        if: steps.creds.outputs.configured == 'true'
+        run: pnpm build
+
+      - name: Reclaim orphaned preview databases from cancelled runs
+        if: steps.creds.outputs.configured == 'true'
+        continue-on-error: true
+        env:
+          CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
+          PREVIEW_DB_BASE: badboy-agent-db-pr-${{ github.event.pull_request.number }}
+          PREVIEW_WORKER_NAME: badboy-vs-versel-ai-pr-${{ github.event.pull_request.number }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, urllib.error, urllib.request
+          account = os.environ["CLOUDFLARE_PREVIEW_ACCOUNT_ID"]
+          token = os.environ["CLOUDFLARE_PREVIEW_API_TOKEN"]
+          base = os.environ["PREVIEW_DB_BASE"]
+          worker_name = os.environ["PREVIEW_WORKER_NAME"]
+          api_base = f"https://api.cloudflare.com/client/v4/accounts/{account}"
+          per_pr_re = re.compile(rf"^{re.escape(base)}(?:-(\d+)-(\d+))?$")
+
+          def api(method, path):
+              req = urllib.request.Request(api_base + path, method=method,
+                  headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      payload = json.loads(resp.read().decode() or "{}")
+              except urllib.error.HTTPError as e:
+                  if e.code == 404:
+                      return None
+                  raise RuntimeError(f"HTTP {e.code}: {e.read()[:200]}")
+              if not payload.get("success", False):
+                  raise RuntimeError(str(payload.get("errors")))
+              return payload.get("result")
+
+          keep_ids = set()
+          try:
+              settings = api("GET", f"/workers/scripts/{worker_name}/settings") or {}
+              for binding in (settings.get("bindings") or []):
+                  for key in ("database_id", "namespace_id", "id"):
+                      val = binding.get(key)
+                      if val:
+                          keep_ids.add(str(val))
+          except Exception as e:
+              print(f"::notice::Could not read Worker bindings: {e}")
+
+          deleted = 0
+          page = 1
+          while True:
+              rows = api("GET", f"/d1/database?page={page}&per_page=100") or []
+              for row in rows:
+                  name = str(row.get("name") or "")
+                  uuid = str(row.get("uuid") or "")
+                  if not per_pr_re.match(name):
+                      continue
+                  if uuid in keep_ids:
+                      continue
+                  try:
+                      api("DELETE", f"/d1/database/{uuid}")
+                      deleted += 1
+                      print(f"Reclaimed orphaned preview database {name}.")
+                  except Exception as e:
+                      print(f"::notice::Could not delete orphan {name}: {e}")
+              if len(rows) < 100:
+                  break
+              page += 1
+          print(f"Reclaimed {deleted} orphaned preview database(s).")
+          PY
+
+      - name: Create fresh per-run preview D1 database
+        id: preview-db
+        if: steps.creds.outputs.configured == 'true'
+        env:
+          CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
+          PREVIEW_WORKER_NAME: badboy-vs-versel-ai-pr-${{ github.event.pull_request.number }}
+          PREVIEW_DB_NAME: badboy-agent-db-pr-${{ github.event.pull_request.number }}-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, urllib.error, urllib.request
+          account = os.environ["CLOUDFLARE_PREVIEW_ACCOUNT_ID"]
+          token = os.environ["CLOUDFLARE_PREVIEW_API_TOKEN"]
+          database_name = os.environ["PREVIEW_DB_NAME"]
+          api_base = f"https://api.cloudflare.com/client/v4/accounts/{account}"
+
+          def api(method, path, body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              req = urllib.request.Request(api_base + path, data=data, method=method,
+                  headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  payload = json.loads(resp.read().decode() or "{}")
+              if not payload.get("success", False):
+                  raise RuntimeError(str(payload.get("errors")))
+              return payload.get("result")
+
+          with open("wrangler.json", encoding="utf-8") as handle:
+              config = json.load(handle)
+          databases = config.get("d1_databases") or []
+          if not databases:
+              raise RuntimeError("wrangler.json has no D1 binding")
+          created = api("POST", "/d1/database", {"name": database_name}) or {}
+          preview_database_id = created.get("uuid")
+          if not preview_database_id:
+              raise RuntimeError("No preview D1 uuid")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"database_id={preview_database_id}\n")
+              output.write(f"database_name={database_name}\n")
+          config["name"] = os.environ["PREVIEW_WORKER_NAME"]
+          config["d1_databases"] = [{**db, "database_id": preview_database_id, "database_name": database_name} for db in databases]
+          with open("wrangler.preview.json", "w", encoding="utf-8") as out:
+              json.dump(config, out, indent=2)
+          print(f"Created {database_name}")
+          PY
+
+      - name: Apply preview migrations
+        id: migrate
+        if: steps.creds.outputs.configured == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
+          PREVIEW_DB_NAME: ${{ steps.preview-db.outputs.database_name }}
+        run: |
+          set -euo pipefail
+          npx --yes wrangler@4.152.0 d1 migrations apply "$PREVIEW_DB_NAME" --remote --config wrangler.preview.json 2>&1 | tee migrations.log
+
+      - name: Deploy isolated PR Worker
+        id: deploy
+        if: steps.creds.outputs.configured == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          npx --yes wrangler@4.152.0 deploy --config wrangler.preview.json 2>&1 | tee deploy.log
+
+      - name: Read preview Worker URL
+        id: preview-url
+        if: steps.deploy.outcome == 'success'
+        run: |
+          set -euo pipefail
+          PREVIEW_URL="$(grep -Eo 'https://[^ ]+\.workers\.dev' deploy.log | tail -n 1)"
+          if [ -z "$PREVIEW_URL" ]; then echo "::error::No workers.dev URL"; exit 1; fi
+          echo "url=$PREVIEW_URL" >> "$GITHUB_OUTPUT"
+
+      # always() — not failure() — so cancelled runs also delete unused DBs
+      - name: Delete newly created preview database after failed or cancelled deploy
+        if: >-
+          always() &&
+          steps.creds.outputs.configured == 'true' &&
+          steps.preview-db.outputs.database_id != '' &&
+          steps.deploy.outcome != 'success'
+        continue-on-error: true
+        env:
+          CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
+          PREVIEW_DB_ID: ${{ steps.preview-db.outputs.database_id }}
+          PREVIEW_DB_NAME: ${{ steps.preview-db.outputs.database_name }}
+          PREVIEW_WORKER_NAME: badboy-vs-versel-ai-pr-${{ github.event.pull_request.number }}
+          MIGRATE_OUTCOME: ${{ steps.migrate.outcome }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.error, urllib.request
+          account = os.environ["CLOUDFLARE_PREVIEW_ACCOUNT_ID"]
+          token = os.environ["CLOUDFLARE_PREVIEW_API_TOKEN"]
+          database_id = os.environ["PREVIEW_DB_ID"]
+          database_name = os.environ.get("PREVIEW_DB_NAME", "")
+          worker_name = os.environ["PREVIEW_WORKER_NAME"]
+          migrate_outcome = os.environ.get("MIGRATE_OUTCOME", "")
+          api_base = f"https://api.cloudflare.com/client/v4/accounts/{account}"
+
+          class ApiError(Exception):
+              def __init__(self, code, detail):
+                  super().__init__(f"HTTP {code}: {detail}")
+                  self.code = code
+
+          def api(method, path, body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              req = urllib.request.Request(api_base + path, data=data, method=method,
+                  headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      return json.loads(resp.read().decode() or "{}")
+              except urllib.error.HTTPError as e:
+                  raise ApiError(e.code, e.read()[:200].decode(errors="replace"))
+
+          def delete_database():
+              try:
+                  api("DELETE", f"/d1/database/{database_id}")
+                  print(f"Deleted failed preview database {database_id}.")
+              except ApiError as e:
+                  if e.code == 404:
+                      print(f"::notice::Already absent {database_id}")
+                  else:
+                      print(f"::notice::Could not delete {database_id}: {e}")
+
+          def worker_binds_database():
+              try:
+                  payload = api("GET", f"/workers/scripts/{worker_name}/settings") or {}
+              except ApiError as e:
+                  if e.code == 404:
+                      return False
+                  return None
+              for binding in (payload.get("result") or {}).get("bindings") or []:
+                  binding_ids = {str(binding.get(k) or "") for k in ("database_id", "namespace_id", "id")}
+                  binding_names = {str(binding.get(k) or "") for k in ("database_name", "name")}
+                  if database_id in binding_ids or (database_name and database_name in binding_names):
+                      return True
+              return False
+
+          if migrate_outcome != "success":
+              delete_database()
+          else:
+              bound = worker_binds_database()
+              if bound is True:
+                  print(f"::notice::Keeping {database_id}: Worker bound")
+              elif bound is False:
+                  delete_database()
+              else:
+                  print(f"::notice::Keeping {database_id}: could not verify")
+          PY
+
+      - name: Delete superseded preview databases after successful deploy
+        if: >-
+          always() &&
+          steps.creds.outputs.configured == 'true' &&
+          steps.deploy.outcome == 'success'
+        continue-on-error: true
+        env:
+          CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
+          PREVIEW_DB_BASE: badboy-agent-db-pr-${{ github.event.pull_request.number }}
+          KEEP_DB_ID: ${{ steps.preview-db.outputs.database_id }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, urllib.error, urllib.request
+          account = os.environ["CLOUDFLARE_PREVIEW_ACCOUNT_ID"]
+          token = os.environ["CLOUDFLARE_PREVIEW_API_TOKEN"]
+          base = os.environ["PREVIEW_DB_BASE"]
+          keep_id = os.environ["KEEP_DB_ID"]
+          per_pr_re = re.compile(rf"^{re.escape(base)}(?:-(\d+)-(\d+))?$")
+          api_base = f"https://api.cloudflare.com/client/v4/accounts/{account}"
+
+          def api(method, path):
+              req = urllib.request.Request(api_base + path, method=method,
+                  headers={"Authorization": f"Bearer {token}"})
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  payload = json.loads(resp.read().decode() or "{}")
+              if not payload.get("success", False):
+                  raise RuntimeError(str(payload.get("errors")))
+              return payload.get("result")
+
+          try:
+              superseded = []
+              page = 1
+              while True:
+                  rows = api("GET", f"/d1/database?page={page}&per_page=100") or []
+                  for row in rows:
+                      name = str(row.get("name") or "")
+                      match = per_pr_re.match(name)
+                      if not match or row.get("uuid") == keep_id:
+                          continue
+                      superseded.append((name, row.get("uuid")))
+                  if len(rows) < 100:
+                      break
+                  page += 1
+              for name, database_id in superseded:
+                  try:
+                      api("DELETE", f"/d1/database/{database_id}")
+                      print(f"Deleted superseded {name}")
+                  except Exception as e:
+                      print(f"::notice::Could not delete {name}: {e}")
+          except Exception as e:
+              print(f"::notice::Superseded cleanup skipped: {e}")
+          PY
+
+      - name: Publish Badboy test link on PR
+        if: >-
+          steps.creds.outputs.configured == 'true' &&
+          steps.deploy.outcome == 'success' &&
+          steps.preview-url.outcome == 'success'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          PREVIEW_URL: ${{ steps.preview-url.outputs.url }}
+        with:
+          script: |
+            const body = `Badboy preview: ${process.env.PREVIEW_URL}`;
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner, repo: context.repo.repo, issue_number: context.issue.number,
+            });
+            const existing = comments.find(c => c.user?.type === 'Bot' && c.body?.includes('Badboy preview:'));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner, repo: context.repo.repo, comment_id: existing.id, body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner, repo: context.repo.repo, issue_number: context.issue.number, body,
+              });
+            }
+
+  cleanup:
+    name: Cleanup Badboy PR test preview
+    if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    # Cleanup only talks to Cloudflare API — no PR comments, no checkout.
+    permissions: {}
+    steps:
+      - name: Delete preview Worker and all per-PR D1 databases
+        env:
+          CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
+          PREVIEW_WORKER_NAME: badboy-vs-versel-ai-pr-${{ github.event.pull_request.number }}
+          PREVIEW_DB_BASE: badboy-agent-db-pr-${{ github.event.pull_request.number }}
+        run: |
+          if [ -z "$CLOUDFLARE_PREVIEW_API_TOKEN" ] || [ -z "$CLOUDFLARE_PREVIEW_ACCOUNT_ID" ]; then
+            echo "::notice::Cleanup skipped: secrets not configured"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json, os, urllib.error, urllib.request
+          account = os.environ["CLOUDFLARE_PREVIEW_ACCOUNT_ID"]
+          token = os.environ["CLOUDFLARE_PREVIEW_API_TOKEN"]
+          worker_name = os.environ["PREVIEW_WORKER_NAME"]
+          database_base = os.environ["PREVIEW_DB_BASE"]
+          api_base = f"https://api.cloudflare.com/client/v4/accounts/{account}"
+
+          def api(method, path):
+              req = urllib.request.Request(api_base + path, method=method,
+                  headers={"Authorization": f"Bearer {token}"})
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      return json.loads(resp.read().decode() or "{}")
+              except urllib.error.HTTPError as e:
+                  if e.code == 404:
+                      return None
+                  raise
+
+          try:
+              api("DELETE", f"/workers/scripts/{worker_name}")
+              print(f"Deleted Worker {worker_name}")
+          except Exception as e:
+              print(f"::notice::Worker delete: {e}")
+
+          databases = []
+          page = 1
+          while True:
+              payload = api("GET", f"/d1/database?page={page}&per_page=100") or {}
+              rows = payload.get("result") or []
+              for row in rows:
+                  name = str(row.get("name") or "")
+                  if name == database_base or name.startswith(f"{database_base}-"):
+                      databases.append((name, row.get("uuid")))
+              if len(rows) < 100:
+                  break
+              page += 1
+          for name, database_uuid in databases:
+              try:
+                  api("DELETE", f"/d1/database/{database_uuid}")
+                  print(f"Deleted D1 {name}")
+              except Exception as e:
+                  print(f"::notice::D1 delete {name}: {e}")
+          PY
