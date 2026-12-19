@@ -166,18 +166,37 @@ function evaluateTerminalCommandPolicy(command) {
 
   const args = words.slice(1);
 
-  // For grep/rg the first non-option argument is the search pattern, not a
-  // path. Patterns commonly contain "https://" or other URL-like text that
-  // isUnsafePathToken would reject. Only path-like arguments (file operands
-  // and -f/--file pattern-file options) are checked for traversal.
+  // Collect every token that must stay inside the workspace. For grep/rg the
+  // search pattern is not a path (it may legitimately contain "https://"), so
+  // only file operands and path-taking options are checked. Every other
+  // command checks every argument. Option tokens themselves are still scanned
+  // so forms like `-f/etc/passwd` or `--file=../x` cannot skip validation.
   const pathCheckArgs = (() => {
-    if (executable !== 'grep' && executable !== 'rg') return args;
+    const PATH_TAKING_LONG = [
+      '--file=',
+      '--files-from=',
+      '--include-from=',
+      '--exclude-from=',
+    ];
+    const PATH_TAKING_NEXT = new Set([
+      '-f',
+      '--file',
+      '--files-from',
+      '--include-from',
+      '--exclude-from',
+    ]);
+    const PATTERN_TAKING_NEXT = new Set(['-e', '--regexp']);
+    const PATTERN_TAKING_LONG = ['--regexp='];
+
+    if (executable !== 'grep' && executable !== 'rg') {
+      return args;
+    }
+
     const pathArgs = [];
     let patternSeen = false;
     for (let i = 0; i < args.length; i += 1) {
       const token = args[i];
       if (token === '--') {
-        // Everything after -- is operands; first is still pattern if not seen.
         for (let j = i + 1; j < args.length; j += 1) {
           if (!patternSeen) {
             patternSeen = true;
@@ -188,29 +207,43 @@ function evaluateTerminalCommandPolicy(command) {
         break;
       }
       if (token.startsWith('-')) {
-        // Combined short options like -nH or long options.
-        // -f / --file / -e take a following argument that is a pattern or file.
-        const isFileOpt =
-          token === '-f' ||
-          token === '--file' ||
-          token.startsWith('--file=') ||
-          token === '-e' ||
-          token === '--regexp' ||
-          token.startsWith('--regexp=');
-        if (token.startsWith('--file=') || token.startsWith('--regexp=')) {
-          // Value is attached; for --file= the value is a path.
-          if (token.startsWith('--file=')) {
-            pathArgs.push(token.slice('--file='.length));
+        // Attached long-option values: --file=PATH, --files-from=PATH, …
+        let attached = false;
+        for (const prefix of PATH_TAKING_LONG) {
+          if (token.startsWith(prefix)) {
+            pathArgs.push(token.slice(prefix.length));
+            attached = true;
+            break;
           }
-          // --regexp= value is a pattern, skip path check.
+        }
+        if (attached) continue;
+        for (const prefix of PATTERN_TAKING_LONG) {
+          if (token.startsWith(prefix)) {
+            attached = true;
+            break;
+          }
+        }
+        if (attached) continue;
+
+        // Attached short form -fPATH / -f/etc/passwd (no separate argv entry).
+        if (token.startsWith('-f') && token.length > 2 && !token.startsWith('--')) {
+          pathArgs.push(token.slice(2));
           continue;
         }
-        if (isFileOpt && i + 1 < args.length) {
-          const next = args[i + 1];
-          if (token === '-f' || token === '--file') {
-            pathArgs.push(next);
-          }
-          // -e / --regexp next is pattern — skip.
+
+        // Option token itself must not embed a path/home escape.
+        if (isUnsafePathToken(token)) {
+          pathArgs.push(token);
+          continue;
+        }
+
+        // Separate value after a path-taking or pattern-taking flag.
+        if (PATH_TAKING_NEXT.has(token) && i + 1 < args.length) {
+          pathArgs.push(args[i + 1]);
+          i += 1;
+          continue;
+        }
+        if (PATTERN_TAKING_NEXT.has(token) && i + 1 < args.length) {
           i += 1;
           continue;
         }
@@ -218,7 +251,7 @@ function evaluateTerminalCommandPolicy(command) {
       }
       if (!patternSeen) {
         patternSeen = true;
-        continue; // search pattern
+        continue; // search pattern, not a path
       }
       pathArgs.push(token);
     }
