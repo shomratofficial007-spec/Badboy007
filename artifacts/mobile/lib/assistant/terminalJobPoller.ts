@@ -134,17 +134,19 @@ export function startTerminalJobPolling(dependencies: TerminalJobPollerDependenc
 }
 
 async function fetchNextTerminalJob(): Promise<TerminalJob | null> {
-  const payload = await requestOwnerJson<{ job: TerminalJob | null }>('/api/terminal-jobs/next', {
-    method: 'POST',
-    body: '{}',
-  });
+  // requestOwnerJson resolves the API base and prepends `/api`; the Worker
+  // route is GET /api/terminal/jobs/next (see functions/api/terminalJobs.ts).
+  const payload = await requestOwnerJson<{ job: TerminalJob | null }>('/terminal/jobs/next', 'GET');
   return payload.job;
 }
 
 async function postTerminalJobResult(jobId: string, result: TerminalRunResult): Promise<void> {
-  await requestOwnerJson(`/api/terminal-jobs/${encodeURIComponent(jobId)}/result`, {
-    method: 'POST',
-    body: JSON.stringify(result),
+  await requestOwnerJson<unknown>(`/terminal/jobs/${encodeURIComponent(jobId)}/result`, 'POST', {
+    exitCode: result.exitCode,
+    signal: result.signal ?? null,
+    stdout: result.stdout,
+    stderr: result.stderr,
+    truncated: result.truncated,
   });
 }
 

@@ -98,7 +98,7 @@ export default function YouTubePlayerScreen() {
             allowsFullscreenVideo
             setSupportMultipleWindows={false}
             onError={() => setLoadError('ভিডিও লোড করা যায়নি। YouTube অ্যাপে খুলে দেখো।')}
-            onHttpError={(event) => {
+            onHttpError={(event: { nativeEvent: { statusCode: number } }) => {
               if (event.nativeEvent.statusCode >= 400) {
                 setLoadError('ভিডিও লোড করা যায়নি। YouTube অ্যাপে খুলে দেখো।');
               }
