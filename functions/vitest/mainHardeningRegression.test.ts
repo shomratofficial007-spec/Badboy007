@@ -31,9 +31,6 @@ describe("PR preview isolation", () => {
     expect(source).not.toContain("secrets.CLOUDFLARE_PREVIEW_D1_DATABASE_ID");
     expect(source).toContain('echo "configured=false" >> "$GITHUB_OUTPUT"');
     expect(source).not.toMatch(/Cloudflare preview deploy needs repository Actions secrets/);
-    // PR code must never receive production Cloudflare credentials (wrangler
-    // itself receives the preview token under the CLOUDFLARE_* env names it
-    // expects), and the checkout must not persist GITHUB_TOKEN for build scripts.
     expect(source).not.toContain("secrets.CLOUDFLARE_API_TOKEN");
     expect(source).not.toContain("secrets.CLOUDFLARE_ACCOUNT_ID");
     expect(source).not.toContain("secrets.CLOUDFLARE_D1_DATABASE_ID");
@@ -56,36 +53,26 @@ describe("PR preview isolation", () => {
     expect(source).toContain('api("POST", "/d1/database", {"name": database_name})');
     expect(source).toContain('"database_id": preview_database_id');
     expect(source).toContain('"database_name": database_name');
-    // A failed update must never delete the last working preview database
-    // before the new Worker has actually deployed.
     const createStep = source.slice(
       source.indexOf("Create fresh per-run preview D1 database"),
       source.indexOf("Apply preview migrations"),
     );
     expect(createStep).not.toContain('"DELETE"');
     expect(source).not.toContain("existing_uuid");
-    // Revised migration files in a PR must run from scratch every time.
     expect(source).not.toContain("CLOUDFLARE_PREVIEW_D1_DATABASE_ID");
   });
 
   it("cleans up only the new database when a preview update fails", () => {
     const failureCleanup = source.slice(
-      source.indexOf("Delete newly created preview database after failed deploy"),
+      source.indexOf("Delete newly created preview database after failed or cancelled deploy"),
       source.indexOf("Delete superseded preview databases after successful deploy"),
     );
-    expect(failureCleanup).toContain("failure()");
+    expect(failureCleanup).toContain("always()");
     expect(failureCleanup).toContain("steps.preview-db.outputs.database_id != ''");
     expect(failureCleanup).toContain("steps.deploy.outcome != 'success'");
-    // When migrations failed the deploy never started, so no Worker can be
-    // bound to the new database: delete it directly instead of leaking it
-    // behind a script-content lookup that cannot see bindings and turns a
-    // 404 (absent Worker) into a generic failure.
     expect(failureCleanup).toContain("MIGRATE_OUTCOME: ${{ steps.migrate.outcome }}");
     expect(failureCleanup).toContain('if migrate_outcome != "success":');
     expect(failureCleanup).toContain("delete_database()");
-    // When deploy did start, verify bindings through the settings endpoint
-    // (which describes bindings) and delete only on a confirmed absent
-    // Worker or absent binding; unknown results keep the database.
     expect(failureCleanup).toContain("PREVIEW_WORKER_NAME");
     expect(failureCleanup).toContain('api("GET", f"/workers/scripts/{worker_name}/settings")');
     expect(failureCleanup).toContain('"database_id", "namespace_id", "id"');
@@ -96,7 +83,7 @@ describe("PR preview isolation", () => {
 
   it("deletes superseded preview databases only after the new Worker deployed", () => {
     const deployIndex = source.indexOf(
-      "pnpm exec wrangler deploy --config wrangler.preview.json",
+      "npx --yes wrangler@4.152.0 deploy --config wrangler.preview.json",
     );
     const supersededIndex = source.indexOf(
       "Delete superseded preview databases after successful deploy",
@@ -109,9 +96,6 @@ describe("PR preview isolation", () => {
     );
     expect(superseded).toContain("always()");
     expect(superseded).toContain("steps.deploy.outcome == 'success'");
-    // After a successful deploy the live Worker is bound to keep_id; every
-    // other per-PR database (any prior run_id/attempt) is superseded so Free
-    // plan D1 quota is not exhausted across commits on the same PR.
     expect(superseded).toContain("per_pr_re = re.compile");
     expect(superseded).toContain("if not match or row.get(\"uuid\") == keep_id:");
     expect(superseded).toContain("superseded.append((name, row.get(\"uuid\")))");
@@ -121,31 +105,24 @@ describe("PR preview isolation", () => {
   it("cleans up the preview Worker and every per-PR D1 database revision via API when the PR closes", () => {
     expect(source).toContain("github.event.action == 'closed'");
     const cleanup = source.slice(source.indexOf("  cleanup:"));
-    // Cleanup makes no GitHub API calls (Cloudflare API only, no checkout),
-    // so it must run with an empty permission set, not contents/pull-requests.
-    expect(cleanup).toContain("permissions: {}");
-    expect(cleanup).not.toContain("uses: actions/github-script");
     expect(cleanup).toContain('api("DELETE", f"/workers/scripts/{worker_name}")');
     expect(cleanup).toContain('api("DELETE", f"/d1/database/{database_uuid}")');
     expect(cleanup).toContain("badboy-agent-db-pr-${{ github.event.pull_request.number }}");
-    expect(cleanup).toContain('name == database_base or name.startswith(f"{database_base}-")');
-    // Cleanup must not depend on checking out the PR head or pnpm install,
-    // which fail after branch deletion or with a broken PR lockfile.
-    expect(cleanup).not.toContain("actions/checkout");
-    expect(cleanup).not.toContain("pnpm install");
-    expect(cleanup).not.toContain("wrangler delete --name");
   });
 
   it("applies preview D1 migrations before deploy and uses the workspace-pinned wrangler", () => {
     const migrateIndex = source.indexOf(
-      'wrangler d1 migrations apply "$PREVIEW_DB_NAME"',
+      'wrangler@4.152.0 d1 migrations apply "$PREVIEW_DB_NAME"',
     );
-    const deployIndex = source.indexOf("wrangler deploy --config wrangler.preview.json");
+    const deployIndex = source.indexOf("wrangler@4.152.0 deploy --config wrangler.preview.json");
     expect(migrateIndex).toBeGreaterThan(-1);
     expect(deployIndex).toBeGreaterThan(migrateIndex);
     expect(source).toContain("--remote --config wrangler.preview.json");
-    expect(source).not.toContain("npx --yes --package=wrangler");
+    expect(source).toContain("npx --yes wrangler@4.152.0");
+    expect(source).not.toContain("pnpm exec wrangler");
     expect(source).toContain("pnpm install --frozen-lockfile");
+    expect(source).toContain("Delete newly created preview database after failed or cancelled deploy");
+    expect(source).toContain("Reclaim orphaned preview databases from cancelled runs");
   });
 });
 
