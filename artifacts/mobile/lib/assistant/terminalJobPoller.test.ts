@@ -202,6 +202,23 @@ test('poll once bounds an oversized result before posting so the Worker body lim
   assert.ok(postedResults[0].stdout.length < 40 * 1024);
 });
 
+test('poll once posts an in-limit oversized-looking result unchanged (192k JSON under the 200k Worker limit)', async () => {
+  const postedResults: Array<{ stdout: string; truncated: boolean }> = [];
+  const { deps } = fakeDependencies({
+    retryDelayMs: 0,
+    // 32,000 NUL bytes encode to ~192k JSON chars: under the Worker limit,
+    // so the result must be delivered byte-for-byte, not halved.
+    runLocalCommand: async () => ({ exitCode: 0, stdout: '\0'.repeat(32_000), stderr: '', truncated: false }),
+    postJobResult: async (_id, result) => {
+      postedResults.push({ stdout: result.stdout, truncated: result.truncated });
+    },
+  });
+  assert.equal(await pollTerminalJobOnce(deps), 'ran');
+  assert.equal(postedResults.length, 1);
+  assert.equal(postedResults[0].stdout.length, 32_000);
+  assert.equal(postedResults[0].truncated, false);
+});
+
 test('poll once finalizes a claimed job as failed when the local terminal request fails', async () => {
   const { deps, posted, logs } = fakeDependencies({
     runLocalCommand: async () => { throw new Error('socket closed'); },

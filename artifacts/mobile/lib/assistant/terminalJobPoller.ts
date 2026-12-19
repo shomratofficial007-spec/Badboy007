@@ -98,7 +98,9 @@ export async function pollTerminalJobOnce(
     // until the encoded payload fits, marking the result truncated while
     // keeping the real exit code. Retries then re-post this same bounded
     // result instead of an eternally rejected oversized one.
-    const MAX_RESULT_JSON_CHARS = 190_000;
+    // Measure the exact JSON that will be sent and allow everything the
+    // Worker accepts (200,000 chars); only beyond that is output cut.
+    const MAX_RESULT_JSON_CHARS = 200_000;
     const MAX_OUTPUT_FIELD_CHARS = 70_000;
     const boundResultForPost = (input: TerminalRunResult): TerminalRunResult => {
       const bounded: TerminalRunResult = { ...input };
