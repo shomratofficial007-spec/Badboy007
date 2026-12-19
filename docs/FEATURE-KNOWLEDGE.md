@@ -158,6 +158,39 @@ Two capture paths in `artifacts/mobile/app/(tabs)/index.tsx`
 - Settings: `wakeWordEnabled` (default on), `autoSubmitVoice` (default on).
   Consent + mic permission gates apply before start.
 
+### Internal terminal engine (Developer Chat, loopback-only)
+
+- `badboy-terminal.js` (embedded Node.js project, assets under
+  `artifacts/mobile/nodejs-assets/nodejs-project/`) serves
+  `http://127.0.0.1:3000/run` and `/health`, authenticated with the
+  app-private `x-badboy-terminal-token` from `badboy_terminal` prefs.
+- **Command policy is enforced server-side twice:** Worker
+  `functions/api/terminalCommandPolicy.ts` rejects disallowed AI
+  `terminal_run` / `POST /api/terminal/jobs` commands before queueing, and
+  the mirrored `terminal-policy.js` blocks them again in Node before spawn.
+  Only single allowlisted read/test/dev commands (`ls`, `cat`, `grep`,
+  read-only `git`, `npm test`/`run`, `node --version`, …) are accepted — no
+  shell chaining, redirection, expansion, eval flags, installs, network
+  tools, writes/deletes, or paths outside the terminal workspace.
+- **No raw command/payload logging:** Node logs `run: [REDACTED]` and only
+  message type/length; `terminalJobPoller.ts` logs a redacted job line;
+  `terminalLog.ts` redacts tokens/keys. `redirectOutputToLogcat: false`
+  keeps embedded Node stdout/stderr out of logcat while the rn-bridge
+  `terminal-log` channel still feeds the pinned live strip ("Small TV") in
+  `developer-chat.tsx`.
+- **Android security policy plugin**
+  (`plugins/with-android-security-policy.js`): release builds disable global
+  cleartext and use a `network_security_config` permitting HTTP only to
+  `localhost`/`127.0.0.1` (needed for the loopback terminal server on
+  Android 9+); debug/debugOptimized variants keep Expo's debug cleartext
+  override for Metro. Backup rules exclude `badboy_terminal.xml` from cloud
+  backup and device transfer (extending expo-secure-store's rules), and a
+  keep rule preserves the nodejs-mobile bridge for reflection.
+- **Notification Exit shutdown uses app-local IPC**, not HTTP:
+  `TerminalServerControl` sends the rn-bridge `terminal-control` stop
+  envelope through `RNNodeJsMobileModule.sendMessageToNodeChannel`; no
+  token leaves SharedPreferences and no socket is opened for shutdown.
+
 ## 5. Floating assistant / Jarvis bubble — module `badboy-device`
 
 - `FloatingAssistantService`: `TYPE_APPLICATION_OVERLAY` bubble (needs
@@ -341,3 +374,4 @@ ones automatically — without anyone hand-writing prompt text per feature:
 | 2026-12-16 | feat/voice-reliability-2026-12-15 | Audit follow-up: consent-gated retry + cached-clip discard on consent revoke, playback ownership across answer switches (chat + developer chat), retry control/error separated from general chat errors, request-entry transcription budget + timeout classification |
 | 2026-12-16 | feat/screen-monitoring-2026-12-14 | Mandatory `screen_context_type` (`multi`\|`single`) deep-link provenance contract + fail-loud drop on absent/invalid/legacy `screen_context_keep` links (§5); `appendScreenContextToDraft` full-boundary guard and explicit `keepPolicy` on append |
 | 2026-12-16 | fix/mobile-startup-fallback | Capability-check native `window` before listening to page lifecycle (§10), and render `ErrorFallback` with a static palette outside `AssistantProvider` so startup errors are no longer masked (§10) |
+| 2026-12-17 | fix/main-security-ci-batch | Terminal hardening (§4): server-side command allowlist/denylist in Worker + Node mirror, redacted command/payload logs, `redirectOutputToLogcat:false`, app-local IPC shutdown (no cleartext/token HTTP), loopback-only `network_security_config` + backup exclusion plugin, preview per-PR D1 provisioning/API cleanup |

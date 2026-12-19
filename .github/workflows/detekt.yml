@@ -26,10 +26,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Java
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: "17"
@@ -46,21 +46,21 @@ jobs:
         run: |
           mkdir -p build/reports
           java -jar detekt-cli.jar \
-            --input artifacts/mobile/modules/badboy-wakeword/android/src/main/java \
+            --input artifacts/mobile/modules/badboy-wakeword/android/src/main/java,artifacts/mobile/modules/badboy-device/android/src/main/java \
             --config config/detekt/detekt.yml \
             --report sarif:build/reports/detekt.sarif \
             --max-issues 1000
 
       - name: Upload Detekt findings to code scanning
         if: always() && github.event.repository.private != true && hashFiles('build/reports/detekt.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           sarif_file: build/reports/detekt.sarif
           category: detekt
 
       - name: Preserve SARIF report for private repositories
         if: always() && github.event.repository.private == true && hashFiles('build/reports/detekt.sarif') != ''
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: detekt-sarif
           path: build/reports/detekt.sarif

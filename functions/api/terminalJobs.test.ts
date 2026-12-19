@@ -148,6 +148,28 @@ test('validates commands, content type, storage and owner', async () => {
   assert.equal(db.rows.size, 0);
 });
 
+test('rejects dangerous or policy-violating commands before queueing or storage', async () => {
+  const db = new TerminalJobsD1();
+  for (const command of [
+    'rm -rf /',
+    'echo hi; rm -rf /',
+    'cat /etc/passwd',
+    'npm install evil-package',
+    'git push origin main',
+    'node -e "1+1"',
+    'find . -exec rm {} +',
+  ]) {
+    const response = await handleTerminalJobRequest(
+      post('/api/terminal/jobs', { command }),
+      '/api/terminal/jobs', db, 'owner-a',
+    );
+    assert.equal(response.status, 400, `expected 400 for ${command}`);
+    const body = await response.json() as { error: string };
+    assert.match(body.error, /terminal security policy/);
+  }
+  assert.equal(db.rows.size, 0);
+});
+
 test('timeout is clamped and nonzero exits finish as failed', async () => {
   const db = new TerminalJobsD1();
   const created = await handleTerminalJobRequest(

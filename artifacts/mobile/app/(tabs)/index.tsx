@@ -77,6 +77,7 @@ import { runWakeWordRetry } from '@/lib/assistant/wakeWordRetry';
 import { createChatLatencyTracker } from '@/lib/assistant/chatLatencyMetrics';
 import { buildDeveloperMemoryContext } from '@/lib/assistant/developerMemoryContext';
 import { listDeveloperProjects } from '@/lib/assistant/developerData';
+import { subscribeToTerminalStatus } from '@/lib/assistant/terminalEngine';
 import {
   isScreenAwarenessEnabled,
   openScreenAwarenessSettings,
@@ -1793,6 +1794,23 @@ export default function ChatScreen() {
         });
     };
     void startWakeWordIfPermitted();
+    const syncWakeWordDisabledFromNativeStop = () => {
+      wakeWordAllowedRef.current = false;
+      wakeWordLifecycle.invalidate();
+      setWakeWordReady(false);
+      updateSettings({ wakeWordEnabled: false });
+    };
+    // The notification "Exit" (Mic) handler stops the native listener without
+    // touching the persisted JS setting. Mirror that explicit stop while the
+    // app is alive so the foreground handler cannot immediately restart capture.
+    // Only an explicit user stop (userStoppedWake) disables the setting: a
+    // transient stopped status from missing microphone permission must leave
+    // wakeWordEnabled on so granting permission later resumes standby.
+    const terminalStatusSubscription = subscribeToTerminalStatus((status) => {
+      if (!active || voiceSessionModeRef.current !== null || wakeHandoffRef.current) return;
+      if (status.wakeWordRunning || !status.userStoppedWake) return;
+      syncWakeWordDisabledFromNativeStop();
+    });
     const appStateSubscription = AppState.addEventListener('change', (state) => {
       if (
         state !== 'active' ||
@@ -1802,14 +1820,41 @@ export default function ChatScreen() {
         wakeHandoffRef.current ||
         wakeResumePromiseRef.current
       ) return;
-      // Re-check runtime permissions and restore standby capture after Android Settings/app resume.
-      wakeWordAllowedRef.current = true;
-      void startWakeWordIfPermitted();
+      const canContinue = () =>
+        active &&
+        voiceSessionModeRef.current === null &&
+        !voiceSessionActiveRef.current &&
+        !wakeHandoffRef.current &&
+        !wakeResumePromiseRef.current;
+      void getOfflineWakeWordStatus()
+        .then((status) => {
+          if (!canContinue()) return;
+          // Only the explicit notification Mic Exit / Stop All (userStoppedWake)
+          // disables the persisted setting. A stopped state caused by missing
+          // microphone permission must stay resumable after the user grants it.
+          if (status.userStoppedWake) {
+            syncWakeWordDisabledFromNativeStop();
+            return;
+          }
+          if (status.state === 'listening') {
+            setWakeWordReady(true);
+            return;
+          }
+          // Re-check runtime permissions and restore standby capture after Android Settings/app resume.
+          wakeWordAllowedRef.current = true;
+          void startWakeWordIfPermitted();
+        })
+        .catch(() => {
+          if (!canContinue()) return;
+          wakeWordAllowedRef.current = true;
+          void startWakeWordIfPermitted();
+        });
     });
     return () => {
       active = false;
       wakeWordAllowedRef.current = false;
       appStateSubscription.remove();
+      terminalStatusSubscription.remove();
       subscription.remove();
       statusSubscription.remove();
       // Detach only, never stop: the wake service lifetime follows the
@@ -1820,7 +1865,7 @@ export default function ChatScreen() {
       // onTaskRemoved; a re-mounted effect re-activates and re-checks status.
       wakeWordLifecycle.detach(generation);
     };
-  }, [ensureVoiceMicrophonePermission, settings.floatingAssistantEnabled, settings.voiceProcessingConsent, settings.wakeWordEnabled, settings.voiceInputEnabled, setVoiceSession, wakeWordLifecycle]);
+  }, [ensureVoiceMicrophonePermission, settings.floatingAssistantEnabled, settings.voiceProcessingConsent, settings.wakeWordEnabled, settings.voiceInputEnabled, setVoiceSession, updateSettings, wakeWordLifecycle]);
 
   const captureCurrentScreen = useCallback(async (delayMs = 0) => {
     if (Platform.OS === 'android' && !isScreenAwarenessEnabled()) {

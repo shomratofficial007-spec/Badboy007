@@ -157,9 +157,14 @@ describe("APK requirement scope", () => {
     expect(releaseApkWorkflow).toContain("push:");
     expect(releaseApkWorkflow).toContain("branches: [main]");
     // PRs may build the release APK but must never publish a GitHub release.
-    expect(releaseApkWorkflow).toContain(
-      "if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true",
+    const publishTrigger = releaseApkWorkflow.slice(
+      releaseApkWorkflow.indexOf("  publish-release:"),
     );
+    expect(publishTrigger).toContain(
+      "github.event_name == 'workflow_dispatch'",
+    );
+    expect(publishTrigger).toContain("inputs.publish_release == true");
+    expect(publishTrigger).toContain("github.ref == 'refs/heads/main'");
     // A truncated NDK zip must not fail the ready-for-review release check.
     expect(releaseApkWorkflow).toContain("NDK install attempt");
     expect(releaseApkWorkflow).toContain("android-ndk-r27b-linux.zip");

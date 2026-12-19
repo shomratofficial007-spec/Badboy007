@@ -51,6 +51,7 @@ import {
   startTerminalEngine,
   stopTerminalEngine,
   subscribeToTerminalLogs,
+  subscribeToTerminalStatus,
 } from '@/lib/assistant/terminalEngine';
 import { startDefaultTerminalJobPolling } from '@/lib/assistant/terminalJobPoller';
 import { evaluateTerminalCapability, type TerminalCapability } from '@/lib/assistant/terminalEnginePolicy';
@@ -119,6 +120,11 @@ export default function DeveloperChatScreen() {
   const [capability, setCapability] = useState<TerminalCapability | null>(null);
   const [engineState, setEngineState] = useState<TerminalEngineUiState>('idle');
   const [engineError, setEngineError] = useState<string | null>(null);
+  // True only while the native terminal engine is actually running. Kept in
+  // sync with the native onTerminalStatus event so the job poller can stop
+  // claiming work the moment the terminal stops (notification Exit, stop
+  // button, or crash).
+  const [terminalRunning, setTerminalRunning] = useState(false);
   const [logs, setLogs] = useState<TerminalLogEntry[]>([]);
   const [logsOpen, setLogsOpen] = useState(false);
   const [pendingAttachments, setPendingAttachments] = useState<AgenticAttachmentInput[]>([]);
@@ -127,6 +133,12 @@ export default function DeveloperChatScreen() {
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   // Only the playback that owns the active speaking state may clear it.
   const speakingOwnerRef = useRef<string | null>(null);
+  // Set once any live onTerminalStatus event arrives. The initial status
+  // fetch below is a snapshot taken at mount; if a live event (for example a
+  // notification Exit) lands before that snapshot resolves, applying the
+  // stale snapshot afterwards would resurrect a stopped terminal and make
+  // the poller claim jobs the stopped server can never run.
+  const terminalStatusEventSeenRef = useRef(false);
   const stopDictationRef = useRef<(() => void) | null>(null);
   const scrollRef = useRef<ScrollView>(null);
 
@@ -143,24 +155,45 @@ export default function DeveloperChatScreen() {
       .then((value) => { if (mounted) setCapability(value); })
       .catch(() => undefined);
     getTerminalEngineStatus()
-      .then((status) => { if (mounted && status.terminalRunning) setEngineState('running'); })
+      .then((status) => {
+        if (!mounted) return;
+        // A live status event that arrived after mount is newer than this
+        // snapshot; never let the snapshot overwrite it.
+        if (terminalStatusEventSeenRef.current) return;
+        setTerminalRunning(!!status.terminalRunning);
+        if (status.terminalRunning) setEngineState('running');
+      })
       .catch(() => undefined);
-    const subscription = subscribeToTerminalLogs((text) => {
+    const logSubscription = subscribeToTerminalLogs((text) => {
       if (mounted) setLogs((current) => appendTerminalLog(current, text));
+    });
+    const statusSubscription = subscribeToTerminalStatus((status) => {
+      if (!mounted) return;
+      terminalStatusEventSeenRef.current = true;
+      setTerminalRunning(!!status.terminalRunning);
+      if (status.terminalRunning) setEngineState('running');
+      // Functional update: this subscription is registered once, so reading
+      // `engineState` here would see the stale initial value and never clear.
+      else setEngineState((current) => (current === 'running' ? 'idle' : current));
     });
     return () => {
       mounted = false;
-      subscription.remove();
+      logSubscription.remove();
+      statusSubscription.remove();
     };
   }, []);
 
   useEffect(() => {
-    if (engineState !== 'running') return undefined;
-    const polling = startDefaultTerminalJobPolling((message) => {
-      setLogs((current) => appendTerminalLog(current, message));
-    });
+    if (!terminalRunning) return undefined;
+    // Never claim a new job while the native terminal engine is stopped: a
+    // claimed job on a stopped engine can never run and would be marked
+    // failed forever. An in-flight claim is still allowed to post its result.
+    const polling = startDefaultTerminalJobPolling(
+      (message) => setLogs((current) => appendTerminalLog(current, message)),
+      () => terminalRunning,
+    );
     return () => polling.stop();
-  }, [engineState]);
+  }, [terminalRunning]);
 
   const persistThread = useCallback(async (thread: DeveloperThread) => {
     const saved = await saveDeveloperThread(thread);

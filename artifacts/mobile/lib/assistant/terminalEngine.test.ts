@@ -7,6 +7,7 @@ function fakeBridge(options: { android?: boolean; nodeAvailable?: boolean } = {}
   const calls: string[] = [];
   const posted: Array<{ event: string; payload: unknown }> = [];
   const listeners = new Map<string, (...args: any[]) => void>();
+  const startOptions: Array<Record<string, unknown> | undefined> = [];
   const bridge = createTerminalEngineBridge({
     platformOS: () => (options.android === false ? 'web' : 'android'),
     loadNativeModule: () => ({
@@ -17,7 +18,10 @@ function fakeBridge(options: { android?: boolean; nodeAvailable?: boolean } = {}
       getTotalRamBytes: () => 4 * 1024 * 1024 * 1024,
     }),
     loadNodeRunner: () => (options.nodeAvailable === false ? null : {
-      start: (script: string) => { calls.push(`node-start:${script}`); },
+      start: (script: string, startOpts?: Record<string, unknown>) => {
+        calls.push(`node-start:${script}`);
+        startOptions.push(startOpts);
+      },
       channel: {
         addListener: (event: string, callback: (...args: any[]) => void) => { listeners.set(event, callback); },
         post: (event: string, payload: unknown) => { posted.push({ event, payload }); },
@@ -25,14 +29,15 @@ function fakeBridge(options: { android?: boolean; nodeAvailable?: boolean } = {}
       },
     } as never),
   });
-  return { bridge, calls, posted, listeners };
+  return { bridge, calls, posted, listeners, startOptions };
 }
 
 test('startEngine starts the foreground service before the Node runtime and passes the token', async () => {
-  const { bridge, calls, posted } = fakeBridge();
+  const { bridge, calls, posted, startOptions } = fakeBridge();
   const status = await bridge.startEngine();
   assert.equal(status.terminalRunning, true);
   assert.deepEqual(calls, ['native-start', 'node-start:badboy-terminal.js']);
+  assert.deepEqual(startOptions, [{ redirectOutputToLogcat: false }]);
   assert.deepEqual(posted, [
     { event: 'terminal-control', payload: { action: 'start', token: 'test-token' } },
   ]);

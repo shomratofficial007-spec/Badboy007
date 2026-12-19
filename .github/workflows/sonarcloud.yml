@@ -25,7 +25,7 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.fork == false && github.event.pull_request.draft == false) }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
@@ -35,7 +35,7 @@ jobs:
           version: 10.8.1
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: pnpm
@@ -52,12 +52,14 @@ jobs:
           --reporter=lcov
           --reporter=text
           --all
+          --extension=.js
           --extension=.ts
           --extension=.tsx
           --include='functions/**/*.ts'
           --include='lib/**/*.ts'
           --include='artifacts/mobile/**/*.ts'
           --include='artifacts/mobile/**/*.tsx'
+          --include='artifacts/mobile/plugins/**/*.js'
           --exclude='**/*.test.ts'
           --exclude='**/*.d.ts'
           --exclude='**/*.spec.ts'
@@ -82,6 +84,7 @@ jobs:
           functions/api/upstreamAbort.test.ts
           functions/api/openrouterModels.test.ts
           functions/api/nativeEngine.test.ts
+          functions/api/terminalCommandPolicy.test.ts
           functions/api/terminalJobs.test.ts
           functions/api/githubOAuth.test.ts
           &&
@@ -163,7 +166,7 @@ jobs:
         run: test -s coverage/lcov.info
 
       - name: Set up Python for wake-word validation coverage
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.10'
 
@@ -178,7 +181,7 @@ jobs:
 
       - name: Upload Python coverage report
         if: always() && hashFiles('coverage/python-coverage.xml') != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: python-coverage
           path: coverage/python-coverage.xml
@@ -189,7 +192,7 @@ jobs:
       # SonarCloud service rejects analysis (for example, Automatic Analysis on).
       - name: Upload LCOV coverage report
         if: ${{ always() && hashFiles('coverage/lcov.info') != '' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pr-${{ github.event.pull_request.number || 'main' }}-coverage-lcov
           path: coverage/lcov.info

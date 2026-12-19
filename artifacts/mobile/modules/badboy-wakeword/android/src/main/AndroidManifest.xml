@@ -6,8 +6,17 @@
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <uses-permission android:name="android.permission.WAKE_LOCK" />
   <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+  <!-- Required for the direct ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS prompt
+       used by openBatteryOptimizationSettings(); without it the system throws
+       and the module falls back to the full battery-optimization list screen. -->
+  <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
   <application>
     <service android:name="expo.modules.badboywakeword.BadboyWakeWordService" android:exported="false" android:foregroundServiceType="microphone" />
+    <!-- Receives the notification "Exit" action PendingIntents. Same-app only. -->
+    <receiver
+      android:name="expo.modules.badboywakeword.ServiceActionReceiver"
+      android:enabled="true"
+      android:exported="false" />
     <receiver
       android:name="expo.modules.badboywakeword.WakeWordBootReceiver"
       android:enabled="true"

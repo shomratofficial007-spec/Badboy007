@@ -8,6 +8,10 @@ export interface WakeWordStatus {
   enabled: boolean;
   modelLoaded: boolean;
   message?: string;
+  /** True only after an explicit notification Mic Exit / Stop All. */
+  userStoppedWake?: boolean;
+  wakeWordRunning?: boolean;
+  terminalRunning?: boolean;
 }
 export interface WakeWordEvent {
   phrase: 'hey-badboy';

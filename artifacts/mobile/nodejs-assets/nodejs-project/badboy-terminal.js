@@ -6,6 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const rnBridge = require('rn-bridge');
+const { evaluateTerminalCommandPolicy } = require('./terminal-policy.js');
 
 const HOST = '127.0.0.1';
 const PORT = 3000;
@@ -17,6 +18,7 @@ const MAX_TIMEOUT_MS = 120000;
 let server = null;
 let expectedToken = null;
 let busy = false;
+let shuttingDown = false;
 
 const dataDir = rnBridge.app.datadir();
 const workspaceDir = path.join(dataDir, 'terminal-workspace');
@@ -28,7 +30,7 @@ function log(message) {
   try {
     rnBridge.channel.post('terminal-log', line);
   } catch {
-    // React Native side may not be listening yet; the log line still went to logcat.
+    // React Native side may not be listening yet.
   }
 }
 
@@ -42,7 +44,13 @@ function tokenMatches(candidate) {
 
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload);
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) });
+  res.writeHead(status, {
+    'Content-Type': 'application/json',
+    'Content-Length': Buffer.byteLength(body),
+    // No keep-alive sockets survive a response, so shutdown can wait for the
+    // one in-flight job response without leaving idle connections behind.
+    'Connection': 'close',
+  });
   res.end(body);
 }
 
@@ -77,6 +85,26 @@ function runCommand(payload, res) {
     sendJson(res, 400, { error: 'command is required (max 4000 chars)' });
     return;
   }
+  // The policy is synchronous and returns a structured result
+  // ({ allowed: true } | { allowed: false, reason }); it never returns a
+  // Promise. Fail closed on any unexpected shape or throw so a policy
+  // regression can never become an allow-by-default bypass here.
+  let policy = null;
+  try {
+    policy = evaluateTerminalCommandPolicy(command);
+  } catch {
+    policy = null;
+  }
+  if (!policy || policy.allowed !== true) {
+    const reason = (policy && typeof policy.reason === 'string' && policy.reason) || 'command policy check failed';
+    log(`run rejected by security policy: ${reason}`);
+    sendJson(res, 403, { error: `command rejected by terminal security policy: ${reason}` });
+    return;
+  }
+  if (shuttingDown) {
+    sendJson(res, 503, { error: 'terminal is shutting down' });
+    return;
+  }
   if (busy) {
     sendJson(res, 409, { error: 'terminal is busy' });
     return;
@@ -94,7 +122,8 @@ function runCommand(payload, res) {
   }
 
   busy = true;
-  log(`run: ${command.slice(0, 120)}`);
+  // Never log raw command text: it may contain secrets or sensitive paths.
+  log(`run: [REDACTED] (${command.length} chars)`);
   const child = spawn('/system/bin/sh', ['-c', command], {
     cwd,
     env: {
@@ -124,20 +153,26 @@ function runCommand(payload, res) {
   child.stderr.on('data', collect(stderrChunks));
 
   // codeql[js/resource-exhaustion] timeoutMs is clamped to <= MAX_TIMEOUT_MS (120000) above before use; this loopback endpoint is owner-token authenticated and runs one child at a time (busy flag).
-  const timer = setTimeout(() => {
+  let finished = false;
+  let timer = null;
+  const finish = () => {
+    if (finished) return false;
+    finished = true;
+    if (timer) clearTimeout(timer);
+    busy = false;
+    return true;
+  };
+  timer = setTimeout(() => {
     try { child.kill('SIGKILL'); } catch { /* already exited */ }
   }, timeoutMs);
 
   child.on('error', (err) => {
-    clearTimeout(timer);
-    busy = false;
+    if (!finish() || res.writableEnded) return;
     log(`spawn failed: ${err.message}`);
     sendJson(res, 500, { error: 'failed to start shell', detail: err.message });
   });
   child.on('close', (code, signal) => {
-    if (res.writableEnded) return;
-    clearTimeout(timer);
-    busy = false;
+    if (!finish() || res.writableEnded) return;
     log(`exit: ${code === null ? signal : code}`);
     sendJson(res, 200, {
       exitCode: code,
@@ -158,10 +193,18 @@ function shutdownServer(done) {
   const closing = server;
   server = null;
   expectedToken = null;
+  shuttingDown = true;
+  // Stop accepting new connections and reject any request still sent on an
+  // existing socket (expectedToken is cleared). An already-running job keeps
+  // its connection until its final response is written, so the job poller can
+  // still post the result instead of leaving the job stuck as `running`.
   closing.close(() => {
     log('terminal http server stopped');
     if (done) done();
   });
+  if (typeof closing.closeIdleConnections === 'function') {
+    closing.closeIdleConnections();
+  }
 }
 
 function startServer(token) {
@@ -169,20 +212,23 @@ function startServer(token) {
     log('terminal http server already running');
     return;
   }
+  shuttingDown = false;
   expectedToken = typeof token === 'string' && token.length > 0 ? token : null;
   server = http.createServer((req, res) => {
+    // /health is intentionally unauthenticated: it only reports that the
+    // loopback listener is up. The readiness probe must never put the
+    // long-lived terminal token on the wire just to learn that the port is
+    // open — a stranger on the same device could otherwise harvest it.
+    // /run still requires the token.
+    if (req.method === 'GET' && req.url === '/health') {
+      // Unauthenticated liveness only — never leak busy/command/port state.
+      // Callers that need more must present the terminal token on /run.
+      sendJson(res, 200, { ok: true });
+      return;
+    }
     const tokenHeader = req.headers['x-badboy-terminal-token'];
     if (!tokenMatches(tokenHeader)) {
       sendJson(res, 401, { error: 'unauthorized' });
-      return;
-    }
-    if (req.method === 'GET' && req.url === '/health') {
-      sendJson(res, 200, { ok: true, busy, port: PORT });
-      return;
-    }
-    if (req.method === 'POST' && req.url === '/shutdown') {
-      sendJson(res, 200, { ok: true });
-      shutdownServer();
       return;
     }
     if (req.method === 'POST' && req.url === '/run') {
@@ -226,7 +272,9 @@ rnBridge.channel.on('terminal-control', (payload) => {
 });
 
 rnBridge.channel.on('message', (msg) => {
-  log(`message from react native: ${typeof msg === 'string' ? msg.slice(0, 200) : JSON.stringify(msg).slice(0, 200)}`);
+  const type = typeof msg === 'string' ? 'string' : Array.isArray(msg) ? 'array' : typeof msg;
+  const length = typeof msg === 'string' ? msg.length : 0;
+  log(`message from react native: type=${type} length=${length}`);
 });
 
 log('badboy terminal node project loaded');

@@ -29,7 +29,10 @@ class BadboyWakeWordModule : Module() {
     // floor excluded Android 8-13 devices even though the TFLite/AudioRecord
     // pipeline itself needs nothing newer (verified on an Android 12 device).
     Function("isSupported") { Build.VERSION.SDK_INT >= 26 }
-    AsyncFunction("getStatus") { BadboyWakeWordBridge.status() }
+    AsyncFunction("getStatus") {
+      val context = appContext.reactContext
+      if (context != null) BadboyWakeWordBridge.combinedStatus(context) else BadboyWakeWordBridge.status()
+    }
     AsyncFunction("getCombinedStatus") {
       val context = appContext.reactContext ?: throw IllegalStateException("Android context unavailable")
       BadboyWakeWordBridge.combinedStatus(context)
@@ -97,6 +100,8 @@ class BadboyWakeWordModule : Module() {
         val updated = saved.copy(terminalRunning = false)
         CombinedServiceState.save(context, updated)
         BadboyWakeWordBridge.terminalUpdated(updated)
+        // Same app-local IPC shutdown path used by the notification Exit.
+        TerminalServerControl.shutdownAsync()
         if (updated.wakeWordRunning || saved.terminalRunning) {
           val intent = Intent(context, BadboyWakeWordService::class.java)
             .setAction(BadboyWakeWordService.ACTION_STOP_TERMINAL)
@@ -122,6 +127,9 @@ class BadboyWakeWordModule : Module() {
         .setAction(BadboyWakeWordService.ACTION_START_WAKE)
         .putExtra("threshold", threshold)
       BadboyWakeWordBridge.update("starting", false)
+      // A fresh user start clears any previous explicit Mic Exit latch.
+      CombinedServiceState.markUserStoppedWake(context, false)
+      BadboyWakeWordBridge.userStoppedWake = false
       // Persist the enabled intent so WakeWordBootReceiver can restore the
       // listener after reboot/package replacement without any JS running.
       context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE).edit()
@@ -141,11 +149,35 @@ class BadboyWakeWordModule : Module() {
     }
     AsyncFunction("stop") {
       val context = appContext.reactContext
-      context?.stopService(Intent(context, BadboyWakeWordService::class.java))
-      context?.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)?.edit()
-        ?.putBoolean(PREF_ENABLED, false)
-        ?.apply()
-      BadboyWakeWordBridge.stopped()
+      if (context != null) {
+        // Persist the stopped wake state so CombinedServiceState stays in sync
+        // with the boot-restore flag and a reboot cannot restart listening.
+        // userStoppedWake is intentionally untouched: a JS wake stop (setting
+        // toggle or voice handoff) is not a notification Mic Exit.
+        val updated = CombinedServiceState.load(context).copy(wakeWordRunning = false)
+        CombinedServiceState.save(context, updated)
+        context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE).edit()
+          .putBoolean(PREF_ENABLED, false)
+          .apply()
+        BadboyWakeWordBridge.stopped()
+        if (NotificationState.mustKeepServiceForTerminal(updated)) {
+          // The terminal engine shares this foreground service: stop only the
+          // wake listener and keep the terminal-only notification alive.
+          val intent = Intent(context, BadboyWakeWordService::class.java)
+            .setAction(BadboyWakeWordService.ACTION_STOP_WAKE)
+          try {
+            context.startForegroundService(intent)
+          } catch (_: Exception) {
+            try { context.startService(intent) } catch (_: Exception) { }
+          }
+        } else {
+          context.stopService(Intent(context, BadboyWakeWordService::class.java))
+        }
+        BadboyWakeWordBridge.terminalRunning = updated.terminalRunning
+        BadboyWakeWordBridge.userStoppedWake = CombinedServiceState.isUserStoppedWake(context)
+      } else {
+        BadboyWakeWordBridge.stopped()
+      }
       BadboyWakeWordBridge.status()
     }
   }
@@ -157,28 +189,34 @@ internal object BadboyWakeWordBridge {
   @Volatile var loaded = false
   @Volatile var wakeRunning = false
   @Volatile var terminalRunning = false
+  @Volatile var userStoppedWake = false
   fun status() = Bundle().apply {
     putString("state", state); putBoolean("enabled", state == "listening" || state == "starting")
     putBoolean("modelLoaded", loaded)
     putBoolean("wakeWordRunning", wakeRunning); putBoolean("terminalRunning", terminalRunning)
+    putBoolean("userStoppedWake", userStoppedWake)
   }
   fun combinedStatus(context: Context): Bundle {
-    val flags = CombinedServiceState.load(context)
-    wakeRunning = flags.wakeWordRunning
-    terminalRunning = flags.terminalRunning
+    val full = CombinedServiceState.loadFull(context)
+    wakeRunning = full.wakeWordRunning
+    terminalRunning = full.terminalRunning
+    userStoppedWake = full.userStoppedWake
     return Bundle().apply {
       putString("state", state)
       putBoolean("enabled", wakeRunning)
       putBoolean("modelLoaded", loaded)
       putBoolean("wakeWordRunning", wakeRunning); putBoolean("terminalRunning", terminalRunning)
+      putBoolean("userStoppedWake", userStoppedWake)
     }
   }
-  fun terminalUpdated(flags: NotificationState.CombinedFlags) {
+  fun terminalUpdated(flags: NotificationState.CombinedFlags, stoppedWake: Boolean? = null) {
     wakeRunning = flags.wakeWordRunning
     terminalRunning = flags.terminalRunning
+    if (stoppedWake != null) userStoppedWake = stoppedWake
     val data = Bundle().apply {
       putString("state", state)
       putBoolean("wakeWordRunning", wakeRunning); putBoolean("terminalRunning", terminalRunning)
+      putBoolean("userStoppedWake", userStoppedWake)
     }
     emit?.invoke("onTerminalStatus", data)
   }

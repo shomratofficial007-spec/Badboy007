@@ -29,27 +29,27 @@ jobs:
       EXPO_PUBLIC_DOMAIN: ${{ vars.API_DOMAIN || 'badboy-vs-versel-ai.shomratofficial007.workers.dev' }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 10.8.1
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: pnpm
 
       - name: Set up Java
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Python for TFLite model inference
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.10'
 
@@ -74,7 +74,7 @@ jobs:
       # Kotlin Gradle plugin locally so a portal/mirror outage cannot
       # fail this build (seen 2026-12-14 on #224's debug APK run).
       - name: Cache Gradle plugin and dependency downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.gradle/caches/modules-2/files-2.1
@@ -224,6 +224,16 @@ jobs:
           grep -q 'badboy-plugin-repo' "$SETTINGS_FILE"
           echo "Using the preinstalled JDK and direct Maven Central Kotlin plugin resolution."
 
+      - name: Patch expo-modules-autolinking included build settings for the Kotlin plugin
+        shell: bash
+        env:
+          LOCAL_PLUGIN_REPO: ${{ runner.temp }}/badboy-plugin-repo
+        run: |
+          set -euo pipefail
+          SETTINGS_FILE="$(find node_modules/.pnpm -path '*/expo-modules-autolinking/android/expo-gradle-plugin/settings.gradle.kts' -print -quit)"
+          test -n "$SETTINGS_FILE"
+          python3 .github/scripts/patch-kotlin-plugin-settings.py "$SETTINGS_FILE"
+
       - name: Verify React Native debug bundle configuration
         working-directory: artifacts/mobile/android
         run: |
@@ -311,7 +321,7 @@ jobs:
           echo "Verified embedded JavaScript bundle ($(wc -c < /tmp/badboy-index.android.bundle) bytes)."
 
       - name: Upload APK artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: badboy-android-debug-apk
           path: artifacts/mobile/android/app/build/outputs/apk/debug/app-debug.apk

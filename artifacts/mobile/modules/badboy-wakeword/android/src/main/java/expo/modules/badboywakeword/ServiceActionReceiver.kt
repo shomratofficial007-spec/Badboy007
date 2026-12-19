@@ -14,17 +14,19 @@ class ServiceActionReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context?, intent: Intent?) {
     val appContext = context ?: return
     val saved = CombinedServiceState.load(appContext)
-    val updated = when (intent?.action) {
-      BadboyWakeWordService.ACTION_STOP_TERMINAL -> saved.copy(terminalRunning = false)
-      BadboyWakeWordService.ACTION_STOP_WAKE -> saved.copy(wakeWordRunning = false)
-      BadboyWakeWordService.ACTION_STOP_ALL -> NotificationState.STOPPED
-      else -> saved
-    }
-    CombinedServiceState.save(appContext, updated)
-    BadboyWakeWordBridge.terminalUpdated(updated)
+    val action = intent?.action
+    val updated = NotificationState.afterStopAction(saved, action)
+    // Mic Exit / Stop All are explicit user stops; any other action keeps the
+    // previously recorded value.
+    val userStoppedWake = NotificationState.nextUserStoppedWake(
+      CombinedServiceState.isUserStoppedWake(appContext),
+      action,
+    )
+    CombinedServiceState.save(appContext, updated, userStoppedWake = userStoppedWake)
+    BadboyWakeWordBridge.terminalUpdated(updated, userStoppedWake)
 
     val serviceIntent = Intent(appContext, BadboyWakeWordService::class.java)
-      .setAction(intent?.action)
+      .setAction(action)
     if (updated.wakeWordRunning || updated.terminalRunning) {
       try {
         if (Build.VERSION.SDK_INT >= 26) appContext.startForegroundService(serviceIntent)
@@ -34,6 +36,13 @@ class ServiceActionReceiver : BroadcastReceiver() {
       }
     } else {
       appContext.stopService(serviceIntent)
+    }
+
+    // The loopback Node terminal server lives outside this Android service, so
+    // a notification Exit must also ask it to shut down even when no UI exists.
+    if (saved.terminalRunning && !updated.terminalRunning) {
+      val pendingResult = goAsync()
+      TerminalServerControl.shutdownAsync { pendingResult.finish() }
     }
   }
 }

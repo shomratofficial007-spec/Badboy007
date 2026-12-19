@@ -22,6 +22,21 @@ export interface TerminalJobPollerDependencies {
   postJobResult: (jobId: string, result: TerminalRunResult) => Promise<void>;
   runLocalCommand: (job: TerminalJob, token: string) => Promise<TerminalRunResult>;
   getLocalToken: () => string | null | Promise<string | null>;
+  // True only while the native terminal engine is actually running. When it
+  // stops (for example after a notification Exit), the poller must not claim
+  // new jobs — an in-flight claim is still allowed to post its result.
+  isTerminalRunning?: () => boolean | Promise<boolean>;
+  // True only when the embedded Node server is already listening and accepts
+  // this token (authenticated /health). The native running flag flips true
+  // before Node finishes starting, so claiming a job in that window would
+  // fail permanently on a server that is not listening yet. Checked BEFORE
+  // claiming; an in-flight job keeps its existing result path.
+  isTerminalReady?: (token: string) => boolean | Promise<boolean>;
+  // True after stop() — checked after async readiness probes and again
+  // immediately before claim so a stop that races a successful /health
+  // response cannot claim a job against a terminal that is already shutting
+  // down.
+  isCancelled?: () => boolean;
   onLog?: (message: string) => void;
   intervalMs?: number;
 }
@@ -30,35 +45,89 @@ export async function pollTerminalJobOnce(
   dependencies: TerminalJobPollerDependencies,
 ): Promise<'idle' | 'ran' | 'error'> {
   try {
-    const job = await dependencies.fetchNextJob();
-    if (!job) return 'idle';
+    if (dependencies.isCancelled?.()) return 'idle';
+    const running = await dependencies.isTerminalRunning?.() ?? true;
+    if (!running) return 'idle';
+    // Resolve the token and Node readiness BEFORE claiming: claiming marks
+    // the job `running` server-side, so anything that can never reach the
+    // local server (no token yet, listener not up yet) must bail out while
+    // the job is still queued for the next poll.
     const token = await dependencies.getLocalToken();
     if (!token) {
-      dependencies.onLog?.(`job ${job.id}: local terminal token unavailable`);
+      dependencies.onLog?.('local terminal token unavailable; not claiming a job');
+      return 'idle';
+    }
+    if (dependencies.isTerminalReady) {
+      const ready = await dependencies.isTerminalReady(token);
+      if (!ready) {
+        dependencies.onLog?.('local terminal not ready yet; not claiming a job');
+        return 'idle';
+      }
+    }
+    // Re-check after the async readiness probe: stop() may have raced the
+    // successful /health response, and claiming now would leave a job that
+    // fails permanently against a stopped terminal.
+    if (dependencies.isCancelled?.()) {
+      dependencies.onLog?.('terminal poller cancelled before claim; not claiming a job');
+      return 'idle';
+    }
+    const stillRunning = await dependencies.isTerminalRunning?.() ?? true;
+    if (!stillRunning) {
+      dependencies.onLog?.('terminal stopped before claim; not claiming a job');
+      return 'idle';
+    }
+    const job = await dependencies.fetchNextJob();
+    if (!job) return 'idle';
+    // Never log raw AI command text: it can contain secrets or tokens.
+    dependencies.onLog?.(`claimed terminal job ${job.id}: [REDACTED]`);
+    try {
+      const result = await dependencies.runLocalCommand(job, token);
+      await dependencies.postJobResult(job.id, result);
+      dependencies.onLog?.(`terminal job ${job.id} finished (exit ${result.exitCode})`);
+      return 'ran';
+    } catch (error) {
+      // The job was already claimed as `running`; without a final result it
+      // would stay stuck. Post a failure result so the queue can move on.
+      // The command never produced an exit code, so report null instead of
+      // pretending it ran and exited non-zero.
+      const message = error instanceof Error ? error.message : String(error);
+      dependencies.onLog?.(`terminal job ${job.id} local terminal request failed: ${message}`);
+      await dependencies.postJobResult(job.id, {
+        exitCode: null,
+        stdout: '',
+        stderr: message,
+        truncated: false,
+      });
       return 'error';
     }
-    dependencies.onLog?.(`job ${job.id}: ${job.command.slice(0, 120)}`);
-    const result = await dependencies.runLocalCommand(job, token);
-    await dependencies.postJobResult(job.id, result);
-    return 'ran';
-  } catch (cause) {
-    dependencies.onLog?.(cause instanceof Error ? cause.message : 'terminal job polling failed');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    dependencies.onLog?.(`terminal poller error: ${message}`);
     return 'error';
   }
 }
 
 export function startTerminalJobPolling(dependencies: TerminalJobPollerDependencies): { stop: () => void } {
-  let inFlight = false;
+  const intervalMs = dependencies.intervalMs ?? 2500;
   let stopped = false;
-  const tick = () => {
+  let inFlight = false;
+  const deps: TerminalJobPollerDependencies = {
+    ...dependencies,
+    isCancelled: () => stopped || (dependencies.isCancelled?.() ?? false),
+  };
+  const tick = async () => {
     if (stopped || inFlight) return;
     inFlight = true;
-    void pollTerminalJobOnce(dependencies).finally(() => {
+    try {
+      await pollTerminalJobOnce(deps);
+    } finally {
       inFlight = false;
-    });
+    }
   };
-  tick();
-  const timer = setInterval(tick, dependencies.intervalMs ?? 3000);
+  const timer = setInterval(() => {
+    void tick();
+  }, intervalMs);
+  void tick();
   return {
     stop() {
       stopped = true;
@@ -67,15 +136,15 @@ export function startTerminalJobPolling(dependencies: TerminalJobPollerDependenc
   };
 }
 
-type NextJobResponse = { job: TerminalJob | null };
-
 async function fetchNextTerminalJob(): Promise<TerminalJob | null> {
-  const response = await requestOwnerJson<NextJobResponse>('/terminal/jobs/next', 'GET');
-  return response.job;
+  // requestOwnerJson resolves the API base and prepends `/api`; the Worker
+  // route is GET /api/terminal/jobs/next (see functions/api/terminalJobs.ts).
+  const payload = await requestOwnerJson<{ job: TerminalJob | null }>('/terminal/jobs/next', 'GET');
+  return payload.job;
 }
 
 async function postTerminalJobResult(jobId: string, result: TerminalRunResult): Promise<void> {
-  await requestOwnerJson(`/terminal/jobs/${encodeURIComponent(jobId)}/result`, 'POST', {
+  await requestOwnerJson<unknown>(`/terminal/jobs/${encodeURIComponent(jobId)}/result`, 'POST', {
     exitCode: result.exitCode,
     signal: result.signal ?? null,
     stdout: result.stdout,
@@ -86,39 +155,62 @@ async function postTerminalJobResult(jobId: string, result: TerminalRunResult): 
 
 async function runLocalTerminalCommand(job: TerminalJob, token: string): Promise<TerminalRunResult> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), job.timeoutMs + 5000);
+  const timer = setTimeout(() => controller.abort(), Math.max(job.timeoutMs + 5000, 15000));
   try {
     const response = await fetch(`${TERMINAL_HTTP_BASE_URL}/run`, {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
+        'content-type': 'application/json',
         'x-badboy-terminal-token': token,
       },
-      body: JSON.stringify({ command: job.command, cwd: job.cwd, timeoutMs: job.timeoutMs }),
+      body: JSON.stringify({
+        command: job.command,
+        cwd: job.cwd,
+        timeoutMs: job.timeoutMs,
+      }),
       signal: controller.signal,
     });
-    const payload = await response.json().catch(() => ({})) as Partial<TerminalRunResult> & { error?: string };
     if (!response.ok) {
-      throw new Error(payload.error ?? `local terminal failed (HTTP ${response.status})`);
+      const text = await response.text();
+      throw new Error(`local terminal /run failed (${response.status}): ${text}`);
     }
-    return {
-      exitCode: typeof payload.exitCode === 'number' ? payload.exitCode : null,
-      signal: payload.signal ?? null,
-      stdout: typeof payload.stdout === 'string' ? payload.stdout : '',
-      stderr: typeof payload.stderr === 'string' ? payload.stderr : '',
-      truncated: payload.truncated === true,
-    };
+    return (await response.json()) as TerminalRunResult;
   } finally {
     clearTimeout(timer);
   }
 }
 
-export function startDefaultTerminalJobPolling(onLog?: (message: string) => void): { stop: () => void } {
+async function probeTerminalReady(_token: string): Promise<boolean> {
+  // Do NOT send the terminal token on the readiness probe. /health is a
+  // public loopback liveness check; shipping the long-lived token just to
+  // learn the port is open would let any other local listener harvest it.
+  // The token is still required (and only sent) when a job is claimed and
+  // posted to /run.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2000);
+  try {
+    const response = await fetch(`${TERMINAL_HTTP_BASE_URL}/health`, {
+      signal: controller.signal,
+    });
+    return response.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function startDefaultTerminalJobPolling(
+  onLog?: (message: string) => void,
+  isTerminalRunning?: () => boolean | Promise<boolean>,
+): { stop: () => void } {
   return startTerminalJobPolling({
     fetchNextJob: fetchNextTerminalJob,
     postJobResult: postTerminalJobResult,
     runLocalCommand: runLocalTerminalCommand,
     getLocalToken: () => getTerminalLocalToken(),
+    isTerminalRunning,
+    isTerminalReady: probeTerminalReady,
     onLog,
   });
 }

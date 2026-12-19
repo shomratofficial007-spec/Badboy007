@@ -15,7 +15,6 @@ type NativeDeviceModule = {
 function getNativeDevice(): NativeDeviceModule {
   if (Platform.OS !== 'android') throw new Error('এই Device Control ফিচার Android-এ উপলভ্য।');
   // Lazy import keeps web and Node tests independent of Expo native runtime.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
   return require('expo-modules-core').requireNativeModule('BadboyDevice') as NativeDeviceModule;
 }
 

@@ -105,6 +105,7 @@ jest.mock('@/lib/assistant/terminalEngine', () => ({
   }),
   openTerminalBatteryOptimizationSettings: jest.fn(async () => true),
   getTerminalLocalToken: jest.fn(() => null),
+  subscribeToTerminalStatus: jest.fn(() => ({ remove: jest.fn() })),
   TERMINAL_HTTP_BASE_URL: 'http://127.0.0.1:3000',
 }));
 jest.mock('@/lib/assistant/terminalJobPoller', () => ({
