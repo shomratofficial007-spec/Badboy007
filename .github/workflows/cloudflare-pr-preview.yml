@@ -162,6 +162,11 @@ jobs:
           print(f"Created fresh per-run preview database {database_name}.")
           PY
 
+      # Preview token is injected only into the migration/deploy steps below.
+      # Those steps invoke a version-pinned wrangler via npx (not the PR's
+      # node_modules/.bin), so untrusted package code from the PR head cannot
+      # read CLOUDFLARE_API_TOKEN during install/build. Fork PRs never receive
+      # the secrets at all (job-level same-repo guard + empty secret skip).
       - name: Apply preview migrations
         id: migrate
         if: steps.creds.outputs.configured == 'true'
@@ -172,7 +177,8 @@ jobs:
         run: |
           set -euo pipefail
           # Never-used database: every migration in this PR applies cleanly.
-          pnpm exec wrangler d1 migrations apply "$PREVIEW_DB_NAME" \
+          # Pinned wrangler binary — not the PR-controlled node_modules copy.
+          npx --yes wrangler@4.152.0 d1 migrations apply "$PREVIEW_DB_NAME" \
             --remote --config wrangler.preview.json 2>&1 | tee migrations.log
 
       - name: Deploy isolated PR Worker
@@ -183,7 +189,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          pnpm exec wrangler deploy --config wrangler.preview.json 2>&1 | tee deploy.log
+          npx --yes wrangler@4.152.0 deploy --config wrangler.preview.json 2>&1 | tee deploy.log
 
       - name: Read preview Worker URL
         id: preview-url
