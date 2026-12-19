@@ -9,10 +9,6 @@ import android.os.Build
  * Receives the notification "Exit" actions. Toggling one feature off only
  * updates that feature's flag; the service then refreshes the single
  * notification, or removes it entirely when both features are off.
- *
- * Mic Exit / Stop All also marks [CombinedServiceState.userStoppedWake] so
- * the JS layer can distinguish an explicit user stop from a transient
- * stopped status (e.g. missing microphone permission).
  */
 class ServiceActionReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context?, intent: Intent?) {
@@ -20,6 +16,8 @@ class ServiceActionReceiver : BroadcastReceiver() {
     val saved = CombinedServiceState.load(appContext)
     val action = intent?.action
     val updated = NotificationState.afterStopAction(saved, action)
+    // Mic Exit / Stop All are explicit user stops; any other action keeps the
+    // previously recorded value.
     val userStoppedWake = when (action) {
       BadboyWakeWordService.ACTION_STOP_WAKE,
       BadboyWakeWordService.ACTION_STOP_ALL -> true

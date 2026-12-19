@@ -39,6 +39,12 @@ const FIND_DENIED_FLAGS = new Set([
 const NODE_SCRIPT_PATTERN = /^[A-Za-z0-9_./-]+\.(?:c?js|mjs)$/;
 const NPM_SCRIPT_NAME_PATTERN = /^[A-Za-z0-9:_-]+$/;
 
+/**
+ * Quote-aware shell syntax check. Unquoted characters that can chain commands,
+ * redirect, expand or glob are rejected; inside double quotes only `$` and
+ * backticks expand; single quotes are literal. Backslashes are rejected
+ * everywhere so quoting/escaping can never hide an unsafe token.
+ */
 function findUnsafeShellSyntax(command) {
   let quote = null;
   for (let i = 0; i < command.length; i += 1) {
@@ -64,6 +70,12 @@ function findUnsafeShellSyntax(command) {
   return quote ? 'unterminated quote' : null;
 }
 
+/**
+ * Splits a syntactically validated command into shell words with quoting
+ * removed, so program rules only inspect the executable and argument rules
+ * inspect real argument values. Only call after findUnsafeShellSyntax clears
+ * the command.
+ */
 function splitShellWords(command) {
   const words = [];
   let current = '';
@@ -104,8 +116,12 @@ function splitShellWords(command) {
 function isUnsafePathToken(value) {
   if (!value) return false;
   if (value.startsWith('/') || value.startsWith('~')) return true;
+  // Reject '..' as a path segment (traversal), but allow dots inside a name
+  // (for example `echo "Loading..."` or `file..txt`) — only a real '..'
+  // segment can escape the workspace.
   if (value.split('/').some((segment) => segment === '..')) return true;
   if (/(^|[=:,])\//.test(value) || /(^|[=:,])~/.test(value)) return true;
+  // Short/long options must not smuggle a path or home expansion.
   if (value.startsWith('-') && /[\\/~]/.test(value)) return true;
   return false;
 }
@@ -122,6 +138,12 @@ function isDeniedGitArgument(token) {
   );
 }
 
+/**
+ * Synchronous structured policy check. Returns { allowed: true } or
+ * { allowed: false, reason } — never a Promise and never throws for a
+ * string input — so callers enforce the decision in-band (no unhandled
+ * rejection can turn into an allow-by-default bypass).
+ */
 function evaluateTerminalCommandPolicy(command) {
   if (typeof command !== 'string') return reject('command is required');
   const trimmed = command.trim();
@@ -144,6 +166,11 @@ function evaluateTerminalCommandPolicy(command) {
 
   const args = words.slice(1);
 
+  // Collect every token that must stay inside the workspace. For grep/rg the
+  // search pattern is not a path (it may legitimately contain "https://"), so
+  // only file operands and path-taking options are checked. Every other
+  // command checks every argument. Option tokens themselves are still scanned
+  // so forms like `-f/etc/passwd` or `--file=../x` cannot skip validation.
   const pathCheckArgs = (() => {
     const PATH_TAKING_LONG = [
       '--file=',
@@ -160,14 +187,19 @@ function evaluateTerminalCommandPolicy(command) {
     ]);
     const PATTERN_TAKING_NEXT = new Set(['-e', '--regexp']);
     const PATTERN_TAKING_LONG = ['--regexp='];
+    // Options that read the search pattern(s) from a file. Once one of these
+    // is present the pattern is already supplied, so every following
+    // non-option token is a path operand and must be validated — otherwise
+    // `grep -e foo /etc/passwd` or `grep -f list.txt ../secret` would treat
+    // the escaped path as the search pattern and skip the workspace check.
+    const PATTERN_SOURCE_LONG = ['--file=', '--files-from='];
+    const PATTERN_SOURCE_NEXT = new Set(['-f', '--file', '--files-from']);
 
     if (executable !== 'grep' && executable !== 'rg') {
       return args;
     }
 
     const pathArgs = [];
-    // grep/rg: once -e/--regexp or -f/--file supplies the pattern, every
-    // remaining non-option token is a path and must stay in the workspace.
     let patternSeen = false;
     for (let i = 0; i < args.length; i += 1) {
       const token = args[i];
@@ -182,11 +214,14 @@ function evaluateTerminalCommandPolicy(command) {
         break;
       }
       if (token.startsWith('-')) {
+        // Attached long-option values: --file=PATH, --files-from=PATH, …
         let attached = false;
         for (const prefix of PATH_TAKING_LONG) {
           if (token.startsWith(prefix)) {
             pathArgs.push(token.slice(prefix.length));
-            patternSeen = true;
+            if (PATTERN_SOURCE_LONG.some((source) => token.startsWith(source))) {
+              patternSeen = true;
+            }
             attached = true;
             break;
           }
@@ -201,22 +236,41 @@ function evaluateTerminalCommandPolicy(command) {
         }
         if (attached) continue;
 
-        if (token.startsWith('-f') && token.length > 2 && !token.startsWith('--')) {
-          pathArgs.push(token.slice(2));
-          patternSeen = true;
-          continue;
+        // Short options, including attached forms (-fPATH, -ePATTERN) and
+        // clusters (-rf FILE). The first `e`/`f` in the cluster is the
+        // pattern/regexp-file flag; anything after it is its attached value.
+        if (/^-[A-Za-z]/.test(token)) {
+          const cluster = token.slice(1);
+          const patternFlagIndex = cluster.search(/[ef]/);
+          if (patternFlagIndex !== -1) {
+            const flag = cluster[patternFlagIndex];
+            const rest = cluster.slice(patternFlagIndex + 1);
+            if (flag === 'f') {
+              if (rest) pathArgs.push(rest);
+              else if (i + 1 < args.length) {
+                pathArgs.push(args[i + 1]);
+                i += 1;
+              }
+              patternSeen = true;
+              continue;
+            }
+            // -e / -ePATTERN: the search pattern is now supplied.
+            patternSeen = true;
+            if (!rest && i + 1 < args.length) i += 1;
+            continue;
+          }
         }
 
+        // Option token itself must not embed a path/home escape.
         if (isUnsafePathToken(token)) {
           pathArgs.push(token);
           continue;
         }
 
+        // Separate value after a path-taking or pattern-taking flag.
         if (PATH_TAKING_NEXT.has(token) && i + 1 < args.length) {
           pathArgs.push(args[i + 1]);
-          if (token === '-f' || token === '--file' || token === '--files-from') {
-            patternSeen = true;
-          }
+          if (PATTERN_SOURCE_NEXT.has(token)) patternSeen = true;
           i += 1;
           continue;
         }
@@ -229,7 +283,7 @@ function evaluateTerminalCommandPolicy(command) {
       }
       if (!patternSeen) {
         patternSeen = true;
-        continue;
+        continue; // search pattern, not a path
       }
       pathArgs.push(token);
     }
@@ -268,21 +322,29 @@ function evaluateTerminalCommandPolicy(command) {
   if (executable === 'node') {
     const second = args[0];
     if (!second) return reject('node requires --version or a workspace script');
-    if (second === '--version' || second === '-v') return { allowed: true };
-    if (!NODE_SCRIPT_PATTERN.test(second) || isUnsafePathToken(second)) {
-      return reject('node script path is not allowed');
+    const isVersion = second === '--version' || second === '-v';
+    if (!isVersion && (second.startsWith('-') || !NODE_SCRIPT_PATTERN.test(second))) {
+      return reject('node eval and inline code flags are not allowed');
     }
   }
 
   if (executable === 'find') {
-    if (args.some((token) => FIND_DENIED_FLAGS.has(token) || token.startsWith('-fprintf'))) {
-      return reject('find action flags are not allowed');
+    if (args.some((token) => FIND_DENIED_FLAGS.has(token))) {
+      return reject('find may not execute commands or write files');
     }
   }
 
   if (executable === 'rg') {
-    if (args.some((token) => token === '--pre' || token.startsWith('--pre=') || token === '--pre-glob' || token.startsWith('--pre-glob='))) {
-      return reject('rg pre-processor flags are not allowed');
+    if (
+      args.some(
+        (token) =>
+          token === '--pre' ||
+          token.startsWith('--pre=') ||
+          token === '--pre-glob' ||
+          token.startsWith('--pre-glob='),
+      )
+    ) {
+      return reject('rg preprocessor commands are not allowed');
     }
   }
 
@@ -291,8 +353,6 @@ function evaluateTerminalCommandPolicy(command) {
 
 module.exports = {
   MAX_TERMINAL_COMMAND_CHARS,
-  ALLOWED_COMMAND_NAMES,
-  ALLOWED_COMMANDS,
   ALLOWED_COMMAND_PATTERN,
   DENIED_COMMAND_PATTERN,
   findUnsafeShellSyntax,

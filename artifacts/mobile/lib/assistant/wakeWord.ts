@@ -76,76 +76,72 @@ export function createWakeWordBridge(dependencies: WakeWordBridgeDependencies) {
 
     async startOfflineWakeWord(threshold?: number): Promise<WakeWordStatus> {
       const native = nativeModule();
-      if (!native) return unavailableStatus();
-      if (native.isSupported?.() === false) return androidVersionUnsupportedStatus();
-      if (dependencies.ensureNotificationPermission) {
-        const ok = await dependencies.ensureNotificationPermission();
-        if (!ok) {
-          return {
-            state: 'error',
-            enabled: false,
-            modelLoaded: false,
-            message: 'Notification permission is required for Hey Badboy standby.',
-          };
-        }
+      if (!native) throw new Error('Offline Hey Badboy detection is unavailable in this app build.');
+      if (native.isSupported?.() === false) throw new Error('Hey Badboy wake word requires Android 8 (API 26) or newer.');
+      if (dependencies.ensureNotificationPermission && !(await dependencies.ensureNotificationPermission())) {
+        throw new Error('Hey Badboy চালাতে notification permission প্রয়োজন। Android Settings থেকে Notifications Allow করুন।');
       }
-      if (dependencies.ensureMicrophonePermission) {
-        const ok = await dependencies.ensureMicrophonePermission();
-        if (!ok) {
-          return {
-            state: 'error',
-            enabled: false,
-            modelLoaded: false,
-            message: 'Microphone permission is required for offline wake word.',
-          };
-        }
+      if (dependencies.ensureMicrophonePermission && !(await dependencies.ensureMicrophonePermission())) {
+        throw new Error('Hey Badboy চালু করতে microphone permission প্রয়োজন।');
       }
-      return native.start(threshold !== undefined ? { threshold } : undefined);
+      if (threshold !== undefined && (!Number.isFinite(threshold) || threshold <= 0 || threshold >= 1)) {
+        throw new RangeError('Wake-word threshold must be between 0 and 1.');
+      }
+      return native.start(threshold === undefined ? undefined : { threshold });
     },
 
     async stopOfflineWakeWord(): Promise<WakeWordStatus> {
       const native = nativeModule();
-      if (!native) return unavailableStatus();
-      if (native.isSupported?.() === false) return androidVersionUnsupportedStatus();
-      return native.stop();
+      return native ? native.stop() : unavailableStatus();
     },
 
     subscribeToWakeWordStatus(listener: (status: WakeWordStatus) => void): Subscription {
       const native = nativeModule();
       if (!native) return { remove() {} };
-      const emitter = dependencies.createEmitter(native);
-      return emitter.addListener('onWakeWordStatus', listener as never);
+      return dependencies.createEmitter(native).addListener(
+        'onWakeWordStatus',
+        listener as (value: never) => void,
+      );
     },
 
     subscribeToWakeWord(listener: (event: WakeWordEvent) => void): Subscription {
       const native = nativeModule();
       if (!native) return { remove() {} };
-      const emitter = dependencies.createEmitter(native);
-      return emitter.addListener('onWakeWordDetected', listener as never);
+      return dependencies.createEmitter(native).addListener(
+        'onWakeWordDetected',
+        ((event: WakeWordEvent) => {
+          if (event.phrase === 'hey-badboy') listener(event);
+        }) as (value: never) => void,
+      );
     },
   };
 }
 
-function getPlatformOS(): string {
+export function getPlatformOS(
+  loadReactNative: () => { Platform?: { OS?: string } } = () => require('react-native'),
+): string {
   try {
-    return require('react-native').Platform.OS as string;
+    // Lazy loading keeps this typed boundary importable in the Node test runner.
+    return loadReactNative()?.Platform?.OS ?? 'node';
   } catch {
-    return 'unknown';
+    return 'node';
   }
 }
 
-type WakeWordPermissionsAndroid = {
+export interface WakeWordPermissionsAndroid {
   PERMISSIONS: { RECORD_AUDIO: string; POST_NOTIFICATIONS?: string };
   RESULTS: { GRANTED: string };
-  request(
-    permission: string,
-    rationale?: { title: string; message: string; buttonPositive: string; buttonNegative: string },
-  ): Promise<string>;
-};
+  request: (permission: string, rationale: {
+    title: string;
+    message: string;
+    buttonPositive: string;
+    buttonNegative: string;
+  }) => Promise<string>;
+}
 
 export async function requestWakeWordNotificationPermission(
   platformOS: string,
-  platformVersion: number | string,
+  platformVersion: unknown,
   permissionsAndroid: WakeWordPermissionsAndroid,
 ): Promise<boolean> {
   if (platformOS !== 'android') return false;
@@ -158,9 +154,9 @@ export async function requestWakeWordNotificationPermission(
   if (!permission) return false;
   const result = await permissionsAndroid.request(permission, {
     title: 'Badboy AI Notification Permission',
-    message: 'Hey Badboy standby ও voice control notification দেখাতে notification permission প্রয়োজন।',
+    message: 'Hey Badboy standby ও voice control notification দেখাতে notification permission প্রয়োজন।',
     buttonPositive: 'অনুমতি দিন',
-    buttonNegative: 'এখন নয়',
+    buttonNegative: 'এখন নয়',
   });
   return result === permissionsAndroid.RESULTS.GRANTED;
 }
@@ -172,9 +168,9 @@ export async function requestWakeWordMicrophonePermission(
   if (platformOS !== 'android') return false;
   const result = await permissionsAndroid.request(permissionsAndroid.PERMISSIONS.RECORD_AUDIO, {
     title: 'Hey Badboy Microphone Access',
-    message: 'Offline wake-word detection চালাতে microphone permission প্রয়োজন। অডিও ফোনেই প্রক্রিয়া হয়।',
+    message: 'Offline wake-word detection চালাতে microphone permission প্রয়োজন। অডিও ফোনেই প্রক্রিয়া হয়।',
     buttonPositive: 'অনুমতি দিন',
-    buttonNegative: 'এখন নয়',
+    buttonNegative: 'এখন নয়',
   });
   return result === permissionsAndroid.RESULTS.GRANTED;
 }

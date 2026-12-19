@@ -48,9 +48,13 @@ class BadboyWakeWordService : Service() {
    val saved=CombinedServiceState.load(this)
    if(action==ACTION_STOP_TERMINAL||action==ACTION_STOP_WAKE||action==ACTION_STOP_ALL){
     val updated=NotificationState.afterStopAction(saved,action)
-    CombinedServiceState.save(this,updated)
+    val userStoppedWake=when(action){
+     ACTION_STOP_WAKE,ACTION_STOP_ALL->true
+     else->CombinedServiceState.isUserStoppedWake(this)
+    }
+    CombinedServiceState.save(this,updated,userStoppedWake=userStoppedWake)
     if(action!=ACTION_STOP_TERMINAL)stopWakeWorker()
-    BadboyWakeWordBridge.terminalUpdated(updated)
+    BadboyWakeWordBridge.terminalUpdated(updated,userStoppedWake)
     if(!updated.wakeWordRunning&&!updated.terminalRunning){
      stopForeground(STOP_FOREGROUND_REMOVE)
      getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
@@ -62,6 +66,12 @@ class BadboyWakeWordService : Service() {
     return START_STICKY
    }
    val desired=NotificationState.desiredFlags(saved,action)
+   // An explicit wake start (notification Start / module start) clears the
+   // Mic Exit latch; restores keep whatever was persisted.
+   if(action==ACTION_START_WAKE){
+    CombinedServiceState.markUserStoppedWake(this,false)
+    BadboyWakeWordBridge.userStoppedWake=false
+   }
    var wantWake=desired.wakeWordRunning
    var wantTerminal=desired.terminalRunning
    if(wantWake&&checkSelfPermission("android.permission.RECORD_AUDIO")!=PackageManager.PERMISSION_GRANTED){

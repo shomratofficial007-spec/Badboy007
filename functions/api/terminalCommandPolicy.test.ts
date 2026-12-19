@@ -48,6 +48,15 @@ const allowedCommands = [
   'git show HEAD:src/app.ts',
   'git diff -- "src/file.ts"',
   'find . -name "*.ts"',
+  'grep -e foo src/file.ts',
+  'grep -e "https://example.com" src/file.ts',
+  'grep -f patterns.txt src/file.ts',
+  'grep -rf patterns.txt src/file.ts',
+  'grep --regexp=foo src/file.ts',
+  'rg -e foo src',
+  'rg -f patterns.txt src',
+  'grep -rn "needle" src',
+  'grep -ne "needle" src/file.ts',
 ];
 
 const rejectedCommands = [
@@ -96,11 +105,30 @@ const rejectedCommands = [
   'cat "foo`id`"',
   'cat "unterminated',
   'grep -f/etc/passwd package.json',
-  'echo hi\nrm -rf /',
+  'cat foo=~bar',
+  'git',
+  'git -x status',
   'git -c core.pager=sh status',
-  'find . -name "*.ts" -delete',
-  'rg --pre-glob=x pattern .',
+  'git -ccore.pager=sh status',
+  'git status -cfoo=bar',
+  'git status --exec-path=/data/bin',
+  'git status --git-dir=foo',
+  'git status --work-tree=foo',
+  'git status --config-env=foo=bar',
+  'git status --upload-pack=foo',
+  'git status --receive-pack=foo',
+  'git diff --output=out.txt',
+  'git show HEAD:../../../etc/passwd',
+  'grep "x\\ny" package.json',
+  'echo hi\nrm -rf /',
+  'node',
+  'node foo.txt',
+  'npm',
+  'npm foo',
+  'npm run',
+  'npm run not/a/script',
   'rg --pre=sh pattern .',
+  'rg --pre-glob=x pattern .',
   'grep pattern ../secret.txt',
   'grep pattern /etc/passwd',
   'grep -f ../secrets.txt package.json',
@@ -111,15 +139,31 @@ const rejectedCommands = [
   'rg --files-from=/etc/passwd',
   'rg --files-from ../list.txt pattern',
   'rg --include-from=../x pattern',
+  'cat ../../etc/passwd',
+  'ls ~',
+  'ls /tmp',
+  // Pattern supplied via -e/--regexp/-f must not turn a following escaped
+  // path operand into an unchecked "search pattern".
   'grep -e foo /etc/passwd',
   'grep -e foo ../secret.txt',
+  'grep --regexp=foo /etc/passwd',
+  'grep --regexp foo ../secret.txt',
   'grep -f list.txt /etc/passwd',
   'grep -f list.txt ../secret.txt',
-  'grep --regexp=foo /etc/passwd',
+  'grep --file list.txt /etc/passwd',
+  'grep --file=list.txt ../secret.txt',
+  'grep -rf list.txt /etc/passwd',
+  'grep -efoo /etc/passwd',
   'rg -e foo /etc/passwd',
+  'rg -e foo ../secret.txt',
+  'rg -f list.txt /etc/passwd',
+  'rg --files-from=list.txt /etc/passwd',
+  'grep -e foo -- /etc/passwd',
 ];
 
-test('terminal command policy allows the documented Developer Chat command set in both layers', () => {
+test('terminal command policy allows safe read/test/dev commands in Worker and Node', () => {
+  assert.match('echo', TERMINAL_ALLOWED_COMMAND_PATTERN);
+  assert.match('rm', TERMINAL_DENIED_COMMAND_PATTERN);
   for (const command of allowedCommands) {
     const worker = evaluateTerminalCommandPolicy(command);
     const node = nodePolicy.evaluateTerminalCommandPolicy(command);

@@ -12,8 +12,8 @@ import android.content.Context
  * wake trigger cannot leave a stale enabled=true behind and restart listening
  * after a reboot.
  *
- * [userStoppedWake] records an explicit notification Mic Exit (or Stop All).
- * It is distinct from a transient `stopped` status caused by missing
+ * [State.userStoppedWake] records an explicit notification Mic Exit (or Stop
+ * All). It is distinct from a transient `stopped` status caused by missing
  * microphone permission: the JS layer only disables the wakeWordEnabled
  * setting when this flag is true, so granting permission later can resume
  * without the user having to flip the switch again. Starting wake from the
@@ -29,10 +29,7 @@ internal object CombinedServiceState {
     val wakeWordRunning: Boolean,
     val terminalRunning: Boolean,
     val userStoppedWake: Boolean = false,
-  ) {
-    fun toFlags(): NotificationState.CombinedFlags =
-      NotificationState.CombinedFlags(wakeWordRunning = wakeWordRunning, terminalRunning = terminalRunning)
-  }
+  )
 
   fun load(context: Context): NotificationState.CombinedFlags {
     val prefs = context.getSharedPreferences(STATE_PREFS_NAME, Context.MODE_PRIVATE)
@@ -52,8 +49,7 @@ internal object CombinedServiceState {
   }
 
   fun save(context: Context, flags: NotificationState.CombinedFlags, userStoppedWake: Boolean? = null) {
-    val prefs = context.getSharedPreferences(STATE_PREFS_NAME, Context.MODE_PRIVATE)
-    val editor = prefs.edit()
+    val editor = context.getSharedPreferences(STATE_PREFS_NAME, Context.MODE_PRIVATE).edit()
       .putBoolean(KEY_WAKE, flags.wakeWordRunning)
       .putBoolean(KEY_TERMINAL, flags.terminalRunning)
     if (userStoppedWake != null) {

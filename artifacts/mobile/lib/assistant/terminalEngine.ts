@@ -10,6 +10,8 @@ export interface TerminalCombinedStatus {
   wakeWordRunning: boolean;
   terminalRunning: boolean;
   state: string;
+  /** True only after an explicit notification Mic Exit / Stop All. */
+  userStoppedWake?: boolean;
 }
 
 export interface TerminalControlPayload {
@@ -156,11 +158,12 @@ export function createTerminalEngineBridge(dependencies: TerminalEngineBridgeDep
       if (!native) return { remove() {} };
       const { EventEmitter } = require('expo-modules-core');
       const emitter = new EventEmitter(native as never);
-      const handler = (data: { wakeWordRunning?: unknown; terminalRunning?: unknown; state?: unknown }) => {
+      const handler = (data: { wakeWordRunning?: unknown; terminalRunning?: unknown; state?: unknown; userStoppedWake?: unknown }) => {
         listener({
           wakeWordRunning: Boolean(data.wakeWordRunning),
           terminalRunning: Boolean(data.terminalRunning),
           state: typeof data.state === 'string' ? data.state : 'stopped',
+          userStoppedWake: Boolean(data.userStoppedWake),
         });
       };
       emitter.addListener('onTerminalStatus', handler as never);
