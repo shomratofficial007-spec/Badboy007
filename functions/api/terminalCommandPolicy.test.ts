@@ -120,6 +120,19 @@ const rejectedCommands = [
   'npm run not/a/script',
   'rg --pre=sh pattern .',
   'rg --pre-glob=x pattern .',
+  'grep pattern ../secret.txt',
+  'grep pattern /etc/passwd',
+  'grep -f ../secrets.txt package.json',
+  'grep -f/etc/passwd package.json',
+  'grep --file=/etc/passwd package.json',
+  'grep --file=../x package.json',
+  'rg pattern ../secret',
+  'rg --files-from=/etc/passwd',
+  'rg --files-from ../list.txt pattern',
+  'rg --include-from=../x pattern',
+  'cat ../../etc/passwd',
+  'ls ~',
+  'ls /tmp',
 ];
 
 test('terminal command policy allows safe read/test/dev commands in Worker and Node', () => {
