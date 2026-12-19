@@ -38,7 +38,6 @@ class BadboyWakeWordService : Service() {
  private val rate=16000; private val size=16000; private val hop=1600
  private val ring=FloatArray(size); private var pos=0; private var filled=0
  private var last=0L; private var streak=0; private var ema=0.0
- private val filters=mutableListOf<Biquad>()
  // NotificationChannel requires API 26; the module gate now admits API 26+,
  // and this guard keeps the service safe if it is ever started below that.
  override fun onCreate(){super.onCreate();if(Build.VERSION.SDK_INT>=26){val channel=NotificationChannel("badboy_wake_silent_v2","Hey Badboy",NotificationManager.IMPORTANCE_LOW).apply{setSound(null,null);enableVibration(false);enableLights(false)};getSystemService(NotificationManager::class.java).createNotificationChannel(channel)}}
@@ -231,10 +230,10 @@ class BadboyWakeWordService : Service() {
    require(outputShape.contentEquals(intArrayOf(1)) && outputTensor.dataType()==DataType.FLOAT32){
     "TFLite output mismatch: expected FLOAT32 [1] logit, got shape=${outputShape.contentToString()}, type=${outputTensor.dataType()}"
    }
-   listOf(0.5098,0.6013,0.8999,2.5629).forEach{filters.add(Biquad.hp(100.0,it,rate.toDouble()))}
-   filters.add(Biquad.notch(50.0,30.0,rate.toDouble()));filters.add(Biquad.notch(60.0,30.0,rate.toDouble()))
-   // Match wake.json's 100–7000 Hz voice-band gate before log-mel extraction.
-   filters.add(Biquad.lp(7000.0,0.707,rate.toDouble()))
+   // Fresh chain per detection run: the shared service may restart the
+   // listener after a wake stop (terminal only), and reusing stateful filters
+   // would stack another 7 stages onto the voice-band gate each time.
+   val filters=WakeWordFilters.create(rate.toDouble())
    if(stopRequested)return
    val min=AudioRecord.getMinBufferSize(rate,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);require(min>0)
    val rec=AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,rate,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,max(min,hop*4))
@@ -349,13 +348,4 @@ class BadboyWakeWordService : Service() {
   if(BadboyWakeWordBridge.state!="error" && BadboyWakeWordBridge.state!="triggered")BadboyWakeWordBridge.stopped()
  }
  override fun onBind(intent:Intent?):IBinder?=null
-}
-private class Biquad(val b0:Double,val b1:Double,val b2:Double,val a1:Double,val a2:Double){
- var x1=0.0;var x2=0.0;var y1=0.0;var y2=0.0
- fun run(f:Float):Float{val x=f.toDouble();val y=b0*x+b1*x1+b2*x2-a1*y1-a2*y2;x2=x1;x1=x;y2=y1;y1=y;return y.toFloat()}
- companion object{
-  fun hp(fc:Double,q:Double,fs:Double):Biquad{val w=2*PI*fc/fs;val c=cos(w);val a=sin(w)/(2*q);val d=1+a;return Biquad((1+c)/2/d,-(1+c)/d,(1+c)/2/d,-2*c/d,(1-a)/d)}
-  fun notch(fc:Double,q:Double,fs:Double):Biquad{val w=2*PI*fc/fs;val c=cos(w);val a=sin(w)/(2*q);val d=1+a;return Biquad(1/d,-2*c/d,1/d,-2*c/d,(1-a)/d)}
-  fun lp(fc:Double,q:Double,fs:Double):Biquad{val w=2*PI*fc/fs;val c=cos(w);val a=sin(w)/(2*q);val d=1+a;return Biquad((1-c)/2/d,(1-c)/d,(1-c)/2/d,-2*c/d,(1-a)/d)}
- }
 }
