@@ -83,7 +83,7 @@ describe("PR preview isolation", () => {
 
   it("deletes superseded preview databases only after the new Worker deployed", () => {
     const deployIndex = source.indexOf(
-      "npx --yes wrangler@4.152.0 deploy --config wrangler.preview.json",
+      "pnpm exec wrangler deploy --config wrangler.preview.json",
     );
     const supersededIndex = source.indexOf(
       "Delete superseded preview databases after successful deploy",
@@ -112,14 +112,17 @@ describe("PR preview isolation", () => {
 
   it("applies preview D1 migrations before deploy and uses the workspace-pinned wrangler", () => {
     const migrateIndex = source.indexOf(
-      'wrangler@4.152.0 d1 migrations apply "$PREVIEW_DB_NAME"',
+      'pnpm exec wrangler d1 migrations apply "$PREVIEW_DB_NAME"',
     );
-    const deployIndex = source.indexOf("wrangler@4.152.0 deploy --config wrangler.preview.json");
+    const deployIndex = source.indexOf("pnpm exec wrangler deploy --config wrangler.preview.json");
     expect(migrateIndex).toBeGreaterThan(-1);
     expect(deployIndex).toBeGreaterThan(migrateIndex);
     expect(source).toContain("--remote --config wrangler.preview.json");
-    expect(source).toContain("npx --yes wrangler@4.152.0");
-    expect(source).not.toContain("pnpm exec wrangler");
+    // Run the lockfile-pinned workspace binary: npx --yes would resolve
+    // Wrangler's transitive deps outside the lockfile, pnpm overrides and the
+    // minimumReleaseAge gate.
+    expect(source).not.toContain("npx --yes wrangler@");
+    expect(source).not.toContain("npx wrangler");
     expect(source).toContain("pnpm install --frozen-lockfile");
     expect(source).toContain("Delete newly created preview database after failed or cancelled deploy");
     expect(source).toContain("Reclaim orphaned preview databases from cancelled runs");

@@ -152,14 +152,32 @@ class BadboyWakeWordModule : Module() {
       if (context != null) {
         // Persist the stopped wake state so CombinedServiceState stays in sync
         // with the boot-restore flag and a reboot cannot restart listening.
+        // userStoppedWake is intentionally untouched: a JS wake stop (setting
+        // toggle or voice handoff) is not a notification Mic Exit.
         val updated = CombinedServiceState.load(context).copy(wakeWordRunning = false)
         CombinedServiceState.save(context, updated)
+        context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE).edit()
+          .putBoolean(PREF_ENABLED, false)
+          .apply()
+        BadboyWakeWordBridge.stopped()
+        if (NotificationState.mustKeepServiceForTerminal(updated)) {
+          // The terminal engine shares this foreground service: stop only the
+          // wake listener and keep the terminal-only notification alive.
+          val intent = Intent(context, BadboyWakeWordService::class.java)
+            .setAction(BadboyWakeWordService.ACTION_STOP_WAKE)
+          try {
+            context.startForegroundService(intent)
+          } catch (_: Exception) {
+            try { context.startService(intent) } catch (_: Exception) { }
+          }
+        } else {
+          context.stopService(Intent(context, BadboyWakeWordService::class.java))
+        }
+        BadboyWakeWordBridge.terminalRunning = updated.terminalRunning
+        BadboyWakeWordBridge.userStoppedWake = CombinedServiceState.isUserStoppedWake(context)
+      } else {
+        BadboyWakeWordBridge.stopped()
       }
-      context?.stopService(Intent(context, BadboyWakeWordService::class.java))
-      context?.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)?.edit()
-        ?.putBoolean(PREF_ENABLED, false)
-        ?.apply()
-      BadboyWakeWordBridge.stopped()
       BadboyWakeWordBridge.status()
     }
   }

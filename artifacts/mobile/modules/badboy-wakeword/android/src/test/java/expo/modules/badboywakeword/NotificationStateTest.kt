@@ -1,7 +1,9 @@
 package expo.modules.badboywakeword
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NotificationStateTest {
@@ -109,5 +111,38 @@ class NotificationStateTest {
     val both = flags(wake = true, terminal = true)
     assertEquals(both, NotificationState.afterStopAction(both, "unknown"))
     assertEquals(both, NotificationState.afterStopAction(both, null))
+  }
+
+  @Test
+  fun notificationMicExitWhileTerminalRunsKeepsTerminalAndRecordsUserStop() {
+    val both = flags(wake = true, terminal = true)
+    val updated = NotificationState.afterStopAction(both, BadboyWakeWordService.ACTION_STOP_WAKE)
+    assertEquals(flags(wake = false, terminal = true), updated)
+    // Terminal-only notification must still offer its Exit action, and the
+    // shared foreground service must stay alive for it.
+    assertEquals(listOf(NotificationState.ActionKind.TERMINAL), NotificationState.actions(updated))
+    assertTrue(NotificationState.mustKeepServiceForTerminal(updated))
+    // The Mic Exit is an explicit user stop.
+    assertTrue(NotificationState.nextUserStoppedWake(false, BadboyWakeWordService.ACTION_STOP_WAKE))
+  }
+
+  @Test
+  fun jsWakeStopPreservesExistingLatchesAndKeepsTerminalService() {
+    val both = flags(wake = true, terminal = true)
+    val updated = both.copy(wakeWordRunning = false)
+    assertTrue(NotificationState.mustKeepServiceForTerminal(updated))
+    // A JS wake stop never flips the explicit-user-stop latch on by itself:
+    // neither through the stop-action mapping nor through the wake-only path.
+    assertFalse(NotificationState.nextUserStoppedWake(false, "js-wake-stop"))
+    assertTrue(NotificationState.nextUserStoppedWake(true, "js-wake-stop"))
+  }
+
+  @Test
+  fun stopAllAndStopTerminalLatchRules() {
+    assertTrue(NotificationState.nextUserStoppedWake(false, BadboyWakeWordService.ACTION_STOP_ALL))
+    assertFalse(NotificationState.nextUserStoppedWake(false, BadboyWakeWordService.ACTION_STOP_TERMINAL))
+    assertTrue(NotificationState.nextUserStoppedWake(true, BadboyWakeWordService.ACTION_STOP_TERMINAL))
+    assertFalse(NotificationState.nextUserStoppedWake(false, null))
+    assertFalse(NotificationState.mustKeepServiceForTerminal(flags(wake = false, terminal = false)))
   }
 }

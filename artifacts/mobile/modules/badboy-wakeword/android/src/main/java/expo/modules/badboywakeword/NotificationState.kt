@@ -60,4 +60,23 @@ internal object NotificationState {
     BadboyWakeWordService.ACTION_STOP_ALL -> STOPPED
     else -> flags
   }
+
+  /**
+   * Advances the explicit-user-stop latch (`userStoppedWake`). Only the
+   * notification Mic Exit and Stop All actions record a user stop; any other
+   * action keeps the persisted value. A JS wake stop (setting toggle or voice
+   * handoff) never reaches this helper, so it can never disable the setting.
+   */
+  fun nextUserStoppedWake(current: Boolean, action: String?): Boolean = when (action) {
+    BadboyWakeWordService.ACTION_STOP_WAKE,
+    BadboyWakeWordService.ACTION_STOP_ALL -> true
+    else -> current
+  }
+
+  /**
+   * The terminal engine shares the wake word foreground service. After a JS
+   * wake-listener stop the service must stay alive while the terminal is
+   * still running so the terminal keeps its notification and Exit action.
+   */
+  fun mustKeepServiceForTerminal(flags: CombinedFlags): Boolean = flags.terminalRunning
 }

@@ -200,7 +200,7 @@ jobs:
           PREVIEW_DB_NAME: ${{ steps.preview-db.outputs.database_name }}
         run: |
           set -euo pipefail
-          npx --yes wrangler@4.152.0 d1 migrations apply "$PREVIEW_DB_NAME" --remote --config wrangler.preview.json 2>&1 | tee migrations.log
+          pnpm exec wrangler d1 migrations apply "$PREVIEW_DB_NAME" --remote --config wrangler.preview.json 2>&1 | tee migrations.log
 
       - name: Deploy isolated PR Worker
         id: deploy
@@ -210,7 +210,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          npx --yes wrangler@4.152.0 deploy --config wrangler.preview.json 2>&1 | tee deploy.log
+          pnpm exec wrangler deploy --config wrangler.preview.json 2>&1 | tee deploy.log
 
       - name: Read preview Worker URL
         id: preview-url

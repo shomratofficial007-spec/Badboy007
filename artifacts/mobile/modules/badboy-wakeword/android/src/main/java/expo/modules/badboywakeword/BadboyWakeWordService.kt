@@ -48,10 +48,10 @@ class BadboyWakeWordService : Service() {
    val saved=CombinedServiceState.load(this)
    if(action==ACTION_STOP_TERMINAL||action==ACTION_STOP_WAKE||action==ACTION_STOP_ALL){
     val updated=NotificationState.afterStopAction(saved,action)
-    val userStoppedWake=when(action){
-     ACTION_STOP_WAKE,ACTION_STOP_ALL->true
-     else->CombinedServiceState.isUserStoppedWake(this)
-    }
+    // Preserve the persisted explicit-stop latch: ServiceActionReceiver sets it
+    // for notification Mic Exit / Stop All, while a JS wake stop (settings
+    // toggle or voice handoff) must never be recorded as a user Mic Exit.
+    val userStoppedWake=CombinedServiceState.isUserStoppedWake(this)
     CombinedServiceState.save(this,updated,userStoppedWake=userStoppedWake)
     if(action!=ACTION_STOP_TERMINAL)stopWakeWorker()
     BadboyWakeWordBridge.terminalUpdated(updated,userStoppedWake)

@@ -18,11 +18,10 @@ class ServiceActionReceiver : BroadcastReceiver() {
     val updated = NotificationState.afterStopAction(saved, action)
     // Mic Exit / Stop All are explicit user stops; any other action keeps the
     // previously recorded value.
-    val userStoppedWake = when (action) {
-      BadboyWakeWordService.ACTION_STOP_WAKE,
-      BadboyWakeWordService.ACTION_STOP_ALL -> true
-      else -> CombinedServiceState.isUserStoppedWake(appContext)
-    }
+    val userStoppedWake = NotificationState.nextUserStoppedWake(
+      CombinedServiceState.isUserStoppedWake(appContext),
+      action,
+    )
     CombinedServiceState.save(appContext, updated, userStoppedWake = userStoppedWake)
     BadboyWakeWordBridge.terminalUpdated(updated, userStoppedWake)
 
