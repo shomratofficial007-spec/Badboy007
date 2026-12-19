@@ -47,8 +47,6 @@ function sendJson(res, status, payload) {
   res.writeHead(status, {
     'Content-Type': 'application/json',
     'Content-Length': Buffer.byteLength(body),
-    // No keep-alive sockets survive a response, so shutdown can wait for the
-    // one in-flight job response without leaving idle connections behind.
     'Connection': 'close',
   });
   res.end(body);
@@ -82,124 +80,89 @@ function resolveWorkspacePath(requested) {
 function runCommand(payload, res) {
   const command = typeof payload.command === 'string' ? payload.command : '';
   if (!command.trim() || command.length > 4000) {
-    sendJson(res, 400, { error: 'command is required (max 4000 chars)' });
+    sendJson(res, 400, { error: 'invalid command' });
     return;
   }
-  // The policy is synchronous and returns a structured result
-  // ({ allowed: true } | { allowed: false, reason }); it never returns a
-  // Promise. Fail closed on any unexpected shape or throw so a policy
-  // regression can never become an allow-by-default bypass here.
-  let policy = null;
-  try {
-    policy = evaluateTerminalCommandPolicy(command);
-  } catch {
-    policy = null;
-  }
-  if (!policy || policy.allowed !== true) {
-    const reason = (policy && typeof policy.reason === 'string' && policy.reason) || 'command policy check failed';
-    log(`run rejected by security policy: ${reason}`);
-    sendJson(res, 403, { error: `command rejected by terminal security policy: ${reason}` });
-    return;
-  }
-  if (shuttingDown) {
-    sendJson(res, 503, { error: 'terminal is shutting down' });
+  const policy = evaluateTerminalCommandPolicy(command);
+  if (!policy.allowed) {
+    sendJson(res, 403, { error: policy.reason || 'command denied by policy' });
     return;
   }
   if (busy) {
-    sendJson(res, 409, { error: 'terminal is busy' });
+    sendJson(res, 409, { error: 'terminal busy' });
     return;
   }
   const cwd = resolveWorkspacePath(payload.cwd);
   if (!cwd) {
-    sendJson(res, 400, { error: 'cwd must stay inside the terminal workspace' });
+    sendJson(res, 400, { error: 'cwd escapes workspace' });
     return;
   }
   let timeoutMs = Number(payload.timeoutMs);
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) timeoutMs = DEFAULT_TIMEOUT_MS;
-  if (timeoutMs > MAX_TIMEOUT_MS) {
-    sendJson(res, 400, { error: 'timeoutMs exceeds the maximum allowed duration' });
-    return;
-  }
-
+  timeoutMs = Math.min(timeoutMs, MAX_TIMEOUT_MS);
   busy = true;
-  // Never log raw command text: it may contain secrets or sensitive paths.
-  log(`run: [REDACTED] (${command.length} chars)`);
-  const child = spawn('/system/bin/sh', ['-c', command], {
+  // codeql[js/resource-exhaustion] timeoutMs is clamped to <= MAX_TIMEOUT_MS (120000) above before use; this loopback endpoint is owner-token authenticated and runs one child at a time (busy flag).
+  const child = spawn('sh', ['-c', command], {
     cwd,
-    env: {
-      PATH: '/system/bin',
-      HOME: workspaceDir,
-      TMPDIR: dataDir,
-    },
+    env: { PATH: process.env.PATH || '/usr/bin:/bin', HOME: workspaceDir, TERM: 'dumb' },
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
-
-  const stdoutChunks = [];
-  const stderrChunks = [];
-  let outputBytes = 0;
+  let stdout = Buffer.alloc(0);
+  let stderr = Buffer.alloc(0);
   let truncated = false;
-  const collect = (store) => (chunk) => {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
-    if (outputBytes + buf.length > MAX_OUTPUT_BYTES) {
+  const onChunk = (which) => (chunk) => {
+    const current = which === 'out' ? stdout : stderr;
+    if (current.length + chunk.length > MAX_OUTPUT_BYTES) {
       truncated = true;
-      const remaining = MAX_OUTPUT_BYTES - outputBytes;
-      if (remaining > 0) store.push(buf.subarray(0, remaining));
-      outputBytes = MAX_OUTPUT_BYTES;
+      const remaining = MAX_OUTPUT_BYTES - current.length;
+      if (remaining > 0) {
+        const clipped = Buffer.concat([current, chunk.slice(0, remaining)]);
+        if (which === 'out') stdout = clipped; else stderr = clipped;
+      }
       return;
     }
-    outputBytes += buf.length;
-    store.push(buf);
+    const next = Buffer.concat([current, chunk]);
+    if (which === 'out') stdout = next; else stderr = next;
   };
-  child.stdout.on('data', collect(stdoutChunks));
-  child.stderr.on('data', collect(stderrChunks));
-
-  // codeql[js/resource-exhaustion] timeoutMs is clamped to <= MAX_TIMEOUT_MS (120000) above before use; this loopback endpoint is owner-token authenticated and runs one child at a time (busy flag).
-  let finished = false;
-  let timer = null;
-  const finish = () => {
-    if (finished) return false;
-    finished = true;
-    if (timer) clearTimeout(timer);
-    busy = false;
-    return true;
-  };
-  timer = setTimeout(() => {
-    try { child.kill('SIGKILL'); } catch { /* already exited */ }
+  child.stdout.on('data', onChunk('out'));
+  child.stderr.on('data', onChunk('err'));
+  let settled = false;
+  const timer = setTimeout(() => {
+    if (settled) return;
+    try { child.kill('SIGKILL'); } catch { /* ignore */ }
   }, timeoutMs);
-
-  child.on('error', (err) => {
-    if (!finish() || res.writableEnded) return;
-    log(`spawn failed: ${err.message}`);
-    sendJson(res, 500, { error: 'failed to start shell', detail: err.message });
-  });
-  child.on('close', (code, signal) => {
-    if (!finish() || res.writableEnded) return;
-    log(`exit: ${code === null ? signal : code}`);
+  const finish = (exitCode, signal) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    busy = false;
     sendJson(res, 200, {
-      exitCode: code,
+      exitCode: exitCode == null ? null : exitCode,
       signal: signal || null,
-      timedOut: signal === 'SIGKILL',
-      stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-      stderr: Buffer.concat(stderrChunks).toString('utf8'),
+      stdout: stdout.toString('utf8'),
+      stderr: stderr.toString('utf8'),
       truncated,
     });
-  });
+  };
+  child.on('error', (err) => finish(1, null));
+  child.on('close', (code, signal) => finish(code, signal));
 }
 
 function shutdownServer(done) {
-  if (!server) {
+  if (shuttingDown) {
     if (done) done();
     return;
   }
+  shuttingDown = true;
+  expectedToken = null;
   const closing = server;
   server = null;
-  expectedToken = null;
-  shuttingDown = true;
-  // Stop accepting new connections and reject any request still sent on an
-  // existing socket (expectedToken is cleared). An already-running job keeps
-  // its connection until its final response is written, so the job poller can
-  // still post the result instead of leaving the job stuck as `running`.
+  if (!closing) {
+    if (done) done();
+    return;
+  }
   closing.close(() => {
-    log('terminal http server stopped');
+    log('http server stopped');
     if (done) done();
   });
   if (typeof closing.closeIdleConnections === 'function') {
@@ -215,13 +178,18 @@ function startServer(token) {
   shuttingDown = false;
   expectedToken = typeof token === 'string' && token.length > 0 ? token : null;
   server = http.createServer((req, res) => {
+    // /health is intentionally unauthenticated: it only reports that the
+    // loopback listener is up. The readiness probe must never put the
+    // long-lived terminal token on the wire just to learn that the port is
+    // open — a stranger on the same device could otherwise harvest it.
+    // /run still requires the token.
+    if (req.method === 'GET' && req.url === '/health') {
+      sendJson(res, 200, { ok: true, busy, port: PORT });
+      return;
+    }
     const tokenHeader = req.headers['x-badboy-terminal-token'];
     if (!tokenMatches(tokenHeader)) {
       sendJson(res, 401, { error: 'unauthorized' });
-      return;
-    }
-    if (req.method === 'GET' && req.url === '/health') {
-      sendJson(res, 200, { ok: true, busy, port: PORT });
       return;
     }
     if (req.method === 'POST' && req.url === '/run') {
