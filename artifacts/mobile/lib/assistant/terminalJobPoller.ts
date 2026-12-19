@@ -78,19 +78,22 @@ export async function pollTerminalJobOnce(
     }
     const job = await dependencies.fetchNextJob();
     if (!job) return 'idle';
-    dependencies.onLog?.(`claimed terminal job ${job.id}: ${job.command}`);
+    // Never log raw AI command text: it can contain secrets or tokens.
+    dependencies.onLog?.(`claimed terminal job ${job.id}: [REDACTED]`);
     try {
       const result = await dependencies.runLocalCommand(job, token);
       await dependencies.postJobResult(job.id, result);
-      dependencies.onLog?.(`posted terminal job ${job.id} result (exit ${result.exitCode})`);
+      dependencies.onLog?.(`terminal job ${job.id} finished (exit ${result.exitCode})`);
       return 'ran';
     } catch (error) {
       // The job was already claimed as `running`; without a final result it
       // would stay stuck. Post a failure result so the queue can move on.
+      // The command never produced an exit code, so report null instead of
+      // pretending it ran and exited non-zero.
       const message = error instanceof Error ? error.message : String(error);
-      dependencies.onLog?.(`terminal job ${job.id} failed: ${message}`);
+      dependencies.onLog?.(`terminal job ${job.id} local terminal request failed: ${message}`);
       await dependencies.postJobResult(job.id, {
-        exitCode: 1,
+        exitCode: null,
         stdout: '',
         stderr: message,
         truncated: false,
