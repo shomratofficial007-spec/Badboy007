@@ -16,11 +16,16 @@ name: Cloudflare PR Preview Deploy
 # receive repository secrets) the jobs are skipped cleanly instead of failing.
 # The preview token can edit the whole preview account, so it is only
 # released to PRs a maintainer has reviewed and labeled `preview`: an
-# unlabeled same-repo PR runs no Cloudflare step at all, and a labeled PR
-# keeps its label when closed, so cleanup below still runs for it.
+# unlabeled same-repo PR runs no Cloudflare step at all. The label approval
+# is also bound to the head commit — a push made after the label was applied
+# is not deployed until a maintainer re-labels, so unreviewed commits never
+# ride an earlier approval. Cleanup on close is NOT label-gated: preview
+# resources are named by PR number and the cleanup deletes only that PR's
+# resources (absent resources are a successful no-op), even if the label
+# was removed before closing.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, closed]
+    types: [opened, synchronize, reopened, labeled, closed]
     branches:
       - main
 
@@ -37,6 +42,7 @@ jobs:
     name: Deploy Badboy PR test preview
     if: >-
       github.event.action != 'closed' &&
+      (github.event.action != 'labeled' || github.event.label.name == 'preview') &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       contains(github.event.pull_request.labels.*.name, 'preview')
     runs-on: ubuntu-latest
@@ -44,8 +50,44 @@ jobs:
       contents: read
       pull-requests: write
     steps:
+      # The `preview` label approves the head commit that existed when a
+      # maintainer applied it. If a later push landed after that approval,
+      # skip this run until the label is re-applied (remove + re-add).
+      - name: Verify preview label approval covers the head commit
+        id: approval
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const issueNumber = context.payload.pull_request.number;
+            const headSha = context.payload.pull_request.head.sha;
+            const events = await github.paginate(github.rest.issues.listEvents, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issueNumber,
+              per_page: 100,
+            });
+            const approvals = events.filter((event) => event.event === 'labeled' && event.label?.name === 'preview');
+            if (approvals.length === 0) {
+              core.setOutput('approved', 'false');
+              core.info('No preview label approval recorded; skipping preview deploy.');
+              return;
+            }
+            const approvedAt = new Date(approvals.at(-1).created_at).getTime();
+            const head = await github.rest.repos.getCommit({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              ref: headSha,
+            });
+            const committedAt = new Date(head.data.commit.committer.date).getTime();
+            const approved = approvedAt >= committedAt;
+            core.setOutput('approved', String(approved));
+            if (!approved) {
+              core.info('Head commit is newer than the preview label approval; re-apply the label after review to deploy.');
+            }
+
       - name: Check preview credentials
         id: creds
+        if: steps.approval.outputs.approved == 'true'
         env:
           CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
           CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
@@ -386,8 +428,7 @@ jobs:
     name: Cleanup Badboy PR test preview
     if: >-
       github.event.action == 'closed' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      contains(github.event.pull_request.labels.*.name, 'preview')
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     # Cleanup only uses the Cloudflare API token; it never needs GitHub write
     # scopes, so drop the workflow-level pull-requests: write grant here.

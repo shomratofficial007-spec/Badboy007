@@ -91,7 +91,46 @@ export async function pollTerminalJobOnce(
     // command as failed: re-post the SAME result, and treat the server's
     // "already finished" (409) reply as success because an earlier POST
     // evidently landed and its stored result is final.
-    const postResultWithRetry = async (result: TerminalRunResult): Promise<void> => {
+    // The Worker rejects JSON bodies over 200,000 chars (413) before the
+    // job is finalized, and escaping can expand output several-fold, so
+    // bound the encoded result BEFORE the first POST: cap each output
+    // field at the server's per-field limit and shrink the larger field
+    // until the encoded payload fits, marking the result truncated while
+    // keeping the real exit code. Retries then re-post this same bounded
+    // result instead of an eternally rejected oversized one.
+    const MAX_RESULT_JSON_CHARS = 190_000;
+    const MAX_OUTPUT_FIELD_CHARS = 70_000;
+    const boundResultForPost = (input: TerminalRunResult): TerminalRunResult => {
+      const bounded: TerminalRunResult = { ...input };
+      let truncated = bounded.truncated;
+      if (bounded.stdout.length > MAX_OUTPUT_FIELD_CHARS) {
+        bounded.stdout = bounded.stdout.slice(0, MAX_OUTPUT_FIELD_CHARS);
+        truncated = true;
+      }
+      if (bounded.stderr.length > MAX_OUTPUT_FIELD_CHARS) {
+        bounded.stderr = bounded.stderr.slice(0, MAX_OUTPUT_FIELD_CHARS);
+        truncated = true;
+      }
+      const encodedLength = () => JSON.stringify({
+        exitCode: bounded.exitCode,
+        signal: bounded.signal ?? null,
+        stdout: bounded.stdout,
+        stderr: bounded.stderr,
+        truncated,
+      }).length;
+      while (encodedLength() > MAX_RESULT_JSON_CHARS && (bounded.stdout.length > 0 || bounded.stderr.length > 0)) {
+        if (bounded.stdout.length >= bounded.stderr.length && bounded.stdout.length > 0) {
+          bounded.stdout = bounded.stdout.slice(0, Math.floor(bounded.stdout.length / 2));
+        } else {
+          bounded.stderr = bounded.stderr.slice(0, Math.floor(bounded.stderr.length / 2));
+        }
+        truncated = true;
+      }
+      bounded.truncated = truncated;
+      return bounded;
+    };
+    const postResultWithRetry = async (rawResult: TerminalRunResult): Promise<void> => {
+      const result = boundResultForPost(rawResult);
       const maxAttempts = Math.max(1, dependencies.maxPostAttempts ?? 3);
       for (let attempt = 1; ; attempt += 1) {
         try {
