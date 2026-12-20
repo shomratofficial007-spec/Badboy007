@@ -117,15 +117,27 @@ describe('CapabilitiesScreen', () => {
     await waitFor(() => expect(capabilityClient.run).toHaveBeenCalledWith('c4', { url: 'https://example.com/docs', task: 'summarize' }, false));
   });
 
-  it('requires Owner approval for connected MCP tools and passes the chosen mcpTool', async () => {
+  it('requires Owner approval for connected MCP tools and passes the chosen mcpTool with JSON arguments', async () => {
     jest.mocked(capabilityClient.list).mockResolvedValue([connected] as never);
     await render(<CapabilitiesScreen />);
     await fireEvent.press(screen.getByLabelText('Run GitHub MCP'));
     await fireEvent.press(screen.getByLabelText('টুল create_issue'));
+    await fireEvent.changeText(screen.getByLabelText('MCP arguments (JSON)'), '{"title":"Bug"}');
     await fireEvent.press(screen.getByLabelText('চালান নিশ্চিত করুন'));
     expect(capabilityClient.run).not.toHaveBeenCalled();
     expect(screen.getByText('Owner নিশ্চয়ায়ন প্রয়োজন')).toBeOnTheScreen();
     await fireEvent.press(screen.getByLabelText('নিশ্চয়ায়ন করে চালান'));
-    await waitFor(() => expect(capabilityClient.run).toHaveBeenCalledWith('c3', {}, true, { mcpTool: 'create_issue' }));
+    await waitFor(() => expect(capabilityClient.run).toHaveBeenCalledWith('c3', {}, true, { mcpTool: 'create_issue', mcpArguments: { title: 'Bug' } }));
+  });
+
+  it('blocks invalid MCP argument JSON before any network call', async () => {
+    jest.mocked(capabilityClient.list).mockResolvedValue([connected] as never);
+    await render(<CapabilitiesScreen />);
+    await fireEvent.press(screen.getByLabelText('Run GitHub MCP'));
+    await fireEvent.changeText(screen.getByLabelText('MCP arguments (JSON)'), '{oops');
+    await fireEvent.press(screen.getByLabelText('চালান নিশ্চিত করুন'));
+    expect(screen.getByText(/Arguments বৈধ JSON/)).toBeOnTheScreen();
+    expect(capabilityClient.run).not.toHaveBeenCalled();
+    expect(screen.queryByText('Owner নিশ্চয়ায়ন প্রয়োজন')).toBeNull();
   });
 });

@@ -1029,6 +1029,14 @@ export async function handleCapabilityRequest(
         if (mcpToolRequiresApproval(body.mcpTool) && !approved) {
           return json({ code: "APPROVAL_REQUIRED", error: "এই MCP টুলে পার্শ্বপ্রতিক্রিয়া থাকতে পারে — Owner নিশ্চয়ায়ন প্রয়োজন।", requiresApproval: true }, 403);
         }
+        if (body.mcpArguments !== undefined) {
+          if (!body.mcpArguments || typeof body.mcpArguments !== "object" || Array.isArray(body.mcpArguments)) {
+            return json({ code: "INVALID_ARGUMENTS", error: "mcpArguments must be a JSON object." }, 400);
+          }
+          if (new TextEncoder().encode(JSON.stringify(body.mcpArguments)).byteLength > 16_384) {
+            return json({ code: "INVALID_ARGUMENTS", error: "mcpArguments must be 16 KB or smaller." }, 400);
+          }
+        }
         const client = new McpClient(spec.endpoint, fetcher, typeof body.authToken === "string" ? body.authToken : undefined);
         await client.initialize();
         const toolArgs = (body.mcpArguments && typeof body.mcpArguments === "object" && !Array.isArray(body.mcpArguments))

@@ -55,6 +55,47 @@ export interface ResolveIntentOptions {
 
 export interface RunCapabilityOptions {
   mcpTool?: string;
+  /** Tool arguments for a connected MCP tool (never persisted server-side). */
+  mcpArguments?: Record<string, unknown>;
+}
+
+/** Hard cap mirroring the Worker so an oversized argument blob is rejected early. */
+export const MAX_MCP_ARGUMENTS_BYTES = 16_384;
+
+/** UTF-8 byte length without relying on TextEncoder (missing on some Android 7 runtimes). */
+function utf8ByteLength(value: string): number {
+  let bytes = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) { bytes += 4; index += 1; }
+    else bytes += 3;
+  }
+  return bytes;
+}
+
+/**
+ * Parse the JSON arguments typed in the connected-tool run form. Empty input
+ * means "no arguments"; anything that is not a plain JSON object is rejected
+ * with a Bangla message before a network call is made.
+ */
+export function parseMcpArguments(text: string): Record<string, unknown> {
+  const raw = text.trim();
+  if (!raw) return {};
+  if (utf8ByteLength(raw) > MAX_MCP_ARGUMENTS_BYTES) {
+    throw new Error(`Arguments ${MAX_MCP_ARGUMENTS_BYTES} বাইটের বেশি হতে পারবে না।`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("Arguments বৈধ JSON হতে হবে।");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Arguments একটি JSON object ({...}) হতে হবে।");
+  }
+  return parsed as Record<string, unknown>;
 }
 
 export function createCapabilityClient(request: Requester = requestOwnerJson as Requester) {
@@ -75,6 +116,7 @@ export function createCapabilityClient(request: Requester = requestOwnerJson as 
         inputs,
         approved,
         ...(opts.mcpTool ? { mcpTool: opts.mcpTool } : {}),
+        ...(opts.mcpArguments ? { mcpArguments: opts.mcpArguments } : {}),
       });
     },
     async remove(id: string): Promise<void> {

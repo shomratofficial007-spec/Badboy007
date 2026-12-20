@@ -5,6 +5,7 @@ import {
   buildCapabilityInputs,
   capabilityRequiresApproval,
   createCapabilityClient,
+  parseMcpArguments,
   supportsCapabilitiesScreen,
   type CapabilityRecord,
 } from "./capabilities";
@@ -81,9 +82,21 @@ test("client forwards mcpEndpoint / openApiUrl on intent and mcpTool on run", as
   await client.resolveIntent("GitHub MCP কানেক্ট করে issues দেখো", { mcpEndpoint: "https://mcp.example.com/rpc" });
   await client.resolveIntent("Stripe plugin যোগ করে charges দেখো", { openApiUrl: "https://api.example.com/openapi.json" });
   await client.run("c3", {}, true, { mcpTool: "create_issue" });
+  await client.run("c3", {}, true, { mcpTool: "create_issue", mcpArguments: { title: "x" } });
   assert.deepEqual(calls[0].body, { text: "GitHub MCP কানেক্ট করে issues দেখো", mcpEndpoint: "https://mcp.example.com/rpc" });
   assert.deepEqual(calls[1].body, { text: "Stripe plugin যোগ করে charges দেখো", openApiUrl: "https://api.example.com/openapi.json" });
   assert.deepEqual(calls[2].body, { inputs: {}, approved: true, mcpTool: "create_issue" });
+  assert.deepEqual(calls[3].body, { inputs: {}, approved: true, mcpTool: "create_issue", mcpArguments: { title: "x" } });
+});
+
+test("MCP argument form parses a JSON object and rejects invalid or oversized input", () => {
+  assert.deepEqual(parseMcpArguments(""), {});
+  assert.deepEqual(parseMcpArguments("   "), {});
+  assert.deepEqual(parseMcpArguments('{"title":"Bug","labels":["a"]}'), { title: "Bug", labels: ["a"] });
+  assert.throws(() => parseMcpArguments("{oops"), /বৈধ JSON/);
+  assert.throws(() => parseMcpArguments("[]"), /JSON object/);
+  assert.throws(() => parseMcpArguments("null"), /JSON object/);
+  assert.throws(() => parseMcpArguments(`{"blob":"${"x".repeat(20_000)}"}`), /16/);
 });
 
 test("run form converts declared inputs to typed values and rejects invalid ones", () => {

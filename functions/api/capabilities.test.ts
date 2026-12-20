@@ -206,7 +206,7 @@ test("calculator primitive is arithmetic-only (no expression evaluation)", async
 });
 
 /* ---------- MCP client against a mock server ---------- */
-function mockMcpFetch(state: { fail?: boolean; seenSession?: string | null; calls: string[] }): typeof fetch {
+function mockMcpFetch(state: { fail?: boolean; seenSession?: string | null; calls: string[]; lastArguments?: unknown }): typeof fetch {
   return (async (input: unknown, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body ?? "{}")) as { method?: string; id?: number; params?: { name?: string } };
     state.calls.push(body.method ?? "");
@@ -224,6 +224,7 @@ function mockMcpFetch(state: { fail?: boolean; seenSession?: string | null; call
       return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "search", description: "search things" }] } }), { headers: { "content-type": "application/json" } });
     }
     if (body.method === "tools/call") {
+      state.lastArguments = (body.params as { arguments?: unknown } | undefined)?.arguments;
       return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: "found 3" }] } }), { headers: { "content-type": "application/json" } });
     }
     return new Response(null, { status: 202 });
@@ -527,6 +528,35 @@ test("connected capability run rejects unregistered tools and runs approved tool
   assert.equal(body.label, "Connected (আসল MCP)");
   assert.match(body.output, /UNTRUSTED_DATA/);
   assert.equal(db.rows[0].last_used_at !== null, true);
+});
+
+test("connected run forwards mcpArguments and rejects invalid or oversized argument payloads", async () => {
+  const db = new MemoryDb();
+  const state = { calls: [] as string[], seenSession: null as string | null, lastArguments: undefined as unknown };
+  const connected = await saveCapability(db, "owner-a", "Search MCP", "connected", {
+    endpoint: "https://mcp.example.com/rpc",
+    tools: [{ name: "search" }],
+  });
+  const path = `/api/capabilities/${connected.capability_id}/run`;
+  const post = (body: unknown) => new Request(`https://worker.example${path}`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+
+  const ok = await handleCapabilityRequest(
+    post({ mcpTool: "search", mcpArguments: { q: "badboy" } }), path, { AGENT_DB: db }, "owner-a", mockMcpFetch(state),
+  );
+  assert.equal(ok.status, 200);
+  assert.deepEqual(state.lastArguments, { q: "badboy" });
+
+  for (const bad of [[], "text", { blob: "x".repeat(20_000) }]) {
+    const before = state.calls.length;
+    const res = await handleCapabilityRequest(
+      post({ mcpTool: "search", mcpArguments: bad }), path, { AGENT_DB: db }, "owner-a", mockMcpFetch(state),
+    );
+    assert.equal(res.status, 400, JSON.stringify(bad).slice(0, 40));
+    assert.equal(((await res.json()) as { code: string }).code, "INVALID_ARGUMENTS");
+    assert.equal(state.calls.length, before);
+  }
 });
 
 test("handler rejects a blank owner identity", async () => {

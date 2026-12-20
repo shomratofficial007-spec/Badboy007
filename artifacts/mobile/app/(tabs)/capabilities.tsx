@@ -8,6 +8,7 @@ import {
   buildCapabilityInputs,
   capabilityClient,
   capabilityRequiresApproval,
+  parseMcpArguments,
   supportsCapabilitiesScreen,
   type CapabilityRecord,
   type ResolveIntentOptions,
@@ -17,6 +18,7 @@ interface PendingApproval {
   capability: CapabilityRecord;
   inputs: Record<string, unknown>;
   mcpTool?: string;
+  mcpArguments?: Record<string, unknown>;
 }
 
 export default function CapabilitiesScreen() {
@@ -33,6 +35,7 @@ export default function CapabilitiesScreen() {
   const [runTarget, setRunTarget] = useState<CapabilityRecord | null>(null);
   const [runValues, setRunValues] = useState<Record<string, string>>({});
   const [runTool, setRunTool] = useState("");
+  const [runArguments, setRunArguments] = useState("{}");
   const [runError, setRunError] = useState<string | null>(null);
   const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
 
@@ -71,11 +74,11 @@ export default function CapabilitiesScreen() {
     } finally { setBusyId(null); }
   };
 
-  const executeRun = async (capability: CapabilityRecord, inputs: Record<string, unknown>, approved: boolean, mcpTool?: string) => {
+  const executeRun = async (capability: CapabilityRecord, inputs: Record<string, unknown>, approved: boolean, mcpTool?: string, mcpArguments?: Record<string, unknown>) => {
     setBusyId(capability.id); setError(null); setNotice(null);
     try {
       if (mcpTool) {
-        await capabilityClient.run(capability.id, inputs, approved, { mcpTool });
+        await capabilityClient.run(capability.id, inputs, approved, { mcpTool, ...(mcpArguments ? { mcpArguments } : {}) });
       } else {
         await capabilityClient.run(capability.id, inputs, approved);
       }
@@ -86,13 +89,13 @@ export default function CapabilitiesScreen() {
     } finally { setBusyId(null); }
   };
 
-  const requestRun = (capability: CapabilityRecord, inputs: Record<string, unknown>, mcpTool?: string) => {
+  const requestRun = (capability: CapabilityRecord, inputs: Record<string, unknown>, mcpTool?: string, mcpArguments?: Record<string, unknown>) => {
     const needsApproval = capability.sourceType === "connected" || capabilityRequiresApproval(capability);
     if (needsApproval) {
-      setPendingApproval({ capability, inputs, ...(mcpTool ? { mcpTool } : {}) });
+      setPendingApproval({ capability, inputs, ...(mcpTool ? { mcpTool } : {}), ...(mcpArguments ? { mcpArguments } : {}) });
       return;
     }
-    void executeRun(capability, inputs, false, mcpTool);
+    void executeRun(capability, inputs, false, mcpTool, mcpArguments);
   };
 
   const onRunPress = (capability: CapabilityRecord) => {
@@ -104,6 +107,7 @@ export default function CapabilitiesScreen() {
         return;
       }
       setRunTool(tools[0].name);
+      setRunArguments("{}");
       setRunValues({});
       setRunTarget(capability);
       return;
@@ -121,10 +125,11 @@ export default function CapabilitiesScreen() {
     try {
       if (runTarget.sourceType === "connected") {
         if (!runTool) throw new Error("MCP টুল নির্বাচন করুন।");
+        const args = parseMcpArguments(runArguments);
         const target = runTarget;
         const tool = runTool;
         setRunTarget(null);
-        requestRun(target, {}, tool);
+        requestRun(target, {}, tool, args);
         return;
       }
       const inputs = buildCapabilityInputs(runTarget, runValues);
@@ -248,6 +253,17 @@ export default function CapabilitiesScreen() {
                     {tool.description ? <Text style={[styles.meta, { color: colors.mutedForeground }]}>{tool.description}</Text> : null}
                   </Pressable>
                 ))}
+                <TextInput
+                  value={runArguments}
+                  onChangeText={setRunArguments}
+                  placeholder='Tool arguments (JSON object), যেমন {"title": "Bug"}'
+                  placeholderTextColor={colors.mutedForeground}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  multiline
+                  style={[styles.input, { color: colors.foreground, borderColor: colors.border, minHeight: 72, textAlignVertical: "top" }]}
+                  accessibilityLabel="MCP arguments (JSON)"
+                />
               </View>
             ) : (
               <ScrollView style={{ maxHeight: 280 }} contentContainerStyle={{ gap: 8 }}>
@@ -291,7 +307,7 @@ export default function CapabilitiesScreen() {
                 <Text style={[styles.smallButtonText, { color: colors.foreground }]}>বাতিল</Text>
               </Pressable>
               <Pressable
-                onPress={() => { const target = pendingApproval; setPendingApproval(null); if (target) void executeRun(target.capability, target.inputs, true, target.mcpTool); }}
+                onPress={() => { const target = pendingApproval; setPendingApproval(null); if (target) void executeRun(target.capability, target.inputs, true, target.mcpTool, target.mcpArguments); }}
                 style={[styles.smallButton, { backgroundColor: colors.primary }]}
                 accessibilityLabel="নিশ্চয়ায়ন করে চালান"
               >
