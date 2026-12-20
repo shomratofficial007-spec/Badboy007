@@ -76,6 +76,7 @@ function harness(platformOS = 'android', available = true, microphoneGranted = t
     getStatus: async () => { calls.push({ method: 'getStatus' }); return listening; },
     start: async (options?: { threshold?: number }) => { calls.push({ method: 'start', value: options }); return listening; },
     stop: async () => { calls.push({ method: 'stop' }); return stopped; },
+    clearUserStoppedWake: async () => { calls.push({ method: 'clearUserStoppedWake' }); return listening; },
   };
   const bridge = createWakeWordBridge({
     platformOS: () => platformOS,
@@ -113,6 +114,18 @@ test('wake-word start requests microphone permission before native capture', asy
   const status = await granted.bridge.startOfflineWakeWord(0.7);
   assert.equal(status.state, 'listening');
   assert.deepEqual(granted.calls.find((call) => call.method === 'start')?.value, { threshold: 0.7 });
+});
+
+test('clearOfflineWakeWordUserStop clears the Mic Exit latch via native without starting capture', async () => {
+  const { bridge, calls } = harness('android', true, true);
+  assert.equal(await bridge.clearOfflineWakeWordUserStop(), true);
+  assert.equal(calls.some((call) => call.method === 'clearUserStoppedWake'), true);
+  assert.equal(calls.some((call) => call.method === 'start'), false);
+});
+
+test('clearOfflineWakeWordUserStop fails closed on unsupported platforms and missing native builds', async () => {
+  assert.equal(await harness('ios').bridge.clearOfflineWakeWordUserStop(), false);
+  assert.equal(await harness('android', false).bridge.clearOfflineWakeWordUserStop(), false);
 });
 
 test('unsupported platform returns safe status and no-op subscription', async () => {

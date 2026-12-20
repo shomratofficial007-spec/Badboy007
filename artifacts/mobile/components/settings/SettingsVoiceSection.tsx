@@ -8,6 +8,7 @@ import {
   runVoiceSelfTest,
   type VoiceSelfTestStatus,
 } from '@/lib/assistant/voiceSelfTest';
+import { clearOfflineWakeWordUserStop } from '@/lib/assistant/wakeWord';
 import type { AssistantSettings } from '@/lib/assistant/types';
 
 import type { SettingsAiColors } from './SettingsAiSection';
@@ -80,7 +81,17 @@ export function SettingsVoiceSection({
         <SettingSwitch colors={colors} title="Voice Output" subtitle="Badboy-এর উত্তর TTS দিয়ে পড়ে শোনানো এবং Play/Stop নিয়ন্ত্রণ।" value={settings.voiceOutputEnabled} onValueChange={(value) => updateSettings({ voiceOutputEnabled: value })} />
         <SettingSwitch colors={colors} title="Auto Speak Replies" subtitle="নতুন AI উত্তর এলে নিজে থেকে পড়ে শোনাবে।" value={settings.autoSpeakReplies} onValueChange={(value) => updateSettings({ autoSpeakReplies: value })} />
         <SettingSwitch colors={colors} title="Auto Submit Voice Input" subtitle="Hey Badboy wake-word turns auto-send করবে। Manual mic সবসময় editable draft; Live Voice Conversation turns auto-send করে." value={settings.autoSubmitVoice} onValueChange={(value) => updateSettings({ autoSubmitVoice: value })} />
-        <SettingSwitch colors={colors} title="Hey Badboy Wake Word" subtitle="সম্মতি ও microphone permission থাকলে Android-এ wake-word listener চালু রাখবে।" value={settings.wakeWordEnabled} onValueChange={(value) => updateSettings({ wakeWordEnabled: value })} />
+        <SettingSwitch colors={colors} title="Hey Badboy Wake Word" subtitle="সম্মতি ও microphone permission থাকলে Android-এ wake-word listener চালু রাখবে।" value={settings.wakeWordEnabled} onValueChange={(value) => {
+          if (!value) {
+            updateSettings({ wakeWordEnabled: false });
+            return;
+          }
+          // Explicit user enable is the only path that may clear the
+          // notification Mic Exit latch; clear it BEFORE flipping the
+          // setting so the chat screen's first-mount check cannot race it
+          // and immediately re-disable wake word.
+          void clearOfflineWakeWordUserStop().catch(() => false).finally(() => updateSettings({ wakeWordEnabled: true }));
+        }} />
         <View style={[styles.rule, { backgroundColor: colors.border }]} />
         <Text style={[styles.label, { color: colors.foreground, marginBottom: 8 }]}>ভাষা নির্বাচন · Language</Text>
         <TextInput value={languageSearch} onChangeText={onChangeLanguageSearch} placeholder="ভাষা খুঁজুন / Search language..." placeholderTextColor={colors.mutedForeground} style={[styles.input, { color: colors.foreground, borderColor: colors.input }]} accessibilityLabel="ভাষা খুঁজুন" />

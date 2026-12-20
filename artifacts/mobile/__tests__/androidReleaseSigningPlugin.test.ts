@@ -29,27 +29,53 @@ const buildGradleTemplate = `android {
 }
 `;
 
-test("injectReleaseSigning adds an env-driven release signingConfig", () => {
+test("injectReleaseSigning adds a build-time-conditional env-driven release signingConfig", () => {
   const updated = withAndroidReleaseSigning.injectReleaseSigning(buildGradleTemplate);
   assert.match(
     updated,
-    /signingConfigs\s*\{[\s\S]*?release\s*\{[\s\S]*?storeFile file\(System\.getenv\("ANDROID_KEYSTORE_PATH"\)\)[\s\S]*?storePassword System\.getenv\("ANDROID_KEYSTORE_PASSWORD"\)[\s\S]*?keyAlias System\.getenv\("ANDROID_KEY_ALIAS"\)[\s\S]*?keyPassword System\.getenv\("ANDROID_KEY_PASSWORD"\)/
+    /signingConfigs\s*\{[\s\S]*?release\s*\{[\s\S]*?def releaseKeystorePath = System\.getenv\("ANDROID_KEYSTORE_PATH"\)[\s\S]*?if \(releaseKeystorePath\) \{[\s\S]*?storeFile file\(releaseKeystorePath\)[\s\S]*?storePassword System\.getenv\("ANDROID_KEYSTORE_PASSWORD"\)[\s\S]*?keyAlias System\.getenv\("ANDROID_KEY_ALIAS"\)[\s\S]*?keyPassword System\.getenv\("ANDROID_KEY_PASSWORD"\)/
   );
   const releaseConfigStart = updated.indexOf("release {");
   const releaseConfig = updated.slice(releaseConfigStart, updated.indexOf("debug {", releaseConfigStart));
   assert.doesNotMatch(releaseConfig, /storePassword\s+'/);
 });
 
-test("injectReleaseSigning points only buildTypes.release at the release key", () => {
+test("injectReleaseSigning makes buildTypes.release fall back to debug signing without a keystore", () => {
   const updated = withAndroidReleaseSigning.injectReleaseSigning(buildGradleTemplate);
   const releaseBuildType = updated.slice(updated.lastIndexOf("release {"));
-  assert.match(releaseBuildType, /signingConfig signingConfigs\.release/);
-  assert.doesNotMatch(releaseBuildType, /signingConfig signingConfigs\.debug/);
+  assert.match(
+    releaseBuildType,
+    /signingConfig\(System\.getenv\("ANDROID_KEYSTORE_PATH"\) \? signingConfigs\.release : signingConfigs\.debug\)/
+  );
+  assert.doesNotMatch(releaseBuildType, /signingConfig signingConfigs\.(?:release|debug)\s*\n/);
   const debugBuildType = updated.slice(
     updated.indexOf("debug {", updated.indexOf("buildTypes")),
     updated.indexOf("release {", updated.indexOf("buildTypes"))
   );
   assert.match(debugBuildType, /signingConfig signingConfigs\.debug/);
+});
+
+test("injectReleaseSigning migrates legacy unconditional signing from an older plugin version", () => {
+  const legacy = buildGradleTemplate
+    .replace(
+      "signingConfigs {",
+      `signingConfigs {
+        release {
+            storeFile file(System.getenv("ANDROID_KEYSTORE_PATH"))
+            storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            keyAlias System.getenv("ANDROID_KEY_ALIAS")
+            keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+        }`
+    )
+    .replace(
+      "signingConfig signingConfigs.debug\n            minifyEnabled",
+      "signingConfig signingConfigs.release\n            minifyEnabled"
+    );
+  const migrated = withAndroidReleaseSigning.injectReleaseSigning(legacy);
+  assert.match(migrated, /def releaseKeystorePath = System\.getenv\("ANDROID_KEYSTORE_PATH"\)/);
+  assert.match(migrated, /if \(releaseKeystorePath\) \{/);
+  assert.match(migrated, /\? signingConfigs\.release : signingConfigs\.debug\)/);
+  assert.equal(withAndroidReleaseSigning.injectReleaseSigning(migrated), migrated);
 });
 
 test("injectReleaseSigning is idempotent", () => {
@@ -72,12 +98,22 @@ test("injectReleaseSigning fails loudly when the Gradle template changes", () =>
   );
 });
 
-test("plugin is a no-op when no release keystore is configured", () => {
+test("plugin always registers the mod so keystore-less builds in a prebuilt project keep working", async () => {
   const previous = process.env.ANDROID_KEYSTORE_PATH;
   delete process.env.ANDROID_KEYSTORE_PATH;
   try {
     const config = { name: "badboy", slug: "badboy" };
-    assert.equal(withAndroidReleaseSigning(config), config);
+    const result = withAndroidReleaseSigning(config);
+    const mod = result.mods?.android?.appBuildGradle;
+    assert.equal(typeof mod, "function");
+    const patched = await mod({
+      modRequest: {},
+      modResults: { contents: buildGradleTemplate },
+    });
+    // Decision deferred to Gradle build time; nothing reads the keystore
+    // path unconditionally, so a keystore-less build falls back to debug.
+    assert.match(patched.modResults.contents, /def releaseKeystorePath = System\.getenv\("ANDROID_KEYSTORE_PATH"\)/);
+    assert.match(patched.modResults.contents, /\? signingConfigs\.release : signingConfigs\.debug\)/);
   } finally {
     if (previous !== undefined) process.env.ANDROID_KEYSTORE_PATH = previous;
   }
@@ -95,7 +131,7 @@ test("plugin registers the appBuildGradle mod when a release keystore is configu
       modRequest: {},
       modResults: { contents: buildGradleTemplate },
     });
-    assert.match(patched.modResults.contents, /signingConfig signingConfigs\.release/);
+    assert.match(patched.modResults.contents, /\? signingConfigs\.release : signingConfigs\.debug\)/);
   } finally {
     if (previous !== undefined) process.env.ANDROID_KEYSTORE_PATH = previous;
     else delete process.env.ANDROID_KEYSTORE_PATH;

@@ -35,9 +35,17 @@ describe("PR preview isolation", () => {
     expect(source).not.toContain("secrets.CLOUDFLARE_ACCOUNT_ID");
     expect(source).not.toContain("secrets.CLOUDFLARE_D1_DATABASE_ID");
     expect(source).toContain("persist-credentials: false");
-    const previewJob = source.slice(source.indexOf("  preview:"), source.indexOf("  cleanup:"));
+    const previewJob = source.slice(
+      source.indexOf("  deploy-preview:"),
+      source.indexOf("  publish-preview-link:"),
+    );
     expect(previewJob).toContain("contents: read");
-    expect(previewJob).toContain("pull-requests: write");
+    expect(previewJob).not.toContain("pull-requests: write");
+    const publishJob = source.slice(
+      source.indexOf("  publish-preview-link:"),
+      source.indexOf("  cleanup:"),
+    );
+    expect(publishJob).toContain("pull-requests: write");
   });
 
   it("skips fork PRs and never runs for cross-repository heads", () => {
@@ -108,6 +116,20 @@ describe("PR preview isolation", () => {
     expect(cleanup).toContain('api("DELETE", f"/workers/scripts/{worker_name}")');
     expect(cleanup).toContain('api("DELETE", f"/d1/database/{database_uuid}")');
     expect(cleanup).toContain("badboy-agent-db-pr-${{ github.event.pull_request.number }}");
+  });
+
+  it("skips redeploying the same revision and stale re-runs that would strand preview data", () => {
+    // Revision is the exact commit checkout builds (merge commit), so a
+    // moved base on the same head is a new revision, while a repeated
+    // approval event for the serving revision is a no-op.
+    expect(source).toContain("PREVIEW_REVISION: ${{ github.sha }}");
+    expect(source).toContain('"PREVIEW_REVISION": os.environ["PREVIEW_REVISION"]');
+    expect(source).toContain("steps.active-revision.outputs.already_deployed != 'true'");
+    // Stale-run guard: the active run_id is stored with the deploy; a
+    // re-run of an older run must not overwrite a newer preview.
+    expect(source).toContain('"PREVIEW_RUN_ID": os.environ["PREVIEW_RUN_ID"]');
+    expect(source).toContain("served_run_id > run_id");
+    expect(source).toContain("served == revision or served_run_id > run_id");
   });
 
   it("applies preview D1 migrations before deploy and uses the workspace-pinned wrangler", () => {

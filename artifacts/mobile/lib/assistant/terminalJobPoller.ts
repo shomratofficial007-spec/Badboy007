@@ -39,6 +39,11 @@ export interface TerminalJobPollerDependencies {
   isCancelled?: () => boolean;
   onLog?: (message: string) => void;
   intervalMs?: number;
+  // Delay between result-post retries (tests pass 0). A failed POST never
+  // turns a finished command into a failure result: the SAME result is
+  // re-posted, and a server "already finished" reply counts as success.
+  retryDelayMs?: number;
+  maxPostAttempts?: number;
 }
 
 export async function pollTerminalJobOnce(
@@ -80,11 +85,74 @@ export async function pollTerminalJobOnce(
     if (!job) return 'idle';
     // Never log raw AI command text: it can contain secrets or tokens.
     dependencies.onLog?.(`claimed terminal job ${job.id}: [REDACTED]`);
+    const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+    // Posting the result is a separate failure domain from running the
+    // command. A transient Worker failure must never rewrite a completed
+    // command as failed: re-post the SAME result, and treat the server's
+    // "already finished" (409) reply as success because an earlier POST
+    // evidently landed and its stored result is final.
+    // The Worker rejects JSON bodies over 200,000 chars (413) before the
+    // job is finalized, and escaping can expand output several-fold, so
+    // bound the encoded result BEFORE the first POST: cap each output
+    // field at the server's per-field limit and shrink the larger field
+    // until the encoded payload fits, marking the result truncated while
+    // keeping the real exit code. Retries then re-post this same bounded
+    // result instead of an eternally rejected oversized one.
+    // Measure the exact JSON that will be sent and allow everything the
+    // Worker accepts (200,000 chars); only beyond that is output cut.
+    const MAX_RESULT_JSON_CHARS = 200_000;
+    const MAX_OUTPUT_FIELD_CHARS = 70_000;
+    const boundResultForPost = (input: TerminalRunResult): TerminalRunResult => {
+      const bounded: TerminalRunResult = { ...input };
+      let truncated = bounded.truncated;
+      if (bounded.stdout.length > MAX_OUTPUT_FIELD_CHARS) {
+        bounded.stdout = bounded.stdout.slice(0, MAX_OUTPUT_FIELD_CHARS);
+        truncated = true;
+      }
+      if (bounded.stderr.length > MAX_OUTPUT_FIELD_CHARS) {
+        bounded.stderr = bounded.stderr.slice(0, MAX_OUTPUT_FIELD_CHARS);
+        truncated = true;
+      }
+      const encodedLength = () => JSON.stringify({
+        exitCode: bounded.exitCode,
+        signal: bounded.signal ?? null,
+        stdout: bounded.stdout,
+        stderr: bounded.stderr,
+        truncated,
+      }).length;
+      while (encodedLength() > MAX_RESULT_JSON_CHARS && (bounded.stdout.length > 0 || bounded.stderr.length > 0)) {
+        if (bounded.stdout.length >= bounded.stderr.length && bounded.stdout.length > 0) {
+          bounded.stdout = bounded.stdout.slice(0, Math.floor(bounded.stdout.length / 2));
+        } else {
+          bounded.stderr = bounded.stderr.slice(0, Math.floor(bounded.stderr.length / 2));
+        }
+        truncated = true;
+      }
+      bounded.truncated = truncated;
+      return bounded;
+    };
+    const postResultWithRetry = async (rawResult: TerminalRunResult): Promise<void> => {
+      const result = boundResultForPost(rawResult);
+      const maxAttempts = Math.max(1, dependencies.maxPostAttempts ?? 3);
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          await dependencies.postJobResult(job.id, result);
+          return;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (message.includes('already finished')) {
+            dependencies.onLog?.(`terminal job ${job.id} result already recorded server-side; keeping it`);
+            return;
+          }
+          if (attempt >= maxAttempts) throw error;
+          dependencies.onLog?.(`terminal job ${job.id} result post attempt ${attempt} failed (${message}); retrying same result`);
+          await sleep(dependencies.retryDelayMs ?? 250 * attempt);
+        }
+      }
+    };
+    let result: TerminalRunResult;
     try {
-      const result = await dependencies.runLocalCommand(job, token);
-      await dependencies.postJobResult(job.id, result);
-      dependencies.onLog?.(`terminal job ${job.id} finished (exit ${result.exitCode})`);
-      return 'ran';
+      result = await dependencies.runLocalCommand(job, token);
     } catch (error) {
       // The job was already claimed as `running`; without a final result it
       // would stay stuck. Post a failure result so the queue can move on.
@@ -92,7 +160,7 @@ export async function pollTerminalJobOnce(
       // pretending it ran and exited non-zero.
       const message = error instanceof Error ? error.message : String(error);
       dependencies.onLog?.(`terminal job ${job.id} local terminal request failed: ${message}`);
-      await dependencies.postJobResult(job.id, {
+      await postResultWithRetry({
         exitCode: null,
         stdout: '',
         stderr: message,
@@ -100,6 +168,15 @@ export async function pollTerminalJobOnce(
       });
       return 'error';
     }
+    try {
+      await postResultWithRetry(result);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      dependencies.onLog?.(`terminal job ${job.id} finished locally but its result could not be posted after retries: ${message}`);
+      return 'error';
+    }
+    dependencies.onLog?.(`terminal job ${job.id} finished (exit ${result.exitCode})`);
+    return 'ran';
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     dependencies.onLog?.(`terminal poller error: ${message}`);
