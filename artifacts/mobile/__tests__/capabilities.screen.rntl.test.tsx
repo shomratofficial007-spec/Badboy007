@@ -78,7 +78,7 @@ describe('CapabilitiesScreen', () => {
     await waitFor(() => expect(capabilityClient.run).toHaveBeenCalledWith('c1', {}, false));
 
     await fireEvent.press(screen.getByLabelText('Run Hook poster'));
-    expect(screen.getByText('Owner নিশ্চয়ায়ন প্রয়োজন')).toBeOnTheScreen();
+    expect(screen.getByText('Owner & user নিশ্চয়ায়ন প্রয়োজন')).toBeOnTheScreen();
     expect(capabilityClient.run).toHaveBeenCalledTimes(1);
     await fireEvent.press(screen.getByLabelText('নিশ্চয়ায়ন করে চালান'));
     await waitFor(() => expect(capabilityClient.run).toHaveBeenCalledWith('c2', {}, true));
@@ -125,7 +125,7 @@ describe('CapabilitiesScreen', () => {
     await fireEvent.changeText(screen.getByLabelText('MCP arguments (JSON)'), '{"title":"Bug"}');
     await fireEvent.press(screen.getByLabelText('চালান নিশ্চিত করুন'));
     expect(capabilityClient.run).not.toHaveBeenCalled();
-    expect(screen.getByText('Owner নিশ্চয়ায়ন প্রয়োজন')).toBeOnTheScreen();
+    expect(screen.getByText('Owner & user নিশ্চয়ায়ন প্রয়োজন')).toBeOnTheScreen();
     await fireEvent.press(screen.getByLabelText('নিশ্চয়ায়ন করে চালান'));
     await waitFor(() => expect(capabilityClient.run).toHaveBeenCalledWith('c3', {}, true, { mcpTool: 'create_issue', mcpArguments: { title: 'Bug' } }));
   });
@@ -138,6 +138,6 @@ describe('CapabilitiesScreen', () => {
     await fireEvent.press(screen.getByLabelText('চালান নিশ্চিত করুন'));
     expect(screen.getByText(/Arguments বৈধ JSON/)).toBeOnTheScreen();
     expect(capabilityClient.run).not.toHaveBeenCalled();
-    expect(screen.queryByText('Owner নিশ্চয়ায়ন প্রয়োজন')).toBeNull();
+    expect(screen.queryByText('Owner & user নিশ্চয়ায়ন প্রয়োজন')).toBeNull();
   });
 });

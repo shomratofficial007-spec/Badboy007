@@ -216,9 +216,9 @@ export default function CapabilitiesScreen() {
               <Text style={[styles.meta, { color: colors.primary }]}>{CAPABILITY_SOURCE_LABELS[capability.sourceType]}</Text>
               <Text style={[styles.meta, { color: colors.mutedForeground }]}>
                 {capability.sourceType === "connected"
-                  ? "MCP টুল কল Owner নিশ্চয়ায়নের পরই চলবে"
+                  ? "MCP টুল কল Owner & user নিশ্চয়ায়নের পরই চলবে"
                   : capabilityRequiresApproval(capability)
-                    ? "চালালে Owner নিশ্চয়ায়ন লাগবে"
+                    ? "চালালে Owner & user নিশ্চয়ায়ন লাগবে"
                     : "শুধু পড়ার কাজ — নিশ্চয়ায়ন ছাড়াই চলবে"}
               </Text>
             </View>
@@ -241,7 +241,7 @@ export default function CapabilitiesScreen() {
             <Text style={[styles.sectionTitle, { color: colors.foreground }]}>চালান: {runTarget?.name}</Text>
             {runTarget?.sourceType === "connected" ? (
               <View style={{ gap: 6 }}>
-                <Text style={[styles.meta, { color: colors.mutedForeground }]}>MCP টুল নির্বাচন করুন (Owner নিশ্চয়ায়ন লাগবে):</Text>
+                <Text style={[styles.meta, { color: colors.mutedForeground }]}>MCP টুল নির্বাচন করুন (Owner & user নিশ্চয়ায়ন লাগবে):</Text>
                 {runTools.map((tool) => (
                   <Pressable
                     key={tool.name}
@@ -298,7 +298,7 @@ export default function CapabilitiesScreen() {
       <Modal visible={pendingApproval !== null} transparent animationType="fade" onRequestClose={() => setPendingApproval(null)}>
         <View style={styles.modalBackdrop}>
           <View style={[styles.modalCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Owner নিশ্চয়ায়ন প্রয়োজন</Text>
+            <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Owner & user নিশ্চয়ায়ন প্রয়োজন</Text>
             <Text style={[styles.meta, { color: colors.mutedForeground }]}>
               “{pendingApproval?.capability.name}”{pendingApproval?.mcpTool ? ` → ${pendingApproval.mcpTool}` : ""} চালালে পার্শ্বপ্রতিক্রিয়াযুক্ত কাজ (লেখা/পাঠানো ইত্যাদি) হতে পারে। নিশ্চিত হলেই এগিয়ে যান।
             </Text>
