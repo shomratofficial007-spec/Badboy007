@@ -135,7 +135,7 @@ describe("PR preview isolation", () => {
     // pull_request_target: the workflow (incl. verify-approval) comes from
     // base, so a PR author cannot mint approval by editing the workflow.
     expect(source).toContain("pull_request_target:");
-    expect(source).not.toMatch(/^  pull_request:$/m);
+    expect(source).not.toMatch(/^ {2}pull_request:$/m);
     expect(source).toContain("ref: ${{ github.event.pull_request.head.sha }}");
     expect(source).toContain("path: pr");
     // Revoked labels must be honored even on re-runs replaying old payloads.
