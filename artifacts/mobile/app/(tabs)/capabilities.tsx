@@ -1,0 +1,195 @@
+import { Feather } from "@expo/vector-icons";
+import { useEffect, useState } from "react";
+import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useColors } from "@/hooks/useColors";
+import {
+  CAPABILITY_SOURCE_LABELS,
+  capabilityClient,
+  capabilityRequiresApproval,
+  supportsCapabilitiesScreen,
+  type CapabilityRecord,
+} from "@/lib/assistant/capabilities";
+
+export default function CapabilitiesScreen() {
+  const colors = useColors();
+  const insets = useSafeAreaInsets();
+  const [items, setItems] = useState<CapabilityRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [intentText, setIntentText] = useState("");
+  const [urlInput, setUrlInput] = useState("");
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [pendingApproval, setPendingApproval] = useState<CapabilityRecord | null>(null);
+
+  const supported = supportsCapabilitiesScreen(Platform.OS, Platform.Version);
+
+  const reload = async () => {
+    try {
+      setItems(await capabilityClient.list());
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Capabilities লোড করা যায়নি।");
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    if (!supported) { setLoading(false); return; }
+    void capabilityClient.list().then((rows) => { if (active) setItems(rows); })
+      .catch((cause) => { if (active) setError(cause instanceof Error ? cause.message : "Capabilities লোড করা যায়নি।"); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [supported]);
+
+  const resolveIntent = async () => {
+    if (!intentText.trim() || busyId) return;
+    setBusyId("intent"); setError(null); setNotice(null);
+    try {
+      const result = await capabilityClient.resolveIntent(intentText.trim());
+      setNotice(`${result.label}: ${result.capability.name}`);
+      setIntentText("");
+      await reload();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Capability তৈরি করা যায়নি।");
+    } finally { setBusyId(null); }
+  };
+
+  const runCapability = async (capability: CapabilityRecord, approved: boolean) => {
+    setBusyId(capability.id); setError(null); setNotice(null);
+    try {
+      await capabilityClient.run(capability.id, { url: urlInput.trim() || undefined, task: intentText.trim() || undefined }, approved);
+      setNotice(`চালানো হয়েছে: ${capability.name} — ${CAPABILITY_SOURCE_LABELS[capability.sourceType]}`);
+      await reload();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Capability চালানো যায়নি।");
+    } finally { setBusyId(null); }
+  };
+
+  const onRunPress = (capability: CapabilityRecord) => {
+    if (capabilityRequiresApproval(capability)) { setPendingApproval(capability); return; }
+    void runCapability(capability, false);
+  };
+
+  const onDelete = async (capability: CapabilityRecord) => {
+    setBusyId(capability.id); setError(null);
+    try {
+      await capabilityClient.remove(capability.id);
+      setItems((rows) => rows.filter((row) => row.id !== capability.id));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "মুছে ফেলা যায়নি।");
+    } finally { setBusyId(null); }
+  };
+
+  if (!supported) {
+    return (
+      <View style={[styles.center, { backgroundColor: colors.background }]}>
+        <Text style={[styles.meta, { color: colors.foreground }]}>এই ডিভাইসের Android সংস্করণে Capabilities স্ক্রিনটি সমর্থিত নয়।</Text>
+      </View>
+    );
+  }
+
+  return (
+    <ScrollView style={{ flex: 1, backgroundColor: colors.background }} contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top, 12) + 12, paddingBottom: Math.max(insets.bottom, 20) + 24 }]}>
+      <Text style={[styles.eyebrow, { color: colors.primary }]}>UNIVERSAL CAPABILITY LAYER</Text>
+      <Text style={[styles.title, { color: colors.foreground }]}>Capabilities</Text>
+      <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>
+        “GitHub MCP কানেক্ট করে কাজ করো”, “Stripe plugin যোগ করে…”, “Notion skill দিয়ে…” — বললে Badboy প্রথমে আসল MCP চেষ্টা করবে, না হলে adapter, শেষে নিজে সমতুল্য synthesized skill বানাবে এবং সৎভাবে লেবেল দেখাবে।
+      </Text>
+
+      <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        <Text style={[styles.sectionTitle, { color: colors.foreground }]}>নতুন capability</Text>
+        <TextInput
+          value={intentText}
+          onChangeText={setIntentText}
+          placeholder="যেমন: GitHub MCP কানেক্ট করে issues দেখো"
+          placeholderTextColor={colors.mutedForeground}
+          style={[styles.input, { color: colors.foreground, borderColor: colors.border }]}
+          accessibilityLabel="Capability intent"
+        />
+        <TextInput
+          value={urlInput}
+          onChangeText={setUrlInput}
+          placeholder="URL (skill চালানোর জন্য প্রযোজ্য হলে)"
+          placeholderTextColor={colors.mutedForeground}
+          autoCapitalize="none"
+          style={[styles.input, { color: colors.foreground, borderColor: colors.border }]}
+          accessibilityLabel="Capability URL input"
+        />
+        <Pressable onPress={() => void resolveIntent()} disabled={busyId !== null || !intentText.trim()} style={[styles.primaryButton, { backgroundColor: colors.primary }]} accessibilityLabel="Capability তৈরি করুন">
+          <Text style={[styles.primaryButtonText, { color: colors.primaryForeground }]}>{busyId === "intent" ? "তৈরি হচ্ছে…" : "Connect / তৈরি করুন"}</Text>
+        </Pressable>
+      </View>
+
+      <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        <Text style={[styles.sectionTitle, { color: colors.foreground }]}>সংরক্ষিত capabilities ({items.length})</Text>
+        {loading ? <ActivityIndicator color={colors.primary} /> : null}
+        {!loading && items.length === 0 ? (
+          <Text style={[styles.meta, { color: colors.mutedForeground }]}>এখনো কোনো capability নেই। উপরে লিখে প্রথমটি তৈরি করুন।</Text>
+        ) : null}
+        {items.map((capability) => (
+          <View key={capability.id} style={[styles.row, { borderTopColor: colors.border }]}>
+            <View style={{ flex: 1, gap: 4 }}>
+              <Text style={[styles.rowName, { color: colors.foreground }]}>{capability.name}</Text>
+              <Text style={[styles.meta, { color: colors.primary }]}>{CAPABILITY_SOURCE_LABELS[capability.sourceType]}</Text>
+              <Text style={[styles.meta, { color: colors.mutedForeground }]}>{capabilityRequiresApproval(capability) ? "চালালে Owner নিশ্চয়ায়ন লাগবে" : "শুধু পড়ার কাজ — নিশ্চয়ায়ন ছাড়াই চলবে"}</Text>
+            </View>
+            <Pressable onPress={() => onRunPress(capability)} disabled={busyId !== null} style={[styles.smallButton, { backgroundColor: colors.secondary }]} accessibilityLabel={`Run ${capability.name}`}>
+              <Text style={[styles.smallButtonText, { color: colors.foreground }]}>Run</Text>
+            </Pressable>
+            <Pressable onPress={() => void onDelete(capability)} disabled={busyId !== null} style={[styles.smallButton, { backgroundColor: colors.secondary }]} accessibilityLabel={`Delete ${capability.name}`}>
+              <Feather name="trash-2" size={14} color={colors.foreground} />
+            </Pressable>
+          </View>
+        ))}
+      </View>
+
+      {notice ? <Text style={[styles.meta, { color: colors.primary }]}>{notice}</Text> : null}
+      {error ? <Text style={[styles.meta, { color: colors.primary }]}>{error}</Text> : null}
+
+      <Modal visible={pendingApproval !== null} transparent animationType="fade" onRequestClose={() => setPendingApproval(null)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Owner নিশ্চয়ায়ন প্রয়োজন</Text>
+            <Text style={[styles.meta, { color: colors.mutedForeground }]}>
+              “{pendingApproval?.name}” চালালে পার্শ্বপ্রতিক্রিয়াযুক্ত কাজ (লেখা/পাঠানো ইত্যাদি) হতে পারে। নিশ্চিত হলেই এগিয়ে যান।
+            </Text>
+            <View style={styles.modalActions}>
+              <Pressable onPress={() => setPendingApproval(null)} style={[styles.smallButton, { backgroundColor: colors.secondary }]} accessibilityLabel="বাতিল করুন">
+                <Text style={[styles.smallButtonText, { color: colors.foreground }]}>বাতিল</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => { const target = pendingApproval; setPendingApproval(null); if (target) void runCapability(target, true); }}
+                style={[styles.smallButton, { backgroundColor: colors.primary }]}
+                accessibilityLabel="নিশ্চয়ায়ন করে চালান"
+              >
+                <Text style={[styles.smallButtonText, { color: colors.primaryForeground }]}>নিশ্চয়ায়ন করে চালান</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  content: { paddingHorizontal: 16 },
+  center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },
+  eyebrow: { fontSize: 11, fontWeight: "800", letterSpacing: 0.9 },
+  title: { fontSize: 26, fontWeight: "800", marginTop: 4 },
+  subtitle: { fontSize: 13, lineHeight: 20, marginTop: 6, marginBottom: 12 },
+  card: { borderWidth: 1, borderRadius: 16, padding: 14, gap: 10, marginTop: 12 },
+  sectionTitle: { fontSize: 16, fontWeight: "800" },
+  meta: { fontSize: 12, lineHeight: 18 },
+  input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 13 },
+  primaryButton: { borderRadius: 12, paddingVertical: 11, alignItems: "center" },
+  primaryButtonText: { fontSize: 13, fontWeight: "800" },
+  row: { flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 12, borderTopWidth: 1 },
+  rowName: { fontSize: 14, fontWeight: "800" },
+  smallButton: { borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
+  smallButtonText: { fontSize: 12, fontWeight: "700" },
+  modalBackdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.55)", alignItems: "center", justifyContent: "center", padding: 24 },
+  modalCard: { width: "100%", borderWidth: 1, borderRadius: 16, padding: 16, gap: 10 },
+  modalActions: { flexDirection: "row", gap: 8, justifyContent: "flex-end", marginTop: 6 },
+});
