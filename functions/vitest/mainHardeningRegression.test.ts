@@ -119,10 +119,9 @@ describe("PR preview isolation", () => {
   });
 
   it("skips redeploying the same revision and stale re-runs that would strand preview data", () => {
-    // Revision is the exact commit checkout builds (merge commit), so a
-    // moved base on the same head is a new revision, while a repeated
+    // Revision is the exact head SHA checkout fetches, while a repeated
     // approval event for the serving revision is a no-op.
-    expect(source).toContain("PREVIEW_REVISION: ${{ github.sha }}");
+    expect(source).toContain("PREVIEW_REVISION: ${{ github.event.pull_request.head.sha }}");
     expect(source).toContain('"PREVIEW_REVISION": os.environ["PREVIEW_REVISION"]');
     expect(source).toContain("steps.active-revision.outputs.already_deployed != 'true'");
     // Stale-run guard: the active run_id is stored with the deploy; a
@@ -130,6 +129,21 @@ describe("PR preview isolation", () => {
     expect(source).toContain('"PREVIEW_RUN_ID": os.environ["PREVIEW_RUN_ID"]');
     expect(source).toContain("served_run_id > run_id");
     expect(source).toContain("served == revision or served_run_id > run_id");
+  });
+
+  it("runs approval from the base branch and re-checks labels fresh, failing closed on revision-read errors", () => {
+    // pull_request_target: the workflow (incl. verify-approval) comes from
+    // base, so a PR author cannot mint approval by editing the workflow.
+    expect(source).toContain("pull_request_target:");
+    expect(source).not.toMatch(/^  pull_request:$/m);
+    expect(source).toContain("ref: ${{ github.event.pull_request.head.sha }}");
+    expect(source).toContain("path: pr");
+    // Revoked labels must be honored even on re-runs replaying old payloads.
+    expect(source).toContain("github.rest.pulls.get");
+    expect(source).not.toContain("(context.payload.pull_request.labels || [])");
+    // A non-404 error reading the active revision must fail the step, not
+    // fall through to provisioning (and deleting) a fresh database.
+    expect(source).toContain("if error.code != 404:\n                  raise");
   });
 
   it("applies preview D1 migrations before deploy and uses the workspace-pinned wrangler", () => {
