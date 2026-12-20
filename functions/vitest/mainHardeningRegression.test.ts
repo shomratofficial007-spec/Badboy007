@@ -118,6 +118,20 @@ describe("PR preview isolation", () => {
     expect(cleanup).toContain("badboy-agent-db-pr-${{ github.event.pull_request.number }}");
   });
 
+  it("skips redeploying the same revision and stale re-runs that would strand preview data", () => {
+    // Revision is the exact commit checkout builds (merge commit), so a
+    // moved base on the same head is a new revision, while a repeated
+    // approval event for the serving revision is a no-op.
+    expect(source).toContain("PREVIEW_REVISION: ${{ github.sha }}");
+    expect(source).toContain('"PREVIEW_REVISION": os.environ["PREVIEW_REVISION"]');
+    expect(source).toContain("steps.active-revision.outputs.already_deployed != 'true'");
+    // Stale-run guard: the active run_id is stored with the deploy; a
+    // re-run of an older run must not overwrite a newer preview.
+    expect(source).toContain('"PREVIEW_RUN_ID": os.environ["PREVIEW_RUN_ID"]');
+    expect(source).toContain("served_run_id > run_id");
+    expect(source).toContain("served == revision or served_run_id > run_id");
+  });
+
   it("applies preview D1 migrations before deploy and uses the workspace-pinned wrangler", () => {
     const migrateIndex = source.indexOf(
       'pnpm exec wrangler d1 migrations apply "$PREVIEW_DB_NAME"',
