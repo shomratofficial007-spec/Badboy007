@@ -60,7 +60,6 @@ jobs:
           --include='artifacts/mobile/**/*.ts'
           --include='artifacts/mobile/**/*.tsx'
           --include='artifacts/mobile/plugins/**/*.js'
-          --include='scripts/generate-identity-prompt.mjs'
           --exclude='**/*.test.ts'
           --exclude='**/*.d.ts'
           --exclude='**/*.spec.ts'
@@ -88,7 +87,6 @@ jobs:
           functions/api/terminalCommandPolicy.test.ts
           functions/api/terminalJobs.test.ts
           functions/api/githubOAuth.test.ts
-          scripts/tests/generate-identity-prompt.test.mjs
           &&
           node --experimental-strip-types scripts/chat-provider-coverage.test.ts
           &&
