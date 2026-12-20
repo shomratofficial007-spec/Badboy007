@@ -293,8 +293,9 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
-          cache: pnpm
-          cache-dependency-path: pr/pnpm-lock.yaml
+          # No pnpm cache here: this job builds PR-controlled code under
+          # pull_request_target, and a shared cache entry poisoned by a PR
+          # lockfile could be restored by the production deploy workflow.
 
       - name: Install dependencies
         if: steps.creds.outputs.configured == 'true' && steps.active-revision.outputs.already_deployed != 'true'
@@ -447,7 +448,8 @@ jobs:
 
       - name: Read preview Worker URL
         id: preview-url
-        working-directory: pr
+        # Runs from the workspace root: when the revision is already serving
+        # there was no checkout, so pr/ does not exist on that path.
         if: >-
           steps.creds.outputs.configured == 'true' &&
           (steps.deploy.outcome == 'success' || steps.active-revision.outputs.already_deployed == 'true')
@@ -459,7 +461,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$DEPLOY_OUTCOME" == "success" ]; then
-            PREVIEW_URL="$(grep -Eo 'https://[^ ]+\.workers\.dev' deploy.log | tail -n 1)"
+            PREVIEW_URL="$(grep -Eo 'https://[^ ]+\.workers\.dev' pr/deploy.log | tail -n 1)"
           else
             # Already-serving revision: derive the workers.dev URL from the
             # account subdomain instead of a fresh deploy log.

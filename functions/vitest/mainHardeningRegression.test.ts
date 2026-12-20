@@ -144,6 +144,10 @@ describe("PR preview isolation", () => {
     // A non-404 error reading the active revision must fail the step, not
     // fall through to provisioning (and deleting) a fresh database.
     expect(source).toContain("if error.code != 404:\n                  raise");
+    // The already-serving path has no checkout, so the URL step must run
+    // from the workspace root and read the deploy log by its pr/ path.
+    expect(source).toContain("pr/deploy.log");
+    expect(source).not.toContain("cache: pnpm");
   });
 
   it("applies preview D1 migrations before deploy and uses the workspace-pinned wrangler", () => {
