@@ -5,11 +5,19 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useColors } from "@/hooks/useColors";
 import {
   CAPABILITY_SOURCE_LABELS,
+  buildCapabilityInputs,
   capabilityClient,
   capabilityRequiresApproval,
   supportsCapabilitiesScreen,
   type CapabilityRecord,
+  type ResolveIntentOptions,
 } from "@/lib/assistant/capabilities";
+
+interface PendingApproval {
+  capability: CapabilityRecord;
+  inputs: Record<string, unknown>;
+  mcpTool?: string;
+}
 
 export default function CapabilitiesScreen() {
   const colors = useColors();
@@ -19,9 +27,14 @@ export default function CapabilitiesScreen() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [intentText, setIntentText] = useState("");
-  const [urlInput, setUrlInput] = useState("");
+  const [mcpEndpoint, setMcpEndpoint] = useState("");
+  const [openApiUrl, setOpenApiUrl] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [pendingApproval, setPendingApproval] = useState<CapabilityRecord | null>(null);
+  const [runTarget, setRunTarget] = useState<CapabilityRecord | null>(null);
+  const [runValues, setRunValues] = useState<Record<string, string>>({});
+  const [runTool, setRunTool] = useState("");
+  const [runError, setRunError] = useState<string | null>(null);
+  const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
 
   const supported = supportsCapabilitiesScreen(Platform.OS, Platform.Version);
 
@@ -45,8 +58,11 @@ export default function CapabilitiesScreen() {
   const resolveIntent = async () => {
     if (!intentText.trim() || busyId) return;
     setBusyId("intent"); setError(null); setNotice(null);
+    const opts: ResolveIntentOptions = {};
+    if (mcpEndpoint.trim()) opts.mcpEndpoint = mcpEndpoint.trim();
+    if (openApiUrl.trim()) opts.openApiUrl = openApiUrl.trim();
     try {
-      const result = await capabilityClient.resolveIntent(intentText.trim());
+      const result = await capabilityClient.resolveIntent(intentText.trim(), opts);
       setNotice(`${result.label}: ${result.capability.name}`);
       setIntentText("");
       await reload();
@@ -55,10 +71,14 @@ export default function CapabilitiesScreen() {
     } finally { setBusyId(null); }
   };
 
-  const runCapability = async (capability: CapabilityRecord, approved: boolean) => {
+  const executeRun = async (capability: CapabilityRecord, inputs: Record<string, unknown>, approved: boolean, mcpTool?: string) => {
     setBusyId(capability.id); setError(null); setNotice(null);
     try {
-      await capabilityClient.run(capability.id, { url: urlInput.trim() || undefined, task: intentText.trim() || undefined }, approved);
+      if (mcpTool) {
+        await capabilityClient.run(capability.id, inputs, approved, { mcpTool });
+      } else {
+        await capabilityClient.run(capability.id, inputs, approved);
+      }
       setNotice(`চালানো হয়েছে: ${capability.name} — ${CAPABILITY_SOURCE_LABELS[capability.sourceType]}`);
       await reload();
     } catch (cause) {
@@ -66,9 +86,54 @@ export default function CapabilitiesScreen() {
     } finally { setBusyId(null); }
   };
 
+  const requestRun = (capability: CapabilityRecord, inputs: Record<string, unknown>, mcpTool?: string) => {
+    const needsApproval = capability.sourceType === "connected" || capabilityRequiresApproval(capability);
+    if (needsApproval) {
+      setPendingApproval({ capability, inputs, ...(mcpTool ? { mcpTool } : {}) });
+      return;
+    }
+    void executeRun(capability, inputs, false, mcpTool);
+  };
+
   const onRunPress = (capability: CapabilityRecord) => {
-    if (capabilityRequiresApproval(capability)) { setPendingApproval(capability); return; }
-    void runCapability(capability, false);
+    setRunError(null);
+    if (capability.sourceType === "connected") {
+      const tools = capability.spec?.tools ?? [];
+      if (tools.length === 0) {
+        setError("এই connected capability-তে কোনো MCP টুল রেকর্ড নেই।");
+        return;
+      }
+      setRunTool(tools[0].name);
+      setRunValues({});
+      setRunTarget(capability);
+      return;
+    }
+    if ((capability.spec?.inputs ?? []).length > 0) {
+      setRunValues({});
+      setRunTarget(capability);
+      return;
+    }
+    requestRun(capability, {});
+  };
+
+  const confirmRun = () => {
+    if (!runTarget) return;
+    try {
+      if (runTarget.sourceType === "connected") {
+        if (!runTool) throw new Error("MCP টুল নির্বাচন করুন।");
+        const target = runTarget;
+        const tool = runTool;
+        setRunTarget(null);
+        requestRun(target, {}, tool);
+        return;
+      }
+      const inputs = buildCapabilityInputs(runTarget, runValues);
+      const target = runTarget;
+      setRunTarget(null);
+      requestRun(target, inputs);
+    } catch (cause) {
+      setRunError(cause instanceof Error ? cause.message : "ইনপুট ঠিক নয়।");
+    }
   };
 
   const onDelete = async (capability: CapabilityRecord) => {
@@ -89,6 +154,9 @@ export default function CapabilitiesScreen() {
     );
   }
 
+  const runInputs = runTarget?.spec?.inputs ?? [];
+  const runTools = runTarget?.spec?.tools ?? [];
+
   return (
     <ScrollView style={{ flex: 1, backgroundColor: colors.background }} contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top, 12) + 12, paddingBottom: Math.max(insets.bottom, 20) + 24 }]}>
       <Text style={[styles.eyebrow, { color: colors.primary }]}>UNIVERSAL CAPABILITY LAYER</Text>
@@ -108,13 +176,22 @@ export default function CapabilitiesScreen() {
           accessibilityLabel="Capability intent"
         />
         <TextInput
-          value={urlInput}
-          onChangeText={setUrlInput}
-          placeholder="URL (skill চালানোর জন্য প্রযোজ্য হলে)"
+          value={mcpEndpoint}
+          onChangeText={setMcpEndpoint}
+          placeholder="MCP Server URL (ঐচ্ছিক — Streamable HTTP)"
           placeholderTextColor={colors.mutedForeground}
           autoCapitalize="none"
           style={[styles.input, { color: colors.foreground, borderColor: colors.border }]}
-          accessibilityLabel="Capability URL input"
+          accessibilityLabel="MCP server endpoint"
+        />
+        <TextInput
+          value={openApiUrl}
+          onChangeText={setOpenApiUrl}
+          placeholder="OpenAPI / Swagger JSON URL (ঐচ্ছিক — Adapter)"
+          placeholderTextColor={colors.mutedForeground}
+          autoCapitalize="none"
+          style={[styles.input, { color: colors.foreground, borderColor: colors.border }]}
+          accessibilityLabel="OpenAPI document URL"
         />
         <Pressable onPress={() => void resolveIntent()} disabled={busyId !== null || !intentText.trim()} style={[styles.primaryButton, { backgroundColor: colors.primary }]} accessibilityLabel="Capability তৈরি করুন">
           <Text style={[styles.primaryButtonText, { color: colors.primaryForeground }]}>{busyId === "intent" ? "তৈরি হচ্ছে…" : "Connect / তৈরি করুন"}</Text>
@@ -132,7 +209,13 @@ export default function CapabilitiesScreen() {
             <View style={{ flex: 1, gap: 4 }}>
               <Text style={[styles.rowName, { color: colors.foreground }]}>{capability.name}</Text>
               <Text style={[styles.meta, { color: colors.primary }]}>{CAPABILITY_SOURCE_LABELS[capability.sourceType]}</Text>
-              <Text style={[styles.meta, { color: colors.mutedForeground }]}>{capabilityRequiresApproval(capability) ? "চালালে Owner নিশ্চয়ায়ন লাগবে" : "শুধু পড়ার কাজ — নিশ্চয়ায়ন ছাড়াই চলবে"}</Text>
+              <Text style={[styles.meta, { color: colors.mutedForeground }]}>
+                {capability.sourceType === "connected"
+                  ? "MCP টুল কল Owner নিশ্চয়ায়নের পরই চলবে"
+                  : capabilityRequiresApproval(capability)
+                    ? "চালালে Owner নিশ্চয়ায়ন লাগবে"
+                    : "শুধু পড়ার কাজ — নিশ্চয়ায়ন ছাড়াই চলবে"}
+              </Text>
             </View>
             <Pressable onPress={() => onRunPress(capability)} disabled={busyId !== null} style={[styles.smallButton, { backgroundColor: colors.secondary }]} accessibilityLabel={`Run ${capability.name}`}>
               <Text style={[styles.smallButtonText, { color: colors.foreground }]}>Run</Text>
@@ -147,19 +230,68 @@ export default function CapabilitiesScreen() {
       {notice ? <Text style={[styles.meta, { color: colors.primary }]}>{notice}</Text> : null}
       {error ? <Text style={[styles.meta, { color: colors.primary }]}>{error}</Text> : null}
 
+      <Modal visible={runTarget !== null} transparent animationType="fade" onRequestClose={() => setRunTarget(null)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Text style={[styles.sectionTitle, { color: colors.foreground }]}>চালান: {runTarget?.name}</Text>
+            {runTarget?.sourceType === "connected" ? (
+              <View style={{ gap: 6 }}>
+                <Text style={[styles.meta, { color: colors.mutedForeground }]}>MCP টুল নির্বাচন করুন (Owner নিশ্চয়ায়ন লাগবে):</Text>
+                {runTools.map((tool) => (
+                  <Pressable
+                    key={tool.name}
+                    onPress={() => setRunTool(tool.name)}
+                    style={[styles.toolRow, { borderColor: runTool === tool.name ? colors.primary : colors.border }]}
+                    accessibilityLabel={`টুল ${tool.name}`}
+                  >
+                    <Text style={[styles.rowName, { color: colors.foreground }]}>{runTool === tool.name ? "● " : "○ "}{tool.name}</Text>
+                    {tool.description ? <Text style={[styles.meta, { color: colors.mutedForeground }]}>{tool.description}</Text> : null}
+                  </Pressable>
+                ))}
+              </View>
+            ) : (
+              <ScrollView style={{ maxHeight: 280 }} contentContainerStyle={{ gap: 8 }}>
+                {runInputs.map((input) => (
+                  <TextInput
+                    key={input.name}
+                    value={runValues[input.name] ?? ""}
+                    onChangeText={(text) => setRunValues((prev) => ({ ...prev, [input.name]: text }))}
+                    placeholder={`${input.name} (${input.type}${input.required ? ", আবশ্যক" : ", ঐচ্ছিক"})`}
+                    placeholderTextColor={colors.mutedForeground}
+                    autoCapitalize="none"
+                    keyboardType={input.type === "number" ? "numeric" : "default"}
+                    style={[styles.input, { color: colors.foreground, borderColor: colors.border }]}
+                    accessibilityLabel={`Input ${input.name}`}
+                  />
+                ))}
+              </ScrollView>
+            )}
+            {runError ? <Text style={[styles.meta, { color: colors.primary }]}>{runError}</Text> : null}
+            <View style={styles.modalActions}>
+              <Pressable onPress={() => setRunTarget(null)} style={[styles.smallButton, { backgroundColor: colors.secondary }]} accessibilityLabel="রান বাতিল করুন">
+                <Text style={[styles.smallButtonText, { color: colors.foreground }]}>বাতিল</Text>
+              </Pressable>
+              <Pressable onPress={confirmRun} style={[styles.smallButton, { backgroundColor: colors.primary }]} accessibilityLabel="চালান নিশ্চিত করুন">
+                <Text style={[styles.smallButtonText, { color: colors.primaryForeground }]}>পরবর্তী</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
       <Modal visible={pendingApproval !== null} transparent animationType="fade" onRequestClose={() => setPendingApproval(null)}>
         <View style={styles.modalBackdrop}>
           <View style={[styles.modalCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
             <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Owner নিশ্চয়ায়ন প্রয়োজন</Text>
             <Text style={[styles.meta, { color: colors.mutedForeground }]}>
-              “{pendingApproval?.name}” চালালে পার্শ্বপ্রতিক্রিয়াযুক্ত কাজ (লেখা/পাঠানো ইত্যাদি) হতে পারে। নিশ্চিত হলেই এগিয়ে যান।
+              “{pendingApproval?.capability.name}”{pendingApproval?.mcpTool ? ` → ${pendingApproval.mcpTool}` : ""} চালালে পার্শ্বপ্রতিক্রিয়াযুক্ত কাজ (লেখা/পাঠানো ইত্যাদি) হতে পারে। নিশ্চিত হলেই এগিয়ে যান।
             </Text>
             <View style={styles.modalActions}>
               <Pressable onPress={() => setPendingApproval(null)} style={[styles.smallButton, { backgroundColor: colors.secondary }]} accessibilityLabel="বাতিল করুন">
                 <Text style={[styles.smallButtonText, { color: colors.foreground }]}>বাতিল</Text>
               </Pressable>
               <Pressable
-                onPress={() => { const target = pendingApproval; setPendingApproval(null); if (target) void runCapability(target, true); }}
+                onPress={() => { const target = pendingApproval; setPendingApproval(null); if (target) void executeRun(target.capability, target.inputs, true, target.mcpTool); }}
                 style={[styles.smallButton, { backgroundColor: colors.primary }]}
                 accessibilityLabel="নিশ্চয়ায়ন করে চালান"
               >
@@ -189,6 +321,7 @@ const styles = StyleSheet.create({
   rowName: { fontSize: 14, fontWeight: "800" },
   smallButton: { borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
   smallButtonText: { fontSize: 12, fontWeight: "700" },
+  toolRow: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, gap: 2 },
   modalBackdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.55)", alignItems: "center", justifyContent: "center", padding: 24 },
   modalCard: { width: "100%", borderWidth: 1, borderRadius: 16, padding: 16, gap: 10 },
   modalActions: { flexDirection: "row", gap: 8, justifyContent: "flex-end", marginTop: 6 },

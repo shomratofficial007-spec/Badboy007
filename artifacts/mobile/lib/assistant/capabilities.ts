@@ -17,6 +17,24 @@ export interface CapabilitySpecStep {
   args?: Record<string, unknown>;
 }
 
+export interface CapabilityInputSpec {
+  name: string;
+  type: "string" | "number" | "boolean";
+  required: boolean;
+}
+
+export interface CapabilityToolInfo {
+  name: string;
+  description?: string;
+}
+
+export interface CapabilitySpec {
+  steps?: CapabilitySpecStep[];
+  inputs?: CapabilityInputSpec[];
+  tools?: CapabilityToolInfo[];
+  endpoint?: string;
+}
+
 export interface CapabilityRecord {
   id: string;
   name: string;
@@ -25,10 +43,19 @@ export interface CapabilityRecord {
   status: string;
   createdAt: string;
   lastUsedAt: string | null;
-  spec: { steps?: CapabilitySpecStep[] } | null;
+  spec: CapabilitySpec | null;
 }
 
 type Requester = <T>(path: string, method: "GET" | "POST" | "DELETE", body?: Record<string, unknown>) => Promise<T>;
+
+export interface ResolveIntentOptions {
+  mcpEndpoint?: string;
+  openApiUrl?: string;
+}
+
+export interface RunCapabilityOptions {
+  mcpTool?: string;
+}
 
 export function createCapabilityClient(request: Requester = requestOwnerJson as Requester) {
   return {
@@ -36,14 +63,19 @@ export function createCapabilityClient(request: Requester = requestOwnerJson as 
       const res = await request<{ capabilities: CapabilityRecord[] }>("/capabilities", "GET");
       return Array.isArray(res.capabilities) ? res.capabilities : [];
     },
-    async resolveIntent(text: string, opts: { mcpEndpoint?: string } = {}): Promise<{ sourceType: CapabilitySourceType; label: string; capability: CapabilityRecord }> {
+    async resolveIntent(text: string, opts: ResolveIntentOptions = {}): Promise<{ sourceType: CapabilitySourceType; label: string; capability: CapabilityRecord }> {
       return request("/capabilities/intent", "POST", {
         text,
         ...(opts.mcpEndpoint ? { mcpEndpoint: opts.mcpEndpoint } : {}),
+        ...(opts.openApiUrl ? { openApiUrl: opts.openApiUrl } : {}),
       });
     },
-    async run(id: string, inputs: Record<string, unknown>, approved = false): Promise<unknown> {
-      return request(`/capabilities/${id}/run`, "POST", { inputs, approved });
+    async run(id: string, inputs: Record<string, unknown>, approved = false, opts: RunCapabilityOptions = {}): Promise<unknown> {
+      return request(`/capabilities/${id}/run`, "POST", {
+        inputs,
+        approved,
+        ...(opts.mcpTool ? { mcpTool: opts.mcpTool } : {}),
+      });
     },
     async remove(id: string): Promise<void> {
       await request(`/capabilities/${id}`, "DELETE");
@@ -55,11 +87,46 @@ export const capabilityClient = createCapabilityClient();
 
 /** Mirrors the server approval rule: any non-GET/HEAD fetch step needs Owner confirmation. */
 export function capabilityRequiresApproval(capability: CapabilityRecord): boolean {
+  // Connected MCP tool calls are always confirmed by the Owner in the app;
+  // the server independently classifies each tool name.
+  if (capability.sourceType === "connected") return true;
   const steps = capability.spec?.steps ?? [];
   return steps.some((step) => {
     const method = typeof step.args?.method === "string" ? step.args.method.toUpperCase() : "GET";
     return (step.tool === "guarded_http_fetch" || step.tool === "read_public_docs") && method !== "GET" && method !== "HEAD";
   });
+}
+
+/**
+ * Convert the text entered in the run form into typed inputs matching the
+ * capability's declared input list. Optional inputs left blank are omitted.
+ */
+export function buildCapabilityInputs(
+  capability: CapabilityRecord,
+  values: Record<string, string>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const input of capability.spec?.inputs ?? []) {
+    const raw = (values[input.name] ?? "").trim();
+    if (!raw) {
+      if (input.required) throw new Error(`${input.name} আবশ্যক।`);
+      continue;
+    }
+    if (input.type === "number") {
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed)) throw new Error(`${input.name} একটি সংখ্যা হতে হবে।`);
+      out[input.name] = parsed;
+    } else if (input.type === "boolean") {
+      const lowered = raw.toLowerCase();
+      if (!["true", "false", "1", "0", "yes", "no"].includes(lowered)) {
+        throw new Error(`${input.name} true অথবা false হতে হবে।`);
+      }
+      out[input.name] = lowered === "true" || lowered === "1" || lowered === "yes";
+    } else {
+      out[input.name] = raw;
+    }
+  }
+  return out;
 }
 
 /** Android 7 / API 24 is the floor for the whole app (see CONTRIBUTING.md). */

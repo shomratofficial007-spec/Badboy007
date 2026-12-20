@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   CAPABILITY_SOURCE_LABELS,
+  buildCapabilityInputs,
   capabilityRequiresApproval,
   createCapabilityClient,
   supportsCapabilitiesScreen,
@@ -60,4 +61,46 @@ test("Android gate: API 24+ supported, older Android gets the fallback", () => {
   assert.equal(supportsCapabilitiesScreen("android", "23"), false);
   assert.equal(supportsCapabilitiesScreen("android", undefined), false);
   assert.equal(supportsCapabilitiesScreen("android", "unknown"), false);
+});
+
+test("connected MCP capabilities always require Owner approval in the app", () => {
+  const connected: CapabilityRecord = {
+    id: "c3", name: "GitHub MCP", sourceType: "connected", label: "Connected (আসল MCP)", status: "active",
+    createdAt: "", lastUsedAt: null,
+    spec: { endpoint: "https://mcp.example.com/rpc", tools: [{ name: "search" }] },
+  };
+  assert.equal(capabilityRequiresApproval(connected), true);
+});
+
+test("client forwards mcpEndpoint / openApiUrl on intent and mcpTool on run", async () => {
+  const calls: { path: string; method: string; body?: Record<string, unknown> }[] = [];
+  const client = createCapabilityClient(async (path: string, method: "GET" | "POST" | "DELETE", body?: Record<string, unknown>) => {
+    calls.push({ path, method, body });
+    return { ok: true };
+  });
+  await client.resolveIntent("GitHub MCP কানেক্ট করে issues দেখো", { mcpEndpoint: "https://mcp.example.com/rpc" });
+  await client.resolveIntent("Stripe plugin যোগ করে charges দেখো", { openApiUrl: "https://api.example.com/openapi.json" });
+  await client.run("c3", {}, true, { mcpTool: "create_issue" });
+  assert.deepEqual(calls[0].body, { text: "GitHub MCP কানেক্ট করে issues দেখো", mcpEndpoint: "https://mcp.example.com/rpc" });
+  assert.deepEqual(calls[1].body, { text: "Stripe plugin যোগ করে charges দেখো", openApiUrl: "https://api.example.com/openapi.json" });
+  assert.deepEqual(calls[2].body, { inputs: {}, approved: true, mcpTool: "create_issue" });
+});
+
+test("run form converts declared inputs to typed values and rejects invalid ones", () => {
+  const capability: CapabilityRecord = {
+    id: "c4", name: "Charges", sourceType: "adapter", label: "Adapter", status: "active",
+    createdAt: "", lastUsedAt: null,
+    spec: {
+      inputs: [
+        { name: "url", type: "string", required: true },
+        { name: "limit", type: "number", required: false },
+        { name: "verbose", type: "boolean", required: false },
+      ],
+    },
+  };
+  assert.deepEqual(buildCapabilityInputs(capability, { url: "https://example.com", limit: "5", verbose: "" }), { url: "https://example.com", limit: 5 });
+  assert.deepEqual(buildCapabilityInputs(capability, { url: "https://example.com", verbose: "true" }), { url: "https://example.com", verbose: true });
+  assert.throws(() => buildCapabilityInputs(capability, { url: "" }), /url আবশ্যক/);
+  assert.throws(() => buildCapabilityInputs(capability, { url: "https://example.com", limit: "abc" }), /limit একটি সংখ্যা/);
+  assert.throws(() => buildCapabilityInputs(capability, { url: "https://example.com", verbose: "maybe" }), /verbose true/);
 });
