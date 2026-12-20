@@ -1069,3 +1069,149 @@ export async function handleCapabilityRequest(
 
   return json({ code: "NOT_FOUND", error: "Endpoint not found." }, 404);
 }
+
+/* ---------------- Read-only chat bridge (opt-in "capabilities" plugin) ---------------- */
+
+/** Max raw capability output exposed to the chat tool loop in one call. */
+export const CAPABILITY_CHAT_OUTPUT_LIMIT = 8_000;
+const CAPABILITY_CHAT_ARGS_LIMIT = 16_384;
+
+export interface CapabilityChatSummary {
+  id: string;
+  name: string;
+  sourceType: SourceType;
+  label: string;
+  inputs: CapabilityInput[];
+  tools: string[];
+}
+
+/**
+ * List the owner's saved capabilities for the chat tool loop. Only metadata
+ * (id, name, honest source label, declared inputs and connected tool names)
+ * is exposed; corrupt specs are skipped instead of surfaced.
+ */
+export async function listCapabilitiesForChat(
+  db: CapabilityDatabase,
+  ownerId: string,
+): Promise<CapabilityChatSummary[]> {
+  if (!ownerId.trim()) return [];
+  const rows = await listCapabilities(db, ownerId);
+  const out: CapabilityChatSummary[] = [];
+  for (const row of rows) {
+    let inputs: CapabilityInput[] = [];
+    let tools: string[] = [];
+    try {
+      const parsed: unknown = JSON.parse(row.spec);
+      if (row.source_type === "connected") {
+        tools = validateConnectedSpec(parsed).tools.map((tool) => tool.name);
+      } else {
+        inputs = validateDeclarativeSpec(parsed).inputs;
+      }
+    } catch {
+      continue;
+    }
+    out.push({
+      id: row.capability_id,
+      name: row.name,
+      sourceType: row.source_type,
+      label: SOURCE_LABELS[row.source_type],
+      inputs,
+      tools,
+    });
+  }
+  return out;
+}
+
+/**
+ * Run a saved capability from chat in read-only mode only. Side-effecting
+ * rules are enforced here, server-side:
+ * - connected MCP tools whose name is not clearly read-only are refused
+ *   (they stay reachable only through the Owner & user approval flow);
+ * - declarative specs with any non-GET/HEAD step are refused;
+ * - chat never supplies MCP auth tokens (credentials stay out of the loop);
+ * - tool output is framed as untrusted data, never as instructions.
+ */
+export async function runReadOnlyCapabilityForChat(
+  db: CapabilityDatabase,
+  ownerId: string,
+  args: Record<string, unknown>,
+  fetcher: typeof fetch = fetch,
+): Promise<{ ok: boolean; result: Record<string, unknown> }> {
+  if (!ownerId.trim()) return { ok: false, result: { error: "Verified owner identity is required." } };
+  const capabilityId = typeof args.capabilityId === "string" ? args.capabilityId.trim() : "";
+  if (!capabilityId || capabilityId.length > 200) {
+    return { ok: false, result: { error: "capabilityId is required." } };
+  }
+  const rawInputs = args.inputs === undefined ? {} : args.inputs;
+  if (!rawInputs || typeof rawInputs !== "object" || Array.isArray(rawInputs)) {
+    return { ok: false, result: { error: "inputs must be a JSON object." } };
+  }
+  if (new TextEncoder().encode(JSON.stringify(rawInputs)).byteLength > CAPABILITY_CHAT_ARGS_LIMIT) {
+    return { ok: false, result: { error: "inputs must be 16 KB or smaller." } };
+  }
+  const inputs = rawInputs as Record<string, unknown>;
+
+  const row = await getCapability(db, ownerId, capabilityId);
+  if (!row) return { ok: false, result: { error: "Capability not found for this account." } };
+
+  try {
+    if (row.source_type === "connected") {
+      const spec = validateConnectedSpec(JSON.parse(row.spec));
+      const tool = typeof args.tool === "string" ? args.tool.trim() : "";
+      if (!tool) return { ok: false, result: { error: "tool is required for a connected capability." } };
+      if (!spec.tools.some((item) => item.name === tool)) {
+        return { ok: false, result: { error: "This tool is not registered for the connected capability." } };
+      }
+      if (mcpToolRequiresApproval(tool)) {
+        return {
+          ok: false,
+          result: {
+            error: "This MCP tool may have side effects and needs Owner & user approval. Open the Capabilities screen and confirm it there.",
+          },
+        };
+      }
+      const client = new McpClient(spec.endpoint, fetcher);
+      await client.initialize();
+      const result = await client.callTool(tool, inputs);
+      await touchCapability(db, ownerId, row.capability_id);
+      const raw = JSON.stringify(result).slice(0, CAPABILITY_CHAT_OUTPUT_LIMIT);
+      return {
+        ok: true,
+        result: {
+          capabilityId: row.capability_id,
+          name: row.name,
+          sourceType: "connected",
+          label: SOURCE_LABELS.connected,
+          output: wrapUntrusted(raw, spec.endpoint),
+        },
+      };
+    }
+
+    const spec = validateDeclarativeSpec(JSON.parse(row.spec));
+    if (specRequiresApproval(spec)) {
+      return {
+        ok: false,
+        result: {
+          error: "This capability performs a write or side-effecting step and needs Owner & user approval. Open the Capabilities screen and confirm it there.",
+        },
+      };
+    }
+    const { outputs } = await runDeclarativeSkill(spec, inputs, { fetcher, approved: false });
+    await touchCapability(db, ownerId, row.capability_id);
+    return {
+      ok: true,
+      result: {
+        capabilityId: row.capability_id,
+        name: row.name,
+        sourceType: row.source_type,
+        label: SOURCE_LABELS[row.source_type],
+        outputs: outputs.map((item) => ({ tool: item.tool, output: item.output })),
+      },
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      result: { error: error instanceof Error ? error.message : "Capability run failed." },
+    };
+  }
+}

@@ -50,11 +50,13 @@ describe('PluginsScreen', () => {
       'Slack History',
       'Discord History',
       'Google Calendar',
+      'Capabilities (read-only)',
     ]) {
       expect(screen.getByText(name)).toBeOnTheScreen();
     }
-    expect(screen.getAllByText('Disabled')).toHaveLength(5);
+    expect(screen.getAllByText('Disabled')).toHaveLength(6);
     expect(screen.getByLabelText('Enable Web Research')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Enable Capabilities (read-only)')).toBeOnTheScreen();
   });
 
   it('enables a plugin and shows the persisted state', async () => {
@@ -76,6 +78,6 @@ describe('PluginsScreen', () => {
     await waitFor(() =>
       expect(screen.getByText('storage offline')).toBeOnTheScreen(),
     );
-    expect(screen.getAllByText('Disabled')).toHaveLength(5);
+    expect(screen.getAllByText('Disabled')).toHaveLength(6);
   });
 });

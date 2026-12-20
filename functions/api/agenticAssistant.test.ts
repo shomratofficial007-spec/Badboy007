@@ -15,6 +15,8 @@ import {
   handleAgenticAssistantRequest,
   normalizeStructuredAgentPlan,
   normalizeVoiceLanguage,
+  REGISTERED_TOOL_NAMES,
+  TOOL_PLUGIN_BY_NAME,
   rankFastModelCandidates,
   resolveResponseLanguage,
   selectAgentModels,
@@ -1586,6 +1588,81 @@ test("agentic executor can invoke omni_search for OSINT/web fallback and respect
     assert.equal(invalidArgsRes.status, 200);
     await invalidArgsRes.text();
     assert.match(invalidToolResult, /omni_search requires a query/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("capabilities plugin is opt-in, default-off and registers read-only chat tools", () => {
+  const defaulted = validateAgenticPayload({ message: "hello", personality: "Badboy" });
+  assert.equal(defaulted.ok, true);
+  if (defaulted.ok) {
+    assert.equal(defaulted.value.enabledPlugins.includes("capabilities"), false);
+    assert.deepEqual(defaulted.value.enabledPlugins, ["web-research", "home-assistant", "slack-history", "discord-history", "google-calendar"]);
+  }
+  const optIn = validateAgenticPayload({ message: "hello", personality: "Badboy", enabledPlugins: ["capabilities"] });
+  assert.equal(optIn.ok, true);
+  if (optIn.ok) assert.deepEqual(optIn.value.enabledPlugins, ["capabilities"]);
+  assert.equal(validateAgenticPayload({ message: "hello", personality: "Badboy", enabledPlugins: ["capabilities", "run-shell"] }).ok, false);
+  assert.equal(validateAgenticPayload({ message: "hello", personality: "Badboy", enabledPlugins: ["capabilities", "capabilities"] }).ok, false);
+  assert.equal(REGISTERED_TOOL_NAMES.has("capability_list"), true);
+  assert.equal(REGISTERED_TOOL_NAMES.has("capability_run"), true);
+  assert.equal(TOOL_PLUGIN_BY_NAME.capability_list, "capabilities");
+  assert.equal(TOOL_PLUGIN_BY_NAME.capability_run, "capabilities");
+});
+
+test("agentic tool loop exposes capability tools only when the capabilities plugin is enabled and dispatches them", async () => {
+  try {
+    let enabledToolsSeen: string[] = [];
+    let toolResultSeen = "";
+    let modelCalls = 0;
+    globalThis.fetch = async (_input, init) => {
+      const payload = JSON.parse(String(init?.body)) as {
+        stream: boolean;
+        tools?: Array<{ function?: { name?: string } }>;
+        messages: Array<{ role: string; content: unknown }>;
+      };
+      if (payload.stream) return finalStream();
+      modelCalls += 1;
+      enabledToolsSeen = payload.tools?.map((tool) => tool.function?.name ?? "") ?? [];
+      if (modelCalls === 1) {
+        assert.ok(enabledToolsSeen.includes("capability_list"));
+        assert.ok(enabledToolsSeen.includes("capability_run"));
+        return completion("", [{
+          id: "cap-1",
+          function: { name: "capability_list", arguments: "{}" },
+        }]);
+      }
+      toolResultSeen = String(payload.messages.find((item) => item.role === "tool")?.content ?? "");
+      return completion("Capability storage check done.");
+    };
+    const response = await handleAgenticAssistantRequest(
+      agentRequest({ message: "list my capabilities", mode: "tools", enabledPlugins: ["capabilities"] }),
+      { OPENROUTER_API_KEY: "server-openrouter-key" },
+    );
+    assert.equal(response.status, 200);
+    await response.text();
+    // Dispatch reached the capability tool; without AGENT_DB it fails closed.
+    assert.match(toolResultSeen, /Capability storage is unavailable/);
+
+    let disabledToolsSeen: string[] = [];
+    globalThis.fetch = async (_input, init) => {
+      const payload = JSON.parse(String(init?.body)) as {
+        stream: boolean;
+        tools?: Array<{ function?: { name?: string } }>;
+      };
+      if (payload.stream) return finalStream();
+      disabledToolsSeen = payload.tools?.map((tool) => tool.function?.name ?? "") ?? [];
+      return completion("Plugin disabled.");
+    };
+    const disabled = await handleAgenticAssistantRequest(
+      agentRequest({ message: "list my capabilities", mode: "tools", enabledPlugins: [] }),
+      { OPENROUTER_API_KEY: "server-openrouter-key" },
+    );
+    assert.equal(disabled.status, 200);
+    await disabled.text();
+    assert.equal(disabledToolsSeen.includes("capability_list"), false);
+    assert.equal(disabledToolsSeen.includes("capability_run"), false);
   } finally {
     globalThis.fetch = originalFetch;
   }

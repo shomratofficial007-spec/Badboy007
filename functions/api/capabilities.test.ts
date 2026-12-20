@@ -10,11 +10,13 @@ import {
   guardedFetchText,
   handleCapabilityRequest,
   listCapabilities,
+  listCapabilitiesForChat,
   looksLikeInjection,
   mcpToolRequiresApproval,
   parseCapabilityIntent,
   resolveCapability,
   runDeclarativeSkill,
+  runReadOnlyCapabilityForChat,
   saveCapability,
   validateDeclarativeSpec,
   wrapUntrusted,
@@ -566,4 +568,95 @@ test("handler rejects a blank owner identity", async () => {
   );
   assert.equal(res.status, 401);
   assert.equal(((await res.json()) as { code: string }).code, "UNAUTHORIZED");
+});
+
+test("chat bridge lists saved capabilities with honest labels and owner isolation", async () => {
+  const db = new MemoryDb();
+  const docs = await saveCapability(db, "owner-a", "Read docs", "synthesized", {
+    name: "Read docs", description: "Read a public docs page.",
+    inputs: [{ name: "url", type: "string", required: true }],
+    steps: [{ tool: "read_public_docs", args: { urlTemplate: "{{url}}" } }],
+  });
+  await saveCapability(db, "owner-a", "Search MCP", "connected", {
+    endpoint: "https://mcp.example.com/rpc",
+    tools: [{ name: "search" }],
+  });
+  const listed = await listCapabilitiesForChat(db, "owner-a");
+  assert.equal(listed.length, 2);
+  const docsSummary = listed.find((item) => item.id === docs.capability_id);
+  assert.ok(docsSummary);
+  assert.equal(docsSummary.label, "Synthesized (Badboy-র বানানো সমতুল্য)");
+  assert.deepEqual(docsSummary.inputs, [{ name: "url", type: "string", required: true }]);
+  assert.deepEqual(docsSummary.tools, []);
+  const mcpSummary = listed.find((item) => item.name === "Search MCP");
+  assert.equal(mcpSummary?.label, "Connected (আসল MCP)");
+  assert.deepEqual(mcpSummary?.tools, ["search"]);
+  assert.deepEqual(await listCapabilitiesForChat(db, "owner-b"), []);
+});
+
+test("chat bridge runs declarative capabilities read-only and refuses side-effecting steps", async () => {
+  const db = new MemoryDb();
+  const docs = await saveCapability(db, "owner-a", "Read docs", "synthesized", {
+    name: "Read docs", description: "Read a public docs page.",
+    inputs: [{ name: "url", type: "string", required: true }],
+    steps: [{ tool: "read_public_docs", args: { urlTemplate: "{{url}}" } }],
+  });
+  const calls: string[] = [];
+  const fetcher = (async (input: unknown) => {
+    calls.push(String(input));
+    return new Response("hello docs", { headers: { "content-type": "text/plain" } });
+  }) as typeof fetch;
+  const ok = await runReadOnlyCapabilityForChat(db, "owner-a", {
+    capabilityId: docs.capability_id, inputs: { url: "https://example.com/docs" },
+  }, fetcher);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.result.sourceType, "synthesized");
+  assert.equal(ok.result.label, "Synthesized (Badboy-র বানানো সমতুল্য)");
+  assert.match(JSON.stringify(ok.result), /UNTRUSTED_DATA/);
+  assert.equal(calls[0], "https://example.com/docs");
+
+  // Another owner cannot run it, and a blank owner is rejected.
+  assert.equal((await runReadOnlyCapabilityForChat(db, "owner-b", { capabilityId: docs.capability_id, inputs: { url: "https://example.com/docs" } }, fetcher)).ok, false);
+  assert.equal((await runReadOnlyCapabilityForChat(db, "   ", { capabilityId: docs.capability_id }, fetcher)).ok, false);
+
+  const writer = await saveCapability(db, "owner-a", "Hook poster", "adapter", {
+    name: "Hook poster", description: "Post a webhook.",
+    inputs: [{ name: "url", type: "string", required: true }],
+    steps: [{ tool: "guarded_http_fetch", args: { urlTemplate: "{{url}}", method: "POST" } }],
+  });
+  const before = calls.length;
+  const refused = await runReadOnlyCapabilityForChat(db, "owner-a", {
+    capabilityId: writer.capability_id, inputs: { url: "https://example.com/hook" },
+  }, fetcher);
+  assert.equal(refused.ok, false);
+  assert.match(String(refused.result.error), /Owner & user approval/);
+  assert.equal(calls.length, before);
+});
+
+test("chat bridge allows read-only connected MCP tools and refuses side-effecting ones before fetching", async () => {
+  const db = new MemoryDb();
+  const state = { calls: [] as string[], seenSession: null as string | null, lastArguments: undefined as unknown };
+  const connected = await saveCapability(db, "owner-a", "GitHub MCP", "connected", {
+    endpoint: "https://mcp.example.com/rpc",
+    tools: [{ name: "search" }, { name: "create_issue" }],
+  });
+  const ok = await runReadOnlyCapabilityForChat(db, "owner-a", {
+    capabilityId: connected.capability_id, tool: "search", inputs: { q: "badboy" },
+  }, mockMcpFetch(state));
+  assert.equal(ok.ok, true);
+  assert.equal(ok.result.label, "Connected (আসল MCP)");
+  assert.deepEqual(state.lastArguments, { q: "badboy" });
+  assert.match(String(ok.result.output), /UNTRUSTED_DATA/);
+
+  const before = state.calls.length;
+  const refused = await runReadOnlyCapabilityForChat(db, "owner-a", {
+    capabilityId: connected.capability_id, tool: "create_issue", inputs: { title: "x" },
+  }, mockMcpFetch(state));
+  assert.equal(refused.ok, false);
+  assert.match(String(refused.result.error), /Owner & user approval/);
+  const unknown = await runReadOnlyCapabilityForChat(db, "owner-a", {
+    capabilityId: connected.capability_id, tool: "delete_everything",
+  }, mockMcpFetch(state));
+  assert.equal(unknown.ok, false);
+  assert.equal(state.calls.length, before);
 });
