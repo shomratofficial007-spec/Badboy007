@@ -354,9 +354,20 @@ export function specRequiresApproval(spec: DeclarativeSpec): boolean {
   });
 }
 
-const DESTRUCTIVE_TOOL = /\b(write|delete|remove|send|create|update|post|put|patch|purchase|buy|deploy|charge|transfer|publish)\b/i;
+const DESTRUCTIVE_VERBS = new Set([
+  "write", "delete", "remove", "send", "create", "update", "post", "put",
+  "patch", "purchase", "buy", "deploy", "charge", "transfer", "publish",
+]);
 export function mcpToolRequiresApproval(toolName: string): boolean {
-  return DESTRUCTIVE_TOOL.test(toolName);
+  // Tool names mix snake_case, kebab-case and camelCase (create_issue,
+  // sendMessage, delete-file). Split on case boundaries and separators, then
+  // match whole verb segments so read-only names like list_issues stay free.
+  const segments = toolName
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .filter(Boolean);
+  return segments.some((segment) => DESTRUCTIVE_VERBS.has(segment));
 }
 
 /* ---------------- Declarative executor (whitelisted primitives only) ---------------- */
@@ -652,6 +663,69 @@ export async function touchCapability(db: CapabilityDatabase, ownerId: string, c
   ).bind(new Date().toISOString(), ownerId, capabilityId).run().catch(() => undefined);
 }
 
+/**
+ * Deterministic OpenAPI -> Adapter conversion. No model is involved: paths
+ * become guarded_http_fetch steps, path/query parameters become typed
+ * inputs. Non-GET operations become steps too, but runtime approval gating
+ * (specRequiresApproval) keeps them inert until the Owner confirms.
+ */
+export function adapterSpecFromOpenApi(doc: unknown, sourceUrl: string): DeclarativeSpec {
+  const origin = assertSafeOutboundUrl(sourceUrl).origin;
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) throw new Error("OpenAPI document must be an object.");
+  const root = doc as Record<string, unknown>;
+  const paths = root.paths;
+  if (!paths || typeof paths !== "object" || Array.isArray(paths)) throw new Error("OpenAPI document has no paths.");
+  const info = (root.info && typeof root.info === "object") ? root.info as Record<string, unknown> : {};
+  const title = typeof info.title === "string" && info.title.trim() ? info.title.trim() : "API";
+
+  const inputs: CapabilityInput[] = [];
+  const seenInputs = new Set<string>();
+  const addInput = (name: string, required: boolean) => {
+    if (!/^[a-z][a-z0-9_]*$/.test(name) || seenInputs.has(name)) return;
+    seenInputs.add(name);
+    inputs.push({ name, type: "string", required });
+  };
+
+  const steps: CapabilityStep[] = [];
+  for (const path of Object.keys(paths).sort()) {
+    if (steps.length >= 20) break;
+    const ops = (paths as Record<string, unknown>)[path];
+    if (!ops || typeof ops !== "object" || Array.isArray(ops)) continue;
+    const pathParams = [...path.matchAll(/\{(\w+)\}/g)].map((m) => m[1]);
+    const urlTemplate = origin + path.replace(/\{(\w+)\}/g, "{{$1}}");
+    for (const method of Object.keys(ops).sort()) {
+      if (steps.length >= 20) break;
+      if (!["get", "head", "post", "put", "patch", "delete"].includes(method)) continue;
+      const op = (ops as Record<string, unknown>)[method] as Record<string, unknown> | null;
+      const params = Array.isArray(op?.parameters) ? op.parameters : [];
+      let usable = true;
+      for (const p of params) {
+        const rec = p as Record<string, unknown>;
+        const pname = typeof rec?.name === "string" ? rec.name : "";
+        if (rec?.in === "path" || rec?.in === "query") {
+          if (!/^[a-z][a-z0-9_]*$/.test(pname)) { usable = false; break; }
+          addInput(pname, rec.in === "path" || rec.required === true);
+        }
+      }
+      if (!usable) continue;
+      pathParams.forEach((name) => addInput(name, true));
+      steps.push({
+        tool: "guarded_http_fetch",
+        args: method === "get" || method === "head"
+          ? { urlTemplate, method: method.toUpperCase() }
+          : { urlTemplate, method: method.toUpperCase(), body: {} },
+      });
+    }
+  }
+  if (steps.length === 0) throw new Error("OpenAPI document yielded no usable operations.");
+  return {
+    name: `${title} adapter`.slice(0, 80),
+    description: `Adapter derived from the official OpenAPI document at ${sourceUrl}`.slice(0, 300),
+    inputs,
+    steps,
+  };
+}
+
 /* ---------------- Cascade resolution ---------------- */
 
 export interface ResolveResult {
@@ -681,7 +755,7 @@ export async function resolveCapability(
   text: string,
   ownerId: string,
   db: CapabilityDatabase,
-  opts: { mcpEndpoint?: string; adapterSpec?: unknown; fetcher?: typeof fetch; authToken?: string },
+  opts: { mcpEndpoint?: string; adapterSpec?: unknown; openApiUrl?: string; fetcher?: typeof fetch; authToken?: string },
 ): Promise<ResolveResult> {
   const intent = parseCapabilityIntent(text);
   if (!intent) throw new Error("কোনো MCP/plugin/skill intent বোঝা যায়নি। উদাহরণ: \"GitHub MCP কানেক্ট করে issues দেখো\"।");
@@ -699,6 +773,19 @@ export async function resolveCapability(
       return { intent, sourceType: "connected", label: SOURCE_LABELS.connected, capability };
     } catch (error) {
       mcpError = error instanceof Error ? error.message : "MCP connection failed.";
+    }
+  }
+
+  if (opts.openApiUrl) {
+    try {
+      const fetched = await guardedFetchText(opts.fetcher ?? fetch, opts.openApiUrl, { maxBytes: 1024 * 1024 });
+      let doc: unknown;
+      try { doc = JSON.parse(fetched.text); } catch { throw new Error("OpenAPI document is not valid JSON."); }
+      const spec = validateDeclarativeSpec(adapterSpecFromOpenApi(doc, opts.openApiUrl));
+      const capability = await saveCapability(db, ownerId, spec.name, "adapter", spec);
+      return { intent, sourceType: "adapter", label: SOURCE_LABELS.adapter, capability, mcpError };
+    } catch (error) {
+      mcpError = `${mcpError ? `${mcpError} ` : ""}OpenAPI adapter failed: ${error instanceof Error ? error.message : "unknown"}`.trim();
     }
   }
 
@@ -781,6 +868,7 @@ export async function handleCapabilityRequest(
     try {
       const result = await resolveCapability(body.text, ownerId, db, {
         mcpEndpoint: typeof body.mcpEndpoint === "string" ? body.mcpEndpoint : undefined,
+        openApiUrl: typeof body.openApiUrl === "string" ? body.openApiUrl : undefined,
         adapterSpec: body.adapterSpec,
         fetcher,
         authToken: typeof body.authToken === "string" ? body.authToken : undefined,

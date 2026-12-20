@@ -106,6 +106,28 @@ test("SSRF guard blocks private, loopback, metadata, http, credential and odd ho
   for (const url of blocked) assert.throws(() => assertSafeOutboundUrl(url), Error, url);
   assert.equal(assertSafeOutboundUrl("https://mcp.example.com/rpc").hostname, "mcp.example.com");
   assert.doesNotThrow(() => assertSafeOutboundUrl("https://8.8.8.8/dns"));
+  assert.doesNotThrow(() => assertSafeOutboundUrl("https://[2606:4700:4700::1111]/dns"));
+});
+
+test("outbound rate limiter allows up to the limit per host-minute, then blocks", async () => {
+  const { checkOutboundRateLimit } = await import("./capabilities.ts");
+  const host = "ratelimit-probe.example";
+  for (let i = 0; i < 60; i++) assert.equal(checkOutboundRateLimit(host, 1_700_000_000_000), true);
+  assert.equal(checkOutboundRateLimit(host, 1_700_000_000_000), false);
+  assert.equal(checkOutboundRateLimit("other-host.example", 1_700_000_000_000), true);
+});
+
+test("guarded fetch follows a same-origin relative redirect to a public https URL", async () => {
+  let calls = 0;
+  const fetcher = (async () => {
+    calls++;
+    if (calls === 1) return new Response(null, { status: 302, headers: { location: "/next" } });
+    return new Response("landed", { headers: { "content-type": "text/plain" } });
+  }) as typeof fetch;
+  const result = await guardedFetchText(fetcher, "https://example.com/start");
+  assert.equal(result.status, 200);
+  assert.equal(result.text, "landed");
+  assert.equal(result.url, "https://example.com/next");
 });
 
 test("guarded fetch re-validates redirects and enforces size/time limits", async () => {
@@ -304,4 +326,103 @@ test("handler: intent creates synthesized capability, list is owner-scoped, appr
     `/api/capabilities/${created.capability.id}`, { AGENT_DB: db }, "owner-a", fetcher,
   );
   assert.equal(delRes.status, 200);
+});
+
+test("MCP client parses text/event-stream (SSE) responses from Streamable HTTP servers", async () => {
+  const sseFetch = (async (_input: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { method?: string; id?: number };
+    if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+    const result = body.method === "tools/list"
+      ? { tools: [{ name: "search" }] }
+      : { protocolVersion: "2025-03-26" };
+    return new Response(
+      `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: body.id, result })}\n\n`,
+      { headers: { "content-type": "text/event-stream" } },
+    );
+  }) as typeof fetch;
+  const client = new McpClient("https://mcp.example.com/rpc", sseFetch);
+  await client.initialize();
+  assert.equal((await client.listTools())[0].name, "search");
+});
+
+test("MCP destructive-tool classification gates side-effecting tools behind approval", async () => {
+  const { mcpToolRequiresApproval } = await import("./capabilities.ts");
+  assert.equal(mcpToolRequiresApproval("search"), false);
+  assert.equal(mcpToolRequiresApproval("list_issues"), false);
+  assert.equal(mcpToolRequiresApproval("create_issue"), true);
+  assert.equal(mcpToolRequiresApproval("delete_file"), true);
+  assert.equal(mcpToolRequiresApproval("send_message"), true);
+
+  // Handler-level: a connected capability run naming a destructive tool must
+  // return 403 APPROVAL_REQUIRED without contacting the MCP server at all.
+  const db = new MemoryDb();
+  const state = { calls: [] as string[], seenSession: null as string | null };
+  const connected = await saveCapability(db, "owner-a", "GitHub MCP", "connected", {
+    endpoint: "https://mcp.example.com/rpc", tools: [{ name: "create_issue" }],
+  });
+  const post = (path: string, body: unknown) => new Request(`https://worker.example${path}`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  const res = await handleCapabilityRequest(
+    post(`/api/capabilities/${connected.capability_id}/run`, { mcpTool: "create_issue", mcpArguments: { title: "x" } }),
+    `/api/capabilities/${connected.capability_id}/run`, { AGENT_DB: db }, "owner-a", mockMcpFetch(state),
+  );
+  assert.equal(res.status, 403);
+  assert.equal(((await res.json()) as { code: string }).code, "APPROVAL_REQUIRED");
+  assert.equal(state.calls.length, 0);
+});
+
+test("OpenAPI document deterministically becomes an adapter spec (path params -> inputs)", async () => {
+  const { adapterSpecFromOpenApi, specRequiresApproval } = await import("./capabilities.ts");
+  const doc = {
+    openapi: "3.0.0",
+    info: { title: "Charges API" },
+    paths: {
+      "/charges": {
+        get: { parameters: [{ name: "limit", in: "query", required: false }] },
+        post: {},
+      },
+      "/charges/{id}": {
+        get: { parameters: [{ name: "id", in: "path", required: true }] },
+      },
+    },
+  };
+  const spec = adapterSpecFromOpenApi(doc, "https://api.example.com/openapi.json");
+  assert.equal(spec.name, "Charges API adapter");
+  assert.deepEqual(spec.inputs, [
+    { name: "limit", type: "string", required: false },
+    { name: "id", type: "string", required: true },
+  ]);
+  assert.equal(spec.steps.length, 3);
+  assert.equal(spec.steps[2].args?.urlTemplate, "https://api.example.com/charges/{{id}}");
+  // The POST step exists, so the runtime approval gate must engage.
+  assert.equal(specRequiresApproval(spec), true);
+
+  // End-to-end through the cascade: mock fetcher serves the OpenAPI document.
+  const db = new MemoryDb();
+  const fetcher = (async (input: unknown) => {
+    const url = String(input);
+    if (url.includes("openapi.json")) return new Response(JSON.stringify(doc), { headers: { "content-type": "application/json" } });
+    return new Response("{}", { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  const resolved = await resolveCapability("Charges plugin যোগ করে billing দেখো", "owner-a", db, {
+    openApiUrl: "https://api.example.com/openapi.json", fetcher,
+  });
+  assert.equal(resolved.sourceType, "adapter");
+  assert.equal(resolved.label, "Adapter");
+});
+
+test("credentials are never persisted: auth tokens stay out of D1 specs", async () => {
+  const db = new MemoryDb();
+  const state = { calls: [] as string[], seenSession: null as string | null };
+  const resolved = await resolveCapability("GitHub MCP কানেক্ট করে issues দেখো", "owner-a", db, {
+    mcpEndpoint: "https://mcp.example.com/rpc",
+    fetcher: mockMcpFetch(state),
+    authToken: "super-secret-token-value-12345",
+  });
+  assert.equal(resolved.sourceType, "connected");
+  const stored = db.rows.find((r) => r.capability_id === resolved.capability.capability_id);
+  assert.ok(stored);
+  assert.equal(stored.spec.includes("super-secret-token-value-12345"), false);
+  assert.equal(stored.spec.includes("authToken"), false);
 });

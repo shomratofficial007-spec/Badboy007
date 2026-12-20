@@ -54,4 +54,10 @@ test("Android gate: API 24+ supported, older Android gets the fallback", () => {
   assert.equal(supportsCapabilitiesScreen("android", 34), true);
   assert.equal(supportsCapabilitiesScreen("android", 23), false);
   assert.equal(supportsCapabilitiesScreen("ios", 0), true);
+  // Platform.Version on Android is Build.VERSION.SDK_INT (number), but be
+  // strict about string/unknown values rather than assuming support.
+  assert.equal(supportsCapabilitiesScreen("android", "24"), true);
+  assert.equal(supportsCapabilitiesScreen("android", "23"), false);
+  assert.equal(supportsCapabilitiesScreen("android", undefined), false);
+  assert.equal(supportsCapabilitiesScreen("android", "unknown"), false);
 });

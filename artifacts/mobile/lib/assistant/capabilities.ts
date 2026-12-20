@@ -62,13 +62,19 @@ export function capabilityRequiresApproval(capability: CapabilityRecord): boolea
   });
 }
 
+/** Android 7 / API 24 is the floor for the whole app (see CONTRIBUTING.md). */
+export const MIN_CAPABILITY_SDK_INT = 24;
+
 /**
- * Android 7 / API 24 is the floor. On Android, Platform.Version is the API
- * level; below 24 (or unknown older values) the screen shows a graceful
- * fallback instead of breaking. Non-Android platforms are unaffected.
+ * Android SDK_INT gate. On Android, React Native's `Platform.Version` IS the
+ * device's `Build.VERSION.SDK_INT` value, so the screen passes
+ * `Platform.Version` as `sdkInt` (e.g. in capabilities.tsx:
+ * `supportsCapabilitiesScreen(Platform.OS, Platform.Version)`).
+ * Below API 24 — or when the value is unknown/unparseable — the screen shows
+ * a graceful fallback instead of breaking. Non-Android platforms unaffected.
  */
-export function supportsCapabilitiesScreen(os: string, platformVersion: number | string): boolean {
+export function supportsCapabilitiesScreen(os: string, sdkInt: number | string | undefined): boolean {
   if (os !== "android") return true;
-  const version = typeof platformVersion === "number" ? platformVersion : Number.parseInt(platformVersion, 10);
-  return Number.isFinite(version) && version >= 24;
+  const version = typeof sdkInt === "number" ? sdkInt : Number.parseInt(String(sdkInt ?? ""), 10);
+  return Number.isFinite(version) && version >= MIN_CAPABILITY_SDK_INT;
 }
