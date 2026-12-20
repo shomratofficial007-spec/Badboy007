@@ -96,7 +96,7 @@ jobs:
           pnpm --filter @workspace/mobile test
           '
 
-      - name: Verify LCOV contains real execution coverage for protected Worker routes
+      - name: Verify LCOV contains real execution coverage for protected sources
         run: |
           node --input-type=module <<'NODE'
           import fs from 'node:fs';
@@ -108,6 +108,7 @@ jobs:
           const required = [
             'functions/api/[[path]].ts',
             'functions/api/personalAuth.ts',
+            'scripts/generate-identity-prompt.mjs',
           ];
 
           for (const expected of required) {
