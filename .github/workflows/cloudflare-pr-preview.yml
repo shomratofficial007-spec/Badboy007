@@ -197,35 +197,72 @@ jobs:
           fi
           echo "configured=true" >> "$GITHUB_OUTPUT"
 
-      - name: Checkout PR
+      # Same-revision idempotency: a second approval event for the commit
+      # the preview Worker already serves (for example a review approval
+      # after a label approval) must not provision a fresh database and
+      # strand the test data in the previous one.
+      - name: Check active preview revision
+        id: active-revision
         if: steps.creds.outputs.configured == 'true'
+        env:
+          CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
+          PREVIEW_WORKER_NAME: badboy-vs-versel-ai-pr-${{ github.event.pull_request.number }}
+          PREVIEW_REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.error, urllib.request
+          account = os.environ["CLOUDFLARE_PREVIEW_ACCOUNT_ID"]
+          token = os.environ["CLOUDFLARE_PREVIEW_API_TOKEN"]
+          worker_name = os.environ["PREVIEW_WORKER_NAME"]
+          revision = os.environ["PREVIEW_REVISION"]
+          url = f"https://api.cloudflare.com/client/v4/accounts/{account}/workers/scripts/{worker_name}/settings"
+          req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+          already = False
+          try:
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  payload = json.loads(resp.read().decode() or "{}")
+              bindings = ((payload.get("result") or {}).get("bindings") or []) if payload.get("success") else []
+              served = next((b.get("text") or b.get("value") for b in bindings if b.get("name") == "PREVIEW_REVISION"), None)
+              has_d1 = any(b.get("database_id") or b.get("id") for b in bindings if b.get("name") != "PREVIEW_REVISION")
+              already = served == revision and has_d1
+          except urllib.error.HTTPError as error:
+              if error.code != 404:
+                  print(f"::notice::Could not read active preview revision: {error}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"already_deployed={'true' if already else 'false'}\n")
+          print(f"Active preview already serves revision {revision}: {already}")
+          PY
+
+      - name: Checkout PR
+        if: steps.creds.outputs.configured == 'true' && steps.active-revision.outputs.already_deployed != 'true' && steps.active-revision.outputs.already_deployed != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Set up pnpm
-        if: steps.creds.outputs.configured == 'true'
+        if: steps.creds.outputs.configured == 'true' && steps.active-revision.outputs.already_deployed != 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 10.8.1
 
       - name: Set up Node.js
-        if: steps.creds.outputs.configured == 'true'
+        if: steps.creds.outputs.configured == 'true' && steps.active-revision.outputs.already_deployed != 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: pnpm
 
       - name: Install dependencies
-        if: steps.creds.outputs.configured == 'true'
+        if: steps.creds.outputs.configured == 'true' && steps.active-revision.outputs.already_deployed != 'true'
         run: pnpm install --frozen-lockfile
 
       - name: Build and typecheck
-        if: steps.creds.outputs.configured == 'true'
+        if: steps.creds.outputs.configured == 'true' && steps.active-revision.outputs.already_deployed != 'true'
         run: pnpm build
 
       - name: Reclaim orphaned preview databases from cancelled runs
-        if: steps.creds.outputs.configured == 'true'
+        if: steps.creds.outputs.configured == 'true' && steps.active-revision.outputs.already_deployed != 'true'
         continue-on-error: true
         env:
           CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
@@ -290,11 +327,12 @@ jobs:
 
       - name: Create fresh per-run preview D1 database
         id: preview-db
-        if: steps.creds.outputs.configured == 'true'
+        if: steps.creds.outputs.configured == 'true' && steps.active-revision.outputs.already_deployed != 'true'
         env:
           CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
           CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
           PREVIEW_WORKER_NAME: badboy-vs-versel-ai-pr-${{ github.event.pull_request.number }}
+          PREVIEW_REVISION: ${{ github.event.pull_request.head.sha }}
           PREVIEW_DB_NAME: badboy-agent-db-pr-${{ github.event.pull_request.number }}-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
@@ -330,6 +368,7 @@ jobs:
               output.write(f"database_id={preview_database_id}\n")
               output.write(f"database_name={database_name}\n")
           config["name"] = os.environ["PREVIEW_WORKER_NAME"]
+          config["vars"] = {**(config.get("vars") or {}), "PREVIEW_REVISION": os.environ["PREVIEW_REVISION"]}
           config["d1_databases"] = [{**database, "database_id": preview_database_id, "database_name": database_name} for database in databases]
           with open("wrangler.preview.json", "w", encoding="utf-8") as out:
               json.dump(config, out, indent=2)
@@ -338,7 +377,7 @@ jobs:
 
       - name: Apply preview migrations
         id: migrate
-        if: steps.creds.outputs.configured == 'true'
+        if: steps.creds.outputs.configured == 'true' && steps.active-revision.outputs.already_deployed != 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
@@ -349,7 +388,7 @@ jobs:
 
       - name: Deploy isolated PR Worker
         id: deploy
-        if: steps.creds.outputs.configured == 'true'
+        if: steps.creds.outputs.configured == 'true' && steps.active-revision.outputs.already_deployed != 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
@@ -359,10 +398,35 @@ jobs:
 
       - name: Read preview Worker URL
         id: preview-url
-        if: steps.deploy.outcome == 'success'
+        if: >-
+          steps.creds.outputs.configured == 'true' &&
+          (steps.deploy.outcome == 'success' || steps.active-revision.outputs.already_deployed == 'true')
+        env:
+          CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
+          PREVIEW_WORKER_NAME: badboy-vs-versel-ai-pr-${{ github.event.pull_request.number }}
+          DEPLOY_OUTCOME: ${{ steps.deploy.outcome }}
         run: |
           set -euo pipefail
-          PREVIEW_URL="$(grep -Eo 'https://[^ ]+\.workers\.dev' deploy.log | tail -n 1)"
+          if [ "$DEPLOY_OUTCOME" == "success" ]; then
+            PREVIEW_URL="$(grep -Eo 'https://[^ ]+\.workers\.dev' deploy.log | tail -n 1)"
+          else
+            # Already-serving revision: derive the workers.dev URL from the
+            # account subdomain instead of a fresh deploy log.
+            SUBDOMAIN="$(python3 - <<'PY'
+          import json, os, urllib.request
+          account = os.environ["CLOUDFLARE_PREVIEW_ACCOUNT_ID"]
+          token = os.environ["CLOUDFLARE_PREVIEW_API_TOKEN"]
+          req = urllib.request.Request(
+              f"https://api.cloudflare.com/client/v4/accounts/{account}/workers/subdomain",
+              headers={"Authorization": f"Bearer {token}"})
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              payload = json.loads(resp.read().decode() or "{}")
+          print((payload.get("result") or {}).get("subdomain") or "")
+          PY
+          )"
+            PREVIEW_URL="https://${PREVIEW_WORKER_NAME}.${SUBDOMAIN}.workers.dev"
+          fi
           if [ -z "$PREVIEW_URL" ]; then
             echo "::error::Wrangler did not report a workers.dev preview URL."
             exit 1

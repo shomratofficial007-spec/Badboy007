@@ -35,9 +35,17 @@ describe("PR preview isolation", () => {
     expect(source).not.toContain("secrets.CLOUDFLARE_ACCOUNT_ID");
     expect(source).not.toContain("secrets.CLOUDFLARE_D1_DATABASE_ID");
     expect(source).toContain("persist-credentials: false");
-    const previewJob = source.slice(source.indexOf("  preview:"), source.indexOf("  cleanup:"));
+    const previewJob = source.slice(
+      source.indexOf("  deploy-preview:"),
+      source.indexOf("  publish-preview-link:"),
+    );
     expect(previewJob).toContain("contents: read");
-    expect(previewJob).toContain("pull-requests: write");
+    expect(previewJob).not.toContain("pull-requests: write");
+    const publishJob = source.slice(
+      source.indexOf("  publish-preview-link:"),
+      source.indexOf("  cleanup:"),
+    );
+    expect(publishJob).toContain("pull-requests: write");
   });
 
   it("skips fork PRs and never runs for cross-repository heads", () => {
