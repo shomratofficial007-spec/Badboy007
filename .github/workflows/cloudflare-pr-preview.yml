@@ -208,7 +208,8 @@ jobs:
           CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
           CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
           PREVIEW_WORKER_NAME: badboy-vs-versel-ai-pr-${{ github.event.pull_request.number }}
-          PREVIEW_REVISION: ${{ github.event.pull_request.head.sha }}
+          # github.sha is the exact commit actions/checkout builds for pull_request events (the head+base merge commit), so a moved base counts as a new revision even when the head SHA is unchanged.
+          PREVIEW_REVISION: ${{ github.sha }}
         run: |
           python3 - <<'PY'
           import json, os, urllib.error, urllib.request
@@ -332,7 +333,8 @@ jobs:
           CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
           CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
           PREVIEW_WORKER_NAME: badboy-vs-versel-ai-pr-${{ github.event.pull_request.number }}
-          PREVIEW_REVISION: ${{ github.event.pull_request.head.sha }}
+          # github.sha is the exact commit actions/checkout builds for pull_request events (the head+base merge commit), so a moved base counts as a new revision even when the head SHA is unchanged.
+          PREVIEW_REVISION: ${{ github.sha }}
           PREVIEW_DB_NAME: badboy-agent-db-pr-${{ github.event.pull_request.number }}-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
