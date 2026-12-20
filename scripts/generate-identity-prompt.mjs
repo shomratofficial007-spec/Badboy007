@@ -41,7 +41,7 @@ if (identity.includes('Permission Rules')) {
 }
 
 // Mandatory permanent anchors — any future change that removes these will fail CI.
-const requiredAnchors = [
+export const REQUIRED_IDENTITY_ANCHORS = [
   { key: 'Badboy007', label: 'AI name Badboy007' },
   { key: 'Shomrat', label: 'Owner name Shomrat' },
   { key: 'বন্ধু', label: 'mandatory বন্ধু addressing rule for Owner' },
@@ -49,14 +49,18 @@ const requiredAnchors = [
   { key: 'প্রতারণামূলক', label: 'hard rule against deceptive speech' },
 ];
 
-for (const anchor of requiredAnchors) {
-  if (!identity.includes(anchor.key)) {
-    throw new Error(
-      `prompts/badboy007-system-prompt.md: mandatory identity rule missing (${anchor.label}). ` +
-      `This is a permanent Owner rule. Restore it before regenerating. CI will block merge.`,
-    );
+export function validateIdentity(identity) {
+  for (const anchor of REQUIRED_IDENTITY_ANCHORS) {
+    if (!identity.includes(anchor.key)) {
+      throw new Error(
+        `prompts/badboy007-system-prompt.md: mandatory identity rule missing (${anchor.label}). ` +
+        `This is a permanent Owner rule. Restore it before regenerating. CI will block merge.`,
+      );
+    }
   }
 }
+
+validateIdentity(identity);
 
 const output = [
   '// GENERATED from prompts/badboy007-system-prompt.md by scripts/generate-identity-prompt.mjs.',

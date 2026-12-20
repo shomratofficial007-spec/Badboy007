@@ -350,6 +350,9 @@ jobs:
         with:
           node-version: 22
 
+      - name: Test mandatory identity anchors
+        run: node --test scripts/tests/generate-identity-prompt.test.mjs
+
       # The hardcoded Badboy007 identity in every system prompt is
       # generated from the protected prompts/badboy007-system-prompt.md.
       # Regenerating here and diffing guarantees the runtime identity can
