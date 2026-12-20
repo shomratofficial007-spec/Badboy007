@@ -223,24 +223,6 @@ jobs:
           grep -q 'badboy-plugin-repo' "$SETTINGS_FILE"
           echo "Using the preinstalled JDK and direct Maven Central Kotlin plugin resolution for CodeQL."
 
-      # Expo's included build (expo-modules-autolinking/expo-gradle-plugin)
-      # requests org.jetbrains.kotlin.jvm 2.1.20 through the Plugin Portal
-      # marker, which intermittently fails to resolve on GitHub runners and
-      # broke Analyze (java-kotlin). Resolve it by module coordinates from the
-      # locally seeded repository, same as android-apk-free.yml.
-      - name: Patch expo-modules-autolinking included build settings for the Kotlin plugin
-        if: matrix.language == 'java-kotlin'
-        shell: bash
-        env:
-          LOCAL_PLUGIN_REPO: ${{ runner.temp }}/badboy-plugin-repo
-        run: |
-          set -euo pipefail
-          SETTINGS_FILE="$(find node_modules/.pnpm -path '*/expo-modules-autolinking/android/expo-gradle-plugin/settings.gradle.kts' -print -quit)"
-          test -n "$SETTINGS_FILE"
-          python3 .github/scripts/patch-kotlin-plugin-settings.py "$SETTINGS_FILE"
-          grep -q 'org.jetbrains.kotlin:kotlin-gradle-plugin' "$SETTINGS_FILE"
-          grep -q 'badboy-plugin-repo' "$SETTINGS_FILE"
-
       - name: Initialize CodeQL
         uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
