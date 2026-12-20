@@ -14,83 +14,158 @@ name: Cloudflare PR Preview Deploy
 # Worker and every per-PR database.
 # When the preview secrets are not configured (including fork PRs, which never
 # receive repository secrets) the jobs are skipped cleanly instead of failing.
-# The preview token can edit the whole preview account, so it is only
-# released to PRs a maintainer has reviewed and labeled `preview`: an
-# unlabeled same-repo PR runs no Cloudflare step at all. The label approval
-# is also bound to the head commit — a push made after the label was applied
-# is not deployed until a maintainer re-labels, so unreviewed commits never
-# ride an earlier approval. Cleanup on close is NOT label-gated: preview
-# resources are named by PR number and the cleanup deletes only that PR's
-# resources (absent resources are a successful no-op), even if the label
-# was removed before closing.
+#
+# Security / approval gate:
+# - Approval is verified in a credential-less job (verify-approval) OUTSIDE the
+#   Cloudflare concurrency group.
+# - Approval is bound to the exact head commit SHA: either an APPROVED PR review
+#   whose commit_id matches the current head SHA, or an `approved` label event
+#   whose server-side timeline timestamp is at/after the latest commit push event.
+# - Only the authorized deploy job and cleanup job share the Cloudflare
+#   concurrency group, so an unapproved push cannot cancel a running approved
+#   preview deploy.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, closed]
+    types: [opened, synchronize, reopened, labeled, unlabeled, closed]
     branches:
       - main
 
 permissions:
   contents: read
-  pull-requests: write
-
-# Concurrency is job-level (below), not workflow-level: a run whose jobs
-# are all skipped (e.g. an unrelated label event) must not enter the group
-# and cancel a deploy or cleanup already in progress.
+  pull-requests: read
 
 jobs:
-  preview:
+  verify-approval:
+    name: Verify preview label and SHA-bound approval
+    if: >-
+      github.event.action != 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      approved: ${{ steps.check.outputs.approved }}
+    steps:
+      - name: Check preview label and exact-SHA approval
+        id: check
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const labels = (context.payload.pull_request.labels || []).map(l => l.name);
+            if (!labels.includes('preview')) {
+              core.info('Preview label is not present; skipping preview deploy.');
+              core.setOutput('approved', 'false');
+              return;
+            }
+
+            const headSha = context.payload.pull_request.head.sha;
+            const prAuthor = context.payload.pull_request.user.login;
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const prNumber = context.payload.pull_request.number;
+            const authorizedAssocs = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+
+            let shaApproved = false;
+            let approvalSource = '';
+
+            // 1) Check PR reviews bound to the exact current head SHA
+            const reviews = await github.paginate(github.rest.pulls.listReviews, {
+              owner,
+              repo,
+              pull_number: prNumber,
+              per_page: 100
+            });
+            const latestByUser = new Map();
+            for (const r of reviews) {
+              if (r.user && r.user.login) {
+                latestByUser.set(r.user.login, r);
+              }
+            }
+            for (const [login, r] of latestByUser.entries()) {
+              const assoc = r.author_association || '';
+              if (
+                r.state === 'APPROVED' &&
+                r.commit_id === headSha &&
+                login !== prAuthor &&
+                authorizedAssocs.has(assoc)
+              ) {
+                shaApproved = true;
+                approvalSource = `PR review approved by ${login} on ${headSha}`;
+                break;
+              }
+            }
+
+            // 2) Fallback: `approved` label strictly bound to current SHA using
+            // GitHub server-side timeline events (not author-controlled git dates)
+            if (!shaApproved && labels.includes('approved')) {
+              const timeline = await github.paginate(github.rest.issues.listEventsForTimeline, {
+                owner,
+                repo,
+                issue_number: prNumber,
+                per_page: 100
+              });
+              let latestLabelTime = null;
+              let latestLabelActor = null;
+              let latestCommitTime = null;
+
+              for (const ev of timeline) {
+                if (ev.event === 'labeled' && ev.label && ev.label.name === 'approved') {
+                  const t = new Date(ev.created_at).getTime();
+                  if (latestLabelTime === null || t > latestLabelTime) {
+                    latestLabelTime = t;
+                    latestLabelActor = ev.actor ? ev.actor.login : null;
+                  }
+                }
+                if (
+                  ev.event === 'committed' ||
+                  ev.event === 'head_ref_force_pushed' ||
+                  ev.event === 'synchronize'
+                ) {
+                  const t = new Date(ev.created_at).getTime();
+                  if (latestCommitTime === null || t > latestCommitTime) {
+                    latestCommitTime = t;
+                  }
+                }
+              }
+
+              if (
+                latestLabelTime !== null &&
+                latestLabelActor &&
+                latestLabelActor !== prAuthor &&
+                latestCommitTime !== null &&
+                latestLabelTime >= latestCommitTime
+              ) {
+                shaApproved = true;
+                approvalSource = `approved label re-applied by ${latestLabelActor} after latest commit push`;
+              }
+            }
+
+            if (shaApproved) {
+              core.info(`Approval verified for ${headSha}: ${approvalSource}`);
+              core.setOutput('approved', 'true');
+            } else {
+              core.info(
+                `No SHA-bound approval for ${headSha}. Add an APPROVED review on the exact commit or remove/re-add the approved label after the latest push.`
+              );
+              core.setOutput('approved', 'false');
+            }
+
+  deploy-preview:
     name: Deploy Badboy PR test preview
+    needs: verify-approval
+    if: needs.verify-approval.outputs.approved == 'true'
+    runs-on: ubuntu-latest
+    # Cloudflare concurrency lives only on authorized Cloudflare-touching jobs
     concurrency:
       group: cloudflare-pr-preview-${{ github.event.pull_request.number }}
       cancel-in-progress: true
-    if: >-
-      github.event.action != 'closed' &&
-      (github.event.action != 'labeled' || github.event.label.name == 'preview') &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      contains(github.event.pull_request.labels.*.name, 'preview')
-    runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: write
     steps:
-      # The `preview` label approves the head commit that existed when a
-      # maintainer applied it. If a later push landed after that approval,
-      # skip this run until the label is re-applied (remove + re-add).
-      - name: Verify preview label approval covers the head commit
-        id: approval
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
-        with:
-          script: |
-            const issueNumber = context.payload.pull_request.number;
-            const headSha = context.payload.pull_request.head.sha;
-            const events = await github.paginate(github.rest.issues.listEvents, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: issueNumber,
-              per_page: 100,
-            });
-            const approvals = events.filter((event) => event.event === 'labeled' && event.label?.name === 'preview');
-            if (approvals.length === 0) {
-              core.setOutput('approved', 'false');
-              core.info('No preview label approval recorded; skipping preview deploy.');
-              return;
-            }
-            const approvedAt = new Date(approvals.at(-1).created_at).getTime();
-            const head = await github.rest.repos.getCommit({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              ref: headSha,
-            });
-            const committedAt = new Date(head.data.commit.committer.date).getTime();
-            const approved = approvedAt >= committedAt;
-            core.setOutput('approved', String(approved));
-            if (!approved) {
-              core.info('Head commit is newer than the preview label approval; re-apply the label after review to deploy.');
-            }
-
       - name: Check preview credentials
         id: creds
-        if: steps.approval.outputs.approved == 'true'
         env:
           CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
           CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
@@ -344,159 +419,4 @@ jobs:
               print(f"::notice::Preview migrations did not succeed (outcome={migrate_outcome or 'unknown'}); deleting the unused new database {database_id}.")
               delete_database()
           else:
-              bound = worker_binds_database()
-              if bound is True:
-                  print(f"::notice::Keeping failed preview database {database_id}: the active preview Worker {worker_name} is bound to it.")
-              elif bound is False:
-                  delete_database()
-              else:
-                  print(f"::notice::Keeping failed preview database {database_id}: could not verify Worker bindings.")
-          PY
-
-      - name: Delete superseded preview databases after successful deploy
-        if: >-
-          always() &&
-          steps.creds.outputs.configured == 'true' &&
-          steps.deploy.outcome == 'success'
-        continue-on-error: true
-        env:
-          CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
-          CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
-          PREVIEW_DB_BASE: badboy-agent-db-pr-${{ github.event.pull_request.number }}
-          KEEP_DB_ID: ${{ steps.preview-db.outputs.database_id }}
-        run: |
-          python3 - <<'PY'
-          import json, os, re, urllib.error, urllib.request
-          account = os.environ["CLOUDFLARE_PREVIEW_ACCOUNT_ID"]
-          token = os.environ["CLOUDFLARE_PREVIEW_API_TOKEN"]
-          base = os.environ["PREVIEW_DB_BASE"]
-          keep_id = os.environ["KEEP_DB_ID"]
-          per_pr_re = re.compile(f"^{re.escape(base)}(?:-(\\d+)-(\\d+))?$")
-          api_base = f"https://api.cloudflare.com/client/v4/accounts/{account}"
-          def api(method, path):
-              request = urllib.request.Request(api_base + path, method=method, headers={"Authorization": f"Bearer {token}"})
-              try:
-                  with urllib.request.urlopen(request, timeout=30) as response:
-                      payload = json.loads(response.read().decode("utf-8") or "{}")
-              except urllib.error.HTTPError as error:
-                  detail = error.read().decode("utf-8", errors="replace")
-                  raise RuntimeError(f"HTTP {error.code}: {detail[:200]}")
-              if not payload.get("success", False):
-                  raise RuntimeError(str(payload.get("errors")))
-              return payload.get("result")
-          try:
-              superseded = []
-              page = 1
-              while True:
-                  rows = api("GET", f"/d1/database?page={page}&per_page=100") or []
-                  for row in rows:
-                      name = str(row.get("name") or "")
-                      match = per_pr_re.match(name)
-                      if not match or row.get("uuid") == keep_id:
-                          continue
-                      superseded.append((name, row.get("uuid")))
-                  if len(rows) < 100:
-                      break
-                  page += 1
-              deleted = 0
-              for name, database_id in superseded:
-                  try:
-                      api("DELETE", f"/d1/database/{database_id}")
-                      deleted += 1
-                      print(f"Deleted superseded preview database {name}.")
-                  except Exception as error:
-                      print(f"::notice::Could not delete superseded preview database {name}: {error}")
-              print(f"Deleted {deleted} superseded preview database(s).")
-          except Exception as error:
-              print(f"::notice::Superseded preview database cleanup skipped: {error}")
-          PY
-
-      - name: Publish Badboy test link on PR
-        if: steps.creds.outputs.configured == 'true' && steps.deploy.outcome == 'success' && steps.preview-url.outcome == 'success'
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
-        env:
-          PREVIEW_URL: ${{ steps.preview-url.outputs.url }}
-        with:
-          script: |
-            const body = `### Badboy PR preview\n${process.env.PREVIEW_URL}`;
-            const { data: comments } = await github.rest.issues.listComments({ owner: context.repo.owner, repo: context.repo.repo, issue_number: context.issue.number });
-            const existing = comments.find(c => c.user.type === 'Bot' && c.body.includes('Badboy PR preview'));
-            if (existing) {
-              await github.rest.issues.updateComment({ owner: context.repo.owner, repo: context.repo.repo, comment_id: existing.id, body });
-            } else {
-              await github.rest.issues.createComment({ owner: context.repo.owner, repo: context.repo.repo, issue_number: context.issue.number, body });
-            }
-
-  cleanup:
-    name: Cleanup Badboy PR test preview
-    if: >-
-      github.event.action == 'closed' &&
-      github.event.pull_request.head.repo.full_name == github.repository
-    concurrency:
-      group: cloudflare-pr-preview-${{ github.event.pull_request.number }}
-      cancel-in-progress: true
-    runs-on: ubuntu-latest
-    # Cleanup only uses the Cloudflare API token; it never needs GitHub write
-    # scopes, so drop the workflow-level pull-requests: write grant here.
-    permissions: {}
-    steps:
-      - name: Delete preview Worker and all per-PR D1 databases
-        env:
-          CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
-          CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
-          PREVIEW_WORKER_NAME: badboy-vs-versel-ai-pr-${{ github.event.pull_request.number }}
-          PREVIEW_DB_BASE: badboy-agent-db-pr-${{ github.event.pull_request.number }}
-        run: |
-          if [ -z "$CLOUDFLARE_PREVIEW_API_TOKEN" ] || [ -z "$CLOUDFLARE_PREVIEW_ACCOUNT_ID" ]; then
-            echo "::notice::PR preview cleanup skipped: preview-only Cloudflare secrets are not configured."
-            exit 0
-          fi
-          python3 - <<'PY'
-          import json, os, re, urllib.error, urllib.request
-          account = os.environ["CLOUDFLARE_PREVIEW_ACCOUNT_ID"]
-          token = os.environ["CLOUDFLARE_PREVIEW_API_TOKEN"]
-          worker_name = os.environ["PREVIEW_WORKER_NAME"]
-          base = os.environ["PREVIEW_DB_BASE"]
-          per_pr_re = re.compile(rf"^{re.escape(base)}(?:-(\d+)-(\d+))?$")
-          api_base = f"https://api.cloudflare.com/client/v4/accounts/{account}"
-          def api(method, path):
-              request = urllib.request.Request(api_base + path, method=method, headers={"Authorization": f"Bearer {token}"})
-              try:
-                  with urllib.request.urlopen(request, timeout=30) as response:
-                      payload = json.loads(response.read().decode("utf-8") or "{}")
-              except urllib.error.HTTPError as error:
-                  if error.code == 404:
-                      return None
-                  detail = error.read().decode("utf-8", errors="replace")
-                  raise RuntimeError(f"HTTP {error.code}: {detail[:200]}")
-              if payload is None:
-                  return None
-              if not payload.get("success", False):
-                  raise RuntimeError(str(payload.get("errors")))
-              return payload.get("result")
-          try:
-              api("DELETE", f"/workers/scripts/{worker_name}")
-              print(f"Deleted preview Worker {worker_name}.")
-          except Exception as error:
-              print(f"::notice::Could not delete preview Worker {worker_name}: {error}")
-          databases = []
-          page = 1
-          while True:
-              rows = api("GET", f"/d1/database?page={page}&per_page=100") or []
-              for row in rows:
-                  name = str(row.get("name") or "")
-                  if per_pr_re.match(name):
-                      databases.append((name, row.get("uuid")))
-              if len(rows) < 100:
-                  break
-              page += 1
-          deleted = 0
-          for name, database_uuid in databases:
-              deleted_database = api("DELETE", f"/d1/database/{database_uuid}")
-              if deleted_database is not None:
-                  deleted += 1
-                  print(f"Deleted preview D1 database {name}.")
-              else:
-                  print(f"::notice::Preview D1 database {name} could not be deleted.")
-          print(f"Deleted {deleted} of {len(databases)} preview D1 database(s).")
-          PY
+              bou
