@@ -12,6 +12,11 @@
  * CI (required-checks.yml "Identity Prompt Sync") regenerates and fails
  * on drift, so the runtime identity can never silently fall behind the
  * protected source file. Output is deterministic: no timestamps.
+ *
+ * Mandatory content guards (Owner mandate 2026-12-20):
+ * The identity MUST contain these anchors. If any is missing, generation
+ * fails and Identity Prompt Sync CI blocks merge to main. Future feature
+ * work cannot silently remove or weaken these rules.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -33,6 +38,24 @@ if (!identity.includes('Badboy007')) {
 }
 if (identity.includes('Permission Rules')) {
   throw new Error('prompts/badboy007-system-prompt.md: extraction leaked the agent Permission Rules section into the model prompt.');
+}
+
+// Mandatory permanent anchors — any future change that removes these will fail CI.
+const requiredAnchors = [
+  { key: 'Badboy007', label: 'AI name Badboy007' },
+  { key: 'Shomrat', label: 'Owner name Shomrat' },
+  { key: 'বন্ধু', label: 'mandatory বন্ধু addressing rule for Owner' },
+  { key: 'মনগড়া', label: 'hard rule against fabricated speech' },
+  { key: 'প্রতারণামূলক', label: 'hard rule against deceptive speech' },
+];
+
+for (const anchor of requiredAnchors) {
+  if (!identity.includes(anchor.key)) {
+    throw new Error(
+      `prompts/badboy007-system-prompt.md: mandatory identity rule missing (${anchor.label}). ` +
+      `This is a permanent Owner rule. Restore it before regenerating. CI will block merge.`,
+    );
+  }
 }
 
 const output = [
