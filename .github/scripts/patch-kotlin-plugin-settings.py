@@ -43,6 +43,9 @@ def patch(path: pathlib.Path) -> None:
 
     # Prefer the locally seeded repository, keeping the existing
     # repositories (Maven Central, Google, Gradle Plugin Portal) behind it.
+    # Put Maven Central mirrors ahead of mavenCentral(): repo.maven.apache.org
+    # rate-limits GitHub runners (HTTP 429), including for transitive
+    # Kotlin plugin dependencies (kotlin-gradle-plugin-idea, etc.).
     if "badboy-plugin-repo" not in text:
         local_repo = os.environ.get("LOCAL_PLUGIN_REPO", "")
         if not local_repo:
@@ -55,6 +58,8 @@ def patch(path: pathlib.Path) -> None:
             ANCHOR,
             "  repositories {\n"
             f'    maven {{ url = uri("{local_repo}") }}\n'
+            '    maven("https://maven-central.storage-download.googleapis.com/maven2/")\n'
+            '    maven("https://repo1.maven.org/maven2")\n'
             "    mavenCentral()",
             1,
         )

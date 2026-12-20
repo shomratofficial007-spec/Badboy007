@@ -53,6 +53,7 @@ jobs:
           --reporter=text
           --all
           --extension=.js
+          --extension=.mjs
           --extension=.ts
           --extension=.tsx
           --include='functions/**/*.ts'
