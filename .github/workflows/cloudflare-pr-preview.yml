@@ -12,8 +12,14 @@ name: Cloudflare PR Preview Deploy
 # deploys successfully; a failed migration cleans up the new database and
 # leaves the last working preview intact. The PR close job deletes the preview
 # Worker and every per-PR database.
-# When the preview secrets are not configured (including fork PRs, which never
-# receive repository secrets) the jobs are skipped cleanly instead of failing.
+# When the preview secrets are not configured the jobs are skipped cleanly
+# instead of failing. Fork PRs are excluded by the same-repo job conditions.
+#
+# This workflow MUST run from the base branch (`pull_request_target`), never
+# from the PR branch: with `pull_request` the PR author controls
+# verify-approval itself and could mint approval for arbitrary commits.
+# The trusted base workflow checks out the PR head by SHA into pr/ and only
+# APPROVED, SHA-bound runs ever receive the preview token (step-scoped env).
 #
 # Security / approval gate:
 # - Approval is verified in a credential-less job (verify-approval) OUTSIDE the
@@ -28,7 +34,10 @@ name: Cloudflare PR Preview Deploy
 #   concurrency group, so an unapproved push cannot cancel a running approved
 #   preview deploy.
 on:
-  pull_request:
+  # pull_request_target runs THIS workflow from the base branch, so PR code
+  # cannot rewrite the approval or deploy steps. The PR head is checked out
+  # explicitly by SHA in the deploy job.
+  pull_request_target:
     types: [opened, synchronize, reopened, labeled, unlabeled, closed]
     branches:
       - main
@@ -63,19 +72,28 @@ jobs:
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
-            const labels = (context.payload.pull_request.labels || []).map(l => l.name);
-            if (!labels.includes('preview')) {
-              core.info('Preview label is not present; skipping preview deploy.');
-              core.setOutput('approved', 'false');
-              return;
-            }
-
             const headSha = context.payload.pull_request.head.sha;
             const prAuthor = context.payload.pull_request.user.login;
             const owner = context.repo.owner;
             const repo = context.repo.repo;
             const prNumber = context.payload.pull_request.number;
             const authorizedAssocs = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+
+            // Read labels FRESH from the API, never from the event payload:
+            // a re-run replays the original payload, so a `preview` label
+            // removed since then would otherwise still look present and a
+            // revoked approval would deploy again.
+            const freshPr = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: prNumber,
+            });
+            const labels = (freshPr.data.labels || []).map(l => l.name);
+            if (!labels.includes('preview')) {
+              core.info('Preview label is not currently present; skipping preview deploy.');
+              core.setOutput('approved', 'false');
+              return;
+            }
 
             let shaApproved = false;
             let approvalSource = '';
@@ -208,8 +226,8 @@ jobs:
           CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
           CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
           PREVIEW_WORKER_NAME: badboy-vs-versel-ai-pr-${{ github.event.pull_request.number }}
-          # github.sha is the exact commit actions/checkout builds for pull_request events (the head+base merge commit), so a moved base counts as a new revision even when the head SHA is unchanged.
-          PREVIEW_REVISION: ${{ github.sha }}
+          # Checkout above fetches exactly this head SHA (no merge commit under pull_request_target), so it is the built revision identity.
+          PREVIEW_REVISION: ${{ github.event.pull_request.head.sha }}
           PREVIEW_RUN_ID: ${{ github.run_id }}
         run: |
           python3 - <<'PY'
@@ -242,17 +260,26 @@ jobs:
               # either way, keep the active preview and its database.
               already = has_d1 and (served == revision or served_run_id > run_id)
           except urllib.error.HTTPError as error:
+              # Only a genuine 404 means "no active Worker yet". Any other
+              # failure (e.g. a transient 503) must fail the step instead of
+              # being treated as a revision mismatch: proceeding would
+              # provision a fresh database and delete the serving one's data.
               if error.code != 404:
-                  print(f"::notice::Could not read active preview revision: {error}")
+                  raise
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"already_deployed={'true' if already else 'false'}\n")
           print(f"Skipping deploy; active preview is same-or-newer than revision {revision} (run {run_id}): {already}")
           PY
 
-      - name: Checkout PR
+      # pull_request_target checks out the BASE branch by default; fetch the
+      # PR head explicitly by SHA into pr/ so no PR-controlled workflow or
+      # ref games are involved. All build/deploy steps run inside pr/.
+      - name: Checkout PR head
         if: steps.creds.outputs.configured == 'true' && steps.active-revision.outputs.already_deployed != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
           persist-credentials: false
 
       - name: Set up pnpm
@@ -266,14 +293,18 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
-          cache: pnpm
+          # No pnpm cache here: this job builds PR-controlled code under
+          # pull_request_target, and a shared cache entry poisoned by a PR
+          # lockfile could be restored by the production deploy workflow.
 
       - name: Install dependencies
         if: steps.creds.outputs.configured == 'true' && steps.active-revision.outputs.already_deployed != 'true'
+        working-directory: pr
         run: pnpm install --frozen-lockfile
 
       - name: Build and typecheck
         if: steps.creds.outputs.configured == 'true' && steps.active-revision.outputs.already_deployed != 'true'
+        working-directory: pr
         run: pnpm build
 
       - name: Reclaim orphaned preview databases from cancelled runs
@@ -347,8 +378,8 @@ jobs:
           CLOUDFLARE_PREVIEW_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
           CLOUDFLARE_PREVIEW_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
           PREVIEW_WORKER_NAME: badboy-vs-versel-ai-pr-${{ github.event.pull_request.number }}
-          # github.sha is the exact commit actions/checkout builds for pull_request events (the head+base merge commit), so a moved base counts as a new revision even when the head SHA is unchanged.
-          PREVIEW_REVISION: ${{ github.sha }}
+          # Checkout above fetches exactly this head SHA (no merge commit under pull_request_target), so it is the built revision identity.
+          PREVIEW_REVISION: ${{ github.event.pull_request.head.sha }}
           PREVIEW_RUN_ID: ${{ github.run_id }}
           PREVIEW_DB_NAME: badboy-agent-db-pr-${{ github.event.pull_request.number }}-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
@@ -372,7 +403,7 @@ jobs:
               if not payload.get("success", False):
                   raise RuntimeError(f"Cloudflare API {method} {path} failed: {payload.get('errors')}")
               return payload.get("result")
-          with open("wrangler.json", encoding="utf-8") as handle:
+          with open("pr/wrangler.json", encoding="utf-8") as handle:
               config = json.load(handle)
           databases = config.get("d1_databases") or []
           if not databases:
@@ -387,7 +418,7 @@ jobs:
           config["name"] = os.environ["PREVIEW_WORKER_NAME"]
           config["vars"] = {**(config.get("vars") or {}), "PREVIEW_REVISION": os.environ["PREVIEW_REVISION"], "PREVIEW_RUN_ID": os.environ["PREVIEW_RUN_ID"]}
           config["d1_databases"] = [{**database, "database_id": preview_database_id, "database_name": database_name} for database in databases]
-          with open("wrangler.preview.json", "w", encoding="utf-8") as out:
+          with open("pr/wrangler.preview.json", "w", encoding="utf-8") as out:
               json.dump(config, out, indent=2)
           print(f"Created fresh per-run preview database {database_name}.")
           PY
@@ -395,6 +426,7 @@ jobs:
       - name: Apply preview migrations
         id: migrate
         if: steps.creds.outputs.configured == 'true' && steps.active-revision.outputs.already_deployed != 'true'
+        working-directory: pr
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
@@ -406,6 +438,7 @@ jobs:
       - name: Deploy isolated PR Worker
         id: deploy
         if: steps.creds.outputs.configured == 'true' && steps.active-revision.outputs.already_deployed != 'true'
+        working-directory: pr
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_PREVIEW_ACCOUNT_ID }}
@@ -415,6 +448,8 @@ jobs:
 
       - name: Read preview Worker URL
         id: preview-url
+        # Runs from the workspace root: when the revision is already serving
+        # there was no checkout, so pr/ does not exist on that path.
         if: >-
           steps.creds.outputs.configured == 'true' &&
           (steps.deploy.outcome == 'success' || steps.active-revision.outputs.already_deployed == 'true')
@@ -426,7 +461,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$DEPLOY_OUTCOME" == "success" ]; then
-            PREVIEW_URL="$(grep -Eo 'https://[^ ]+\.workers\.dev' deploy.log | tail -n 1)"
+            PREVIEW_URL="$(grep -Eo 'https://[^ ]+\.workers\.dev' pr/deploy.log | tail -n 1)"
           else
             # Already-serving revision: derive the workers.dev URL from the
             # account subdomain instead of a fresh deploy log.
