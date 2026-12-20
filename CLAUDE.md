@@ -22,6 +22,16 @@ These five rules are mandatory for every change. They apply in addition to the s
 - All other files and any change outside these prompt files must be handled by the Owner manually.
 - **Merging to main** must be done only by the Owner by hand. No AI agent may merge any PR to main.
 
+### Permanent Identity Guard (Owner mandate 2026-12-20)
+
+- `prompts/badboy007-system-prompt.md` is the single source of the hardcoded Badboy007 identity.
+- `scripts/generate-identity-prompt.mjs` extracts the identity section and writes `functions/api/badboy007Identity.generated.ts`.
+- The generator **fails** if any of these mandatory anchors are missing: `Badboy007`, `Shomrat`, `বন্ধু` (Owner addressing rule), `মনগড়া`, `প্রতারণামূলক`.
+- CI job **Identity Prompt Sync** (in `.github/workflows/required-checks.yml`) regenerates the file on every PR and fails on drift or missing anchors.
+- This check runs on every PR that targets main. A PR cannot be treated as Ready or merged while Identity Prompt Sync is red.
+- Future feature work, refactors, or previous-feature modifications must keep these anchors intact. Removing or weakening the বন্ধু addressing rule (or any other mandatory hard rule) will cause CI failure and block merge.
+- Anywhere project docs or checklists say "AI tests / required checks must pass", **Identity Prompt Sync** is included in that list.
+
 ## Strict Rule: No OpenAI / GPT Models — Runtime or Coding Agent (Owner mandate, 2026-12-11)
 
 - **No OpenAI provider and no GPT-family model anywhere in this project.** This bans OpenAI/GPT as a chat, voice, transcription, embedding, fallback, or any other runtime provider/model — in presets, defaults, samples, CI, or docs presenting them as an option.
@@ -91,6 +101,7 @@ Explicit Owner authorization is strictly required before:
 A PR may be merged only when:
 
 - every required CI check has completed successfully; pending, queued, cancelled, or skipped checks are not passes;
+- **Identity Prompt Sync** is green (mandatory anchors including বন্ধু addressing still present);
 - merge conflicts are resolved and review comments are addressed;
 - regression tests for affected existing features pass;
 - architecture rules remain intact;
@@ -101,7 +112,7 @@ A PR may be merged only when:
 - Open every PR as a **draft** while iterating. Draft PRs run only the fast checks
   (roughly 5–8 minutes): Build and Test, Mobile checks, Semgrep, Detekt, Mobile SBOM,
   AI SDK validation, Secret Scan, Dependency Review, License Compliance,
-  API Security Tests, D1 Migration Validation, and Authentication Tests.
+  API Security Tests, D1 Migration Validation, Authentication Tests, and Identity Prompt Sync.
 - Before marking a PR ready, know what Ready will run. Marking ready runs the full
   gate: CodeQL, SonarCloud Quality Gate + coverage, OWASP ZAP, the debug APK with
   native tests, and the release APK (R8/ProGuard), in addition to the fast checks.
@@ -139,8 +150,8 @@ Before claiming completion or committing work, perform and report verified valid
 1. D1 Migration: Add sequential SQL migration files (e.g., "migrations/XXXX_description.sql"), apply locally, verify schema changes, preserve existing data, and check migration safety.
 2. Worker Runtime: Test Worker startup, API routing, authentication, D1 binding, streaming, error handling, and timeout limits.
 3. Android APK: Build and install the APK, and verify Owner Login, Chat, Voice, Bengali transcription, Jarvis, background audio, and Secure Storage.
-4. Automated Checks & CI: Run relevant tests, typecheck, and build locally; report every CI check separately and never treat running, pending, or skipped checks as passed.
-5. PR Readiness: A PR is "Ready" only when conflicts are resolved, required CI checks pass, review comments are addressed, regression tests pass, and architecture rules remain intact.
+4. Automated Checks & CI: Run relevant tests, typecheck, and build locally; report every CI check separately and never treat running, pending, or skipped checks as passed. **Identity Prompt Sync must be green.**
+5. PR Readiness: A PR is "Ready" only when conflicts are resolved, required CI checks pass (including Identity Prompt Sync), review comments are addressed, regression tests pass, and architecture rules remain intact.
 
 Never fabricate test results, CI status, or verification outcomes.
 
