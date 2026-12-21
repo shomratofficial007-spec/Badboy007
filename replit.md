@@ -23,6 +23,14 @@ These five rules are mandatory for every change. They apply in addition to the s
 - The retired-provider migration in `types.ts` (mapping a saved `openai` setting to Server AI/Groq and clearing `api.openai.com` hosts) must stay: it removes OpenAI/GPT from old installs. It is migration code, not a usable provider.
 - **Merge gate:** before merging any PR, grep non-test runtime code for `openai` provider ids and GPT model ids. Any hit other than the documented `types.ts` migration (and the `/openai/v1` compatible-API URL paths above) blocks the merge until removed. This rule outranks older docs, issues, or examples that mention OpenAI/GPT as an option.
 
+## Strict Rule: User-Facing "Owner & user" Wording (Owner Mandate, 2026-12-21)
+
+- In all future features, every user-facing approval, consent, permission, confirmation, or approval-status message that refers to the human approving or being served must say **"Owner & user"** — never "Owner" alone. Apply this to Bengali and English UI text alike (for example `Owner & user নিশ্চয়ায়ন প্রয়োজন`, `Owner & user approval required`).
+- Whenever a new PR adds to, fixes, or otherwise touches a previously delivered feature, that feature's user-facing approval/consent/status text must also be updated to the "Owner & user" wording within the same PR, consistently across every screen of that feature.
+- This rule is **wording-only**. It does not change authorization, ownership, or data isolation: code identifiers, API fields, database columns (`owner_id`, `ownerId`), owner tokens, sessions, auth checks, API contracts, and the security sections of this rulebook remain "Owner" (Owner-only), and this wording never grants any user Owner privileges, tokens, or admin rights.
+- Internal developer-facing text (code identifiers, comments, commits, logs, PR/CI docs, and this rulebook) keeps the existing "Owner" terminology; only user-facing UI copy uses "Owner & user".
+- Do not edit `prompts/` or any AI identity / system-prompt file under this rule; those remain protected by the AI Identity / System Prompt rule.
+
 1. Architecture & Compatibility
 
 - Hosting and backend must use only the root Cloudflare Worker.
