@@ -305,6 +305,8 @@ export interface CapabilityInput {
   name: string;
   type: "string" | "number" | "boolean";
   required: boolean;
+  /** Preserved OpenAPI numeric format (e.g. int32 / int64) for precision checks. */
+  format?: string;
 }
 export interface CapabilityStep {
   tool: PrimitiveTool;
@@ -351,9 +353,21 @@ function validateDeclarativeInputs(raw: unknown, message = "Capability inputs mu
     seenInputs.add(rec.name);
     if (rec.type !== "string" && rec.type !== "number" && rec.type !== "boolean") throw new Error("Capability input type is invalid.");
     if (typeof rec.required !== "boolean") throw new Error("Capability input required flag is invalid.");
-    inputs.push({ name: rec.name, type: rec.type, required: rec.required });
+    if (rec.format !== undefined && (typeof rec.format !== "string" || !/^[a-z0-9_-]{1,32}$/i.test(rec.format))) {
+      throw new Error("Capability input format is invalid.");
+    }
+    inputs.push({
+      name: rec.name,
+      type: rec.type,
+      required: rec.required,
+      ...(typeof rec.format === "string" ? { format: rec.format.toLowerCase() } : {}),
+    });
   }
   return inputs;
+}
+
+function isIntegerInputFormat(format: string | undefined): boolean {
+  return typeof format === "string" && /^u?int(8|16|32|64)$/.test(format.toLowerCase());
 }
 
 function validateDeclarativeSteps(raw: unknown, min: number, max: number): CapabilityStep[] {
@@ -649,7 +663,16 @@ export async function runDeclarativeSkill(
   for (const input of selected.inputs) {
     if (input.required && inputs[input.name] === undefined) throw new Error(`Missing required input: ${input.name}`);
     const v = inputs[input.name];
-    if (v !== undefined && typeof v !== input.type) throw new Error(`Input ${input.name} must be ${input.type}.`);
+    if (v === undefined) continue;
+    if (input.type === "number") {
+      if (typeof v !== "number") throw new Error(`Input ${input.name} must be ${input.type}.`);
+      if (!Number.isFinite(v)) throw new Error(`Input ${input.name} must be a finite number.`);
+      if (isIntegerInputFormat(input.format) && !Number.isSafeInteger(v)) {
+        throw new Error(`Input ${input.name} must be a safe integer.`);
+      }
+    } else if (typeof v !== input.type) {
+      throw new Error(`Input ${input.name} must be ${input.type}.`);
+    }
   }
   if (stepsRequireApproval(selected.steps) && deps.approved !== true) throw new ApprovalRequiredError();
 
@@ -979,12 +1002,48 @@ function resolveLocalRef(root: Record<string, unknown>, value: unknown): unknown
   return current;
 }
 
-function openApiInputType(root: Record<string, unknown>, schema: unknown): CapabilityInput["type"] {
-  const resolved = resolveLocalRef(root, schema);
-  if (!isRecord(resolved)) return "string";
-  if (resolved.type === "integer" || resolved.type === "number") return "number";
-  if (resolved.type === "boolean") return "boolean";
-  return "string";
+interface OpenApiInputMeta {
+  type: CapabilityInput["type"];
+  format?: string;
+}
+
+/**
+ * Derive an input descriptor from a resolved OpenAPI schema. Object/array
+ * (and ambiguous composition) schemas return null so their operations are
+ * skipped instead of sending a JSON string where the API expects an
+ * object/array. Integer formats (int32/int64) are preserved so both clients
+ * and the Worker can reject values that cannot be represented exactly.
+ */
+function openApiInputMeta(resolved: unknown): OpenApiInputMeta | null {
+  if (!isRecord(resolved)) return { type: "string" };
+  const rawType = resolved.type;
+  let typeName: string | undefined;
+  if (rawType === undefined) {
+    typeName = undefined;
+  } else if (typeof rawType === "string") {
+    typeName = rawType;
+  } else if (Array.isArray(rawType)) {
+    const nonNull = rawType.filter((part): part is string => typeof part === "string" && part !== "null");
+    if (nonNull.length !== 1) return null;
+    typeName = nonNull[0];
+  } else {
+    return null;
+  }
+  if (typeName === "object" || typeName === "array" || typeName === "null") return null;
+  if (resolved.properties !== undefined || resolved.items !== undefined) return null;
+  if (resolved.allOf !== undefined || resolved.oneOf !== undefined || resolved.anyOf !== undefined) return null;
+  const rawFormat = typeof resolved.format === "string" && /^[a-z0-9_-]{1,32}$/i.test(resolved.format)
+    ? resolved.format.toLowerCase()
+    : undefined;
+  if (typeName === "integer") {
+    return { type: "number", format: rawFormat && isIntegerInputFormat(rawFormat) ? rawFormat : "int32" };
+  }
+  if (typeName === "number") {
+    return rawFormat ? { type: "number", format: rawFormat } : { type: "number" };
+  }
+  if (typeName === "boolean") return { type: "boolean" };
+  if (typeName === "string" || typeName === undefined) return { type: "string" };
+  return null;
 }
 
 function uniqueBodyInputName(base: string, existing: ReadonlyMap<string, CapabilityInput>): string {
@@ -1033,7 +1092,12 @@ export function adapterSpecFromOpenApi(doc: unknown, sourceUrl: string): Declara
       let usable = true;
       const opInputs: CapabilityInput[] = [];
       const inputIndex = new Map<string, CapabilityInput>();
-      const addInput = (name: string, required: boolean, type: CapabilityInput["type"] = "string"): string | null => {
+      const addInput = (
+        name: string,
+        required: boolean,
+        type: CapabilityInput["type"] = "string",
+        format?: string,
+      ): string | null => {
         if (!name) return null;
         const existing = inputIndex.get(name);
         if (existing) {
@@ -1041,7 +1105,7 @@ export function adapterSpecFromOpenApi(doc: unknown, sourceUrl: string): Declara
           return existing.type === type ? existing.name : null;
         }
         if (opInputs.length >= 16) return null;
-        const input: CapabilityInput = { name, type, required };
+        const input: CapabilityInput = { name, type, required, ...(format ? { format } : {}) };
         opInputs.push(input);
         inputIndex.set(name, input);
         return name;
@@ -1095,13 +1159,20 @@ export function adapterSpecFromOpenApi(doc: unknown, sourceUrl: string): Declara
                   for (const propName of Object.keys(props ?? {}).sort()) {
                     const baseInputName = toInputName(propName);
                     if (!baseInputName) continue;
-                    const propType = openApiInputType(root, props?.[propName]);
+                    const resolvedProp = resolveLocalRef(root, props?.[propName]);
+                    // `readOnly` fields are response-only even when listed as
+                    // required by a shared request/response schema.
+                    if (isRecord(resolvedProp) && resolvedProp.readOnly === true) continue;
+                    const propMeta = openApiInputMeta(resolvedProp);
+                    if (!propMeta) { usable = false; break; }
+                    // Body fields always get their own input: a path/query param
+                    // with the same normalised name must not steal the body value.
                     let inputName = baseInputName;
-                    const existing = inputIndex.get(inputName);
-                    if (existing && existing.type !== propType) {
+                    if (inputIndex.has(inputName)) {
                       inputName = uniqueBodyInputName(baseInputName, inputIndex);
+                      if (!inputName) { usable = false; break; }
                     }
-                    const added = addInput(inputName, requiredList.includes(propName), propType);
+                    const added = addInput(inputName, requiredList.includes(propName), propMeta.type, propMeta.format);
                     if (!added) { usable = false; break; }
                     bodyTemplate[propName] = `{{${added}}}`;
                   }

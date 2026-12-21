@@ -79,12 +79,15 @@ export default function CapabilitiesScreen() {
       const result = await capabilityClient.resolveIntent(intentText.trim(), opts);
       setNotice(`${result.label}: ${result.capability.name}`);
       setIntentText("");
-      // Provider token is per-request only: drop it from memory after connecting.
-      setMcpAuthToken("");
       await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Capability তৈরি করা যায়নি।");
-    } finally { setBusyId(null); }
+    } finally {
+      // Provider token is per-request only: always drop it from memory, even
+      // when connecting fails, so it is never reused against a different server.
+      setMcpAuthToken("");
+      setBusyId(null);
+    }
   };
 
   const executeRun = async (

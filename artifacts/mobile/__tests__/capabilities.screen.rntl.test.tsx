@@ -226,4 +226,27 @@ describe('CapabilitiesScreen', () => {
     expect(capabilityClient.run).not.toHaveBeenCalled();
     expect(screen.queryByText('Owner & user নিশ্চয়ায়ন প্রয়োজন')).toBeNull();
   });
+
+  it('clears the provider Bearer token after a failed connect so it is never sent to a new endpoint', async () => {
+    jest.mocked(capabilityClient.resolveIntent).mockRejectedValueOnce(new Error('connect failed'));
+    await render(<CapabilitiesScreen />);
+    await fireEvent.changeText(screen.getByLabelText('Capability intent'), 'GitHub MCP কানেক্ট করে issues দেখো');
+    await fireEvent.changeText(screen.getByLabelText('MCP server endpoint'), 'https://mcp.old.example/rpc');
+    await fireEvent.changeText(screen.getByLabelText('MCP Bearer token'), 'old_provider_secret');
+    await fireEvent.press(screen.getByLabelText('Capability তৈরি করুন'));
+    await waitFor(() => expect(capabilityClient.resolveIntent).toHaveBeenCalledWith(
+      'GitHub MCP কানেক্ট করে issues দেখো',
+      { mcpEndpoint: 'https://mcp.old.example/rpc', authToken: 'old_provider_secret' },
+    ));
+    await waitFor(() => expect(screen.getByLabelText('MCP Bearer token').props.value).toBe(''));
+    expect(screen.getByText('connect failed')).toBeOnTheScreen();
+
+    jest.mocked(capabilityClient.resolveIntent).mockClear();
+    await fireEvent.changeText(screen.getByLabelText('MCP server endpoint'), 'https://mcp.new.example/rpc');
+    await fireEvent.press(screen.getByLabelText('Capability তৈরি করুন'));
+    await waitFor(() => expect(capabilityClient.resolveIntent).toHaveBeenCalledWith(
+      'GitHub MCP কানেক্ট করে issues দেখো',
+      { mcpEndpoint: 'https://mcp.new.example/rpc' },
+    ));
+  });
 });
