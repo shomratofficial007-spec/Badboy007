@@ -118,7 +118,7 @@ case "$cmd" in
     git push -u origin HEAD
     shift || true
     if [ $# -gt 0 ]; then
-      gh pr create --draft --title "$*"
+      gh pr create --draft --title "$*" --body "Created from AntiGem terminal with scripts/badboy-pr.sh."
     else
       gh pr create --draft --fill
     fi
