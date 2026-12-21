@@ -375,8 +375,8 @@ test("MCP destructive-tool classification gates side-effecting tools behind appr
   assert.equal(state.calls.length, 0);
 });
 
-test("OpenAPI document deterministically becomes an adapter spec (path params -> inputs)", async () => {
-  const { adapterSpecFromOpenApi, specRequiresApproval } = await import("./capabilities.ts");
+test("OpenAPI document deterministically becomes adapter operations (path/query params -> per-op inputs)", async () => {
+  const { adapterSpecFromOpenApi, operationRequiresApproval, specRequiresApproval } = await import("./capabilities.ts");
   const doc = {
     openapi: "3.0.0",
     info: { title: "Charges API" },
@@ -392,13 +392,28 @@ test("OpenAPI document deterministically becomes an adapter spec (path params ->
   };
   const spec = adapterSpecFromOpenApi(doc, "https://api.example.com/openapi.json");
   assert.equal(spec.name, "Charges API adapter");
-  assert.deepEqual(spec.inputs, [
-    { name: "limit", type: "string", required: false },
-    { name: "id", type: "string", required: true },
-  ]);
-  assert.equal(spec.steps.length, 3);
-  assert.equal(spec.steps[2].args?.urlTemplate, "https://api.example.com/charges/{{id}}");
-  // The POST step exists, so the runtime approval gate must engage.
+  assert.deepEqual(spec.inputs, []);
+  assert.deepEqual(spec.steps, []);
+  assert.equal(spec.operations?.length, 3);
+
+  const getCharges = spec.operations?.find((op) => op.id === "get_charges");
+  assert.ok(getCharges);
+  assert.equal(getCharges.method, "GET");
+  assert.equal(getCharges.label, "GET /charges");
+  assert.equal(getCharges.target, "https://api.example.com/charges?limit={{limit}}");
+  assert.deepEqual(getCharges.inputs, [{ name: "limit", type: "string", required: false }]);
+  assert.equal(operationRequiresApproval(getCharges), false);
+
+  const postCharges = spec.operations?.find((op) => op.id === "post_charges");
+  assert.ok(postCharges);
+  assert.equal(postCharges.method, "POST");
+  assert.equal(operationRequiresApproval(postCharges), true);
+
+  const getCharge = spec.operations?.find((op) => op.id === "get_charges_id");
+  assert.ok(getCharge);
+  assert.equal(getCharge.target, "https://api.example.com/charges/{{id}}");
+  assert.deepEqual(getCharge.inputs, [{ name: "id", type: "string", required: true }]);
+  // The spec contains a side-effecting operation, but selection decides approval.
   assert.equal(specRequiresApproval(spec), true);
 
   // End-to-end through the cascade: mock fetcher serves the OpenAPI document.
@@ -443,7 +458,8 @@ test("untrusted framing neutralises forged closing markers", () => {
   assert.match(forged, /^<<<UNTRUSTED_DATA source="evilsource">>>/);
 });
 
-test("OpenAPI adapter keeps servers base path, normalises names and wires query params", async () => {
+test("OpenAPI adapter keeps servers base path, preserves original query names and drops omitted optional params", async () => {
+  const { adapterSpecFromOpenApi } = await import("./capabilities.ts");
   const doc = {
     openapi: "3.0.0",
     info: { title: "Pet API" },
@@ -461,28 +477,33 @@ test("OpenAPI adapter keeps servers base path, normalises names and wires query 
     },
   };
   const spec = adapterSpecFromOpenApi(doc, "https://docs.example.com/openapi.json");
-  assert.equal(spec.steps[0].args?.urlTemplate, "https://api.example.com/v1/pets/{{pet_id}}?includeDetails={{include_details}}&page%5Bsize%5D={{page_size}}");
-  assert.deepEqual(spec.inputs, [
+  const operation = spec.operations?.[0];
+  assert.ok(operation);
+  assert.equal(operation.id, "get_pets_pet_id");
+  assert.equal(operation.target, "https://api.example.com/v1/pets/{{pet_id}}?includeDetails={{include_details}}&page%5Bsize%5D={{page_size}}");
+  assert.deepEqual(operation.inputs, [
     { name: "pet_id", type: "string", required: true },
     { name: "include_details", type: "string", required: false },
     { name: "page_size", type: "string", required: false },
   ]);
 
-  // Optional query params that were not supplied are dropped instead of failing,
-  // and supplied values are still substituted.
+  // Optional query params that were not supplied are dropped instead of
+  // failing, and supplied values keep their original OpenAPI query names.
   const calls: string[] = [];
   const fetcher = (async (input: unknown) => {
     calls.push(String(input));
     return new Response("{}", { headers: { "content-type": "application/json" } });
   }) as typeof fetch;
-  await runDeclarativeSkill(spec, { pet_id: "42" }, { fetcher });
+  await runDeclarativeSkill(spec, { pet_id: "42" }, { fetcher, operation: operation.id });
   assert.equal(calls[0], "https://api.example.com/v1/pets/42");
-  await runDeclarativeSkill(spec, { pet_id: "42", include_details: "true" }, { fetcher });
+  await runDeclarativeSkill(spec, { pet_id: "42", include_details: "true" }, { fetcher, operation: operation.id });
   assert.equal(calls[1], "https://api.example.com/v1/pets/42?includeDetails=true");
+  await runDeclarativeSkill(spec, { pet_id: "42", page_size: "10" }, { fetcher, operation: operation.id });
+  assert.equal(calls[2], "https://api.example.com/v1/pets/42?page%5Bsize%5D=10");
 
   // A relative server path resolves against the document origin.
   const relative = adapterSpecFromOpenApi({ ...doc, servers: [{ url: "/v1" }] }, "https://docs.example.com/openapi.json");
-  assert.match(String(relative.steps[0].args?.urlTemplate), /^https:\/\/docs\.example\.com\/v1\/pets\//);
+  assert.match(String(relative.operations?.[0]?.target), /^https:\/\/docs\.example\.com\/v1\/pets\//);
 
   // Unsafe server URLs are rejected by the SSRF guard.
   assert.throws(() => adapterSpecFromOpenApi({ ...doc, servers: [{ url: "http://169.254.169.254" }] }, "https://docs.example.com/openapi.json"), /Only https/);
@@ -566,4 +587,405 @@ test("handler rejects a blank owner identity", async () => {
   );
   assert.equal(res.status, 401);
   assert.equal(((await res.json()) as { code: string }).code, "UNAUTHORIZED");
+});
+
+/* ---------- Devin PR #243 review regressions ---------- */
+
+test("OpenAPI adapter runs only the selected operation and gates writes per operation", async () => {
+  const doc = {
+    openapi: "3.0.0",
+    info: { title: "Items API" },
+    servers: [{ url: "https://items.example.com/v1" }],
+    paths: {
+      "/items": { get: {}, post: {} },
+      "/items/{id}": {
+        delete: { parameters: [{ name: "id", in: "path", required: true }] },
+      },
+    },
+  };
+  const spec = adapterSpecFromOpenApi(doc, "https://items.example.com/openapi.json");
+  assert.deepEqual(spec.operations?.map((op) => `${op.method} ${op.target}`), [
+    "GET https://items.example.com/v1/items",
+    "POST https://items.example.com/v1/items",
+    "DELETE https://items.example.com/v1/items/{{id}}",
+  ]);
+
+  const db = new MemoryDb();
+  const saved = await saveCapability(db, "owner-a", spec.name, "adapter", spec);
+  const calls: { method: string; url: string }[] = [];
+  const fetcher = (async (input: unknown, init?: RequestInit) => {
+    calls.push({ method: String(init?.method ?? "GET"), url: String(input) });
+    return new Response('{"ok":true}', { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  const path = `/api/capabilities/${saved.capability_id}/run`;
+  const post = (body: unknown) => new Request(`https://worker.example${path}`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+
+  // A selected read operation runs without approval and never touches the
+  // DELETE operation that shares the same adapter capability.
+  const read = await handleCapabilityRequest(post({ inputs: {}, operation: "get_items" }), path, { AGENT_DB: db }, "owner-a", fetcher);
+  assert.equal(read.status, 200);
+  assert.deepEqual(calls, [{ method: "GET", url: "https://items.example.com/v1/items" }]);
+
+  // Missing or unknown operation selection is rejected before any HTTP call.
+  const before = calls.length;
+  const missing = await handleCapabilityRequest(post({ inputs: {} }), path, { AGENT_DB: db }, "owner-a", fetcher);
+  assert.equal(missing.status, 400);
+  assert.equal(((await missing.json()) as { code: string }).code, "OPERATION_REQUIRED");
+  const unknown = await handleCapabilityRequest(post({ inputs: {}, operation: "get_nope" }), path, { AGENT_DB: db }, "owner-a", fetcher);
+  assert.equal(unknown.status, 400);
+  assert.equal(((await unknown.json()) as { code: string }).code, "UNKNOWN_OPERATION");
+  assert.equal(calls.length, before);
+
+  // A write operation requires approval; once approved only that operation runs.
+  const denied = await handleCapabilityRequest(
+    post({ inputs: { id: "7" }, operation: "delete_items_id" }), path, { AGENT_DB: db }, "owner-a", fetcher,
+  );
+  assert.equal(denied.status, 403);
+  assert.equal(((await denied.json()) as { code: string }).code, "APPROVAL_REQUIRED");
+  assert.equal(calls.length, before);
+
+  const approved = await handleCapabilityRequest(
+    post({ inputs: { id: "7" }, operation: "delete_items_id", approved: true }), path, { AGENT_DB: db }, "owner-a", fetcher,
+  );
+  assert.equal(approved.status, 200);
+  assert.deepEqual(calls.slice(before), [{ method: "DELETE", url: "https://items.example.com/v1/items/7" }]);
+});
+
+test("OpenAPI adapter preserves typed JSON number and boolean body values", async () => {
+  const doc = {
+    openapi: "3.0.0",
+    info: { title: "Typed API" },
+    servers: [{ url: "https://typed.example.com" }],
+    paths: {
+      "/items": {
+        post: {
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["name", "quantity", "price", "enabled"],
+                  properties: {
+                    name: { type: "string" },
+                    quantity: { type: "integer" },
+                    price: { type: "number" },
+                    enabled: { type: "boolean" },
+                    note: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  const spec = adapterSpecFromOpenApi(doc, "https://typed.example.com/openapi.json");
+  const operation = spec.operations?.[0];
+  assert.ok(operation);
+  const types = Object.fromEntries(operation.inputs.map((input) => [input.name, input.type]));
+  assert.deepEqual(types, {
+    name: "string", quantity: "number", price: "number", enabled: "boolean", note: "string",
+  });
+
+  const db = new MemoryDb();
+  const saved = await saveCapability(db, "owner-a", spec.name, "adapter", spec);
+  const bodies: unknown[] = [];
+  const fetcher = (async (_input: unknown, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body ?? "null")));
+    return new Response("{}", { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  const path = `/api/capabilities/${saved.capability_id}/run`;
+  const post = (body: unknown) => new Request(`https://worker.example${path}`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+
+  const ok = await handleCapabilityRequest(
+    post({ operation: "post_items", approved: true, inputs: { name: "Widget", quantity: 2, price: 3.5, enabled: true } }),
+    path, { AGENT_DB: db }, "owner-a", fetcher,
+  );
+  assert.equal(ok.status, 200);
+  assert.deepEqual(bodies[0], { name: "Widget", quantity: 2, price: 3.5, enabled: true });
+  assert.equal(typeof (bodies[0] as Record<string, unknown>).quantity, "number");
+  assert.equal(typeof (bodies[0] as Record<string, unknown>).enabled, "boolean");
+
+  // Strings for declared number inputs are rejected instead of coerced.
+  const wrongType = await handleCapabilityRequest(
+    post({ operation: "post_items", approved: true, inputs: { name: "Widget", quantity: "2", price: 3.5, enabled: true } }),
+    path, { AGENT_DB: db }, "owner-a", fetcher,
+  );
+  assert.equal(wrongType.status, 400);
+  assert.match(((await wrongType.json()) as { error: string }).error, /quantity must be number/);
+  assert.equal(bodies.length, 1);
+});
+
+test("OpenAPI local $ref body schemas are resolved; unresolved, external and circular refs skip the operation", async () => {
+  const doc = {
+    openapi: "3.0.0",
+    info: { title: "Ref API" },
+    servers: [{ url: "https://refs.example.com" }],
+    components: {
+      schemas: {
+        Count: { type: "integer" },
+        CreateItem: {
+          type: "object",
+          required: ["title", "count", "archived"],
+          properties: {
+            title: { type: "string" },
+            count: { $ref: "#/components/schemas/Count" },
+            archived: { type: "boolean" },
+          },
+        },
+        Loop: { $ref: "#/components/schemas/Loop" },
+      },
+      requestBodies: {
+        CreateItemBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/CreateItem" },
+            },
+          },
+        },
+      },
+    },
+    paths: {
+      "/items": {
+        post: { requestBody: { $ref: "#/components/requestBodies/CreateItemBody" } },
+      },
+      "/broken": {
+        post: {
+          requestBody: {
+            required: true,
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Missing" } } },
+          },
+        },
+      },
+      "/external": {
+        post: {
+          requestBody: {
+            required: true,
+            content: { "application/json": { schema: { $ref: "https://evil.example/schema.json" } } },
+          },
+        },
+      },
+      "/loop": {
+        post: {
+          requestBody: {
+            required: true,
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Loop" } } },
+          },
+        },
+      },
+    },
+  };
+  const spec = adapterSpecFromOpenApi(doc, "https://refs.example.com/openapi.json");
+  assert.deepEqual(spec.operations?.map((operation) => operation.id), ["post_items"]);
+  const operation = spec.operations?.[0];
+  const types = Object.fromEntries((operation?.inputs ?? []).map((input) => [input.name, input.type]));
+  assert.deepEqual(types, { title: "string", count: "number", archived: "boolean" });
+
+  const db = new MemoryDb();
+  const saved = await saveCapability(db, "owner-a", spec.name, "adapter", spec);
+  const bodies: unknown[] = [];
+  const fetcher = (async (_input: unknown, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body ?? "null")));
+    return new Response("{}", { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  const path = `/api/capabilities/${saved.capability_id}/run`;
+  const res = await handleCapabilityRequest(
+    new Request(`https://worker.example${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ operation: "post_items", approved: true, inputs: { title: "x", count: 3, archived: true } }),
+    }),
+    path, { AGENT_DB: db }, "owner-a", fetcher,
+  );
+  assert.equal(res.status, 200);
+  assert.deepEqual(bodies[0], { archived: true, count: 3, title: "x" });
+
+  // A document whose only body schema is an unresolved $ref must not silently
+  // become an empty-{} adapter.
+  assert.throws(() => adapterSpecFromOpenApi({
+    openapi: "3.0.0",
+    info: { title: "Broken" },
+    paths: { "/broken": doc.paths["/broken"] },
+  }, "https://refs.example.com/openapi.json"), /no usable operations/);
+});
+
+test("MCP client retains the negotiated protocol version and sends it on later requests", async () => {
+  const calls: { method?: string; headers?: Record<string, string> }[] = [];
+  const fetcher = (async (_input: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { method?: string; id?: number };
+    calls.push({ method: body.method, headers: init?.headers as Record<string, string> | undefined });
+    if (body.method === "initialize") {
+      return new Response(JSON.stringify({
+        jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-06-18", serverInfo: { name: "mock" } },
+      }), { headers: { "content-type": "application/json", "mcp-session-id": "sess-1" } });
+    }
+    if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (body.method === "tools/list") {
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "search" }] } }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { content: [] } }), {
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+  const client = new McpClient("https://protocol.example.com/rpc", fetcher);
+  await client.initialize();
+  await client.listTools();
+  await client.callTool("search");
+  assert.deepEqual(calls.map((call) => call.method), ["initialize", "notifications/initialized", "tools/list", "tools/call"]);
+  assert.equal(calls[0].headers?.["MCP-Protocol-Version"], undefined);
+  for (const later of calls.slice(1)) {
+    assert.equal(later.headers?.["MCP-Protocol-Version"], "2025-06-18");
+  }
+
+  const unsupported = (async (_input: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { id?: number };
+    return new Response(JSON.stringify({
+      jsonrpc: "2.0", id: body.id, result: { protocolVersion: "1999-01-01" },
+    }), { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  let unsupportedCalls = 0;
+  const counted = (async (input: unknown, init?: RequestInit) => {
+    unsupportedCalls += 1;
+    return unsupported(String(input), init);
+  }) as typeof fetch;
+  const bad = new McpClient("https://badproto.example.com/rpc", counted);
+  await assert.rejects(bad.initialize(), /unsupported protocol version/);
+  assert.equal(unsupportedCalls, 1);
+  await assert.rejects(
+    new McpClient("https://emptyproto.example.com/rpc", (async (_input: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { id?: number };
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: {} }), {
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch).initialize(),
+    /unsupported protocol version/,
+  );
+});
+
+test("OpenAPI adapter resolves relative servers against the final URL after redirects", async () => {
+  const doc = {
+    openapi: "3.0.0",
+    info: { title: "Redirected API" },
+    servers: [{ url: "./v1" }],
+    paths: { "/items": { get: {} } },
+  };
+  const seen: string[] = [];
+  const fetcher = (async (input: unknown) => {
+    const url = String(input);
+    seen.push(url);
+    if (url === "https://docs.example.com/old/openapi.json") {
+      return new Response(null, { status: 302, headers: { location: "https://api.example.com/docs/openapi.json" } });
+    }
+    if (url === "https://api.example.com/docs/openapi.json") {
+      return new Response(JSON.stringify(doc), { headers: { "content-type": "application/json" } });
+    }
+    return new Response("{}", { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  const db = new MemoryDb();
+  const resolved = await resolveCapability("Redirected plugin যোগ করে items দেখো", "owner-a", db, {
+    openApiUrl: "https://docs.example.com/old/openapi.json",
+    fetcher,
+  });
+  assert.equal(resolved.sourceType, "adapter");
+  assert.deepEqual(seen, [
+    "https://docs.example.com/old/openapi.json",
+    "https://api.example.com/docs/openapi.json",
+  ]);
+  const spec = JSON.parse(db.rows[0].spec) as { operations: { target: string }[]; description: string };
+  assert.equal(spec.operations[0].target, "https://api.example.com/docs/v1/items");
+  assert.match(spec.description, /https:\/\/api\.example\.com\/docs\/openapi\.json/);
+});
+
+test("MCP listTools follows nextCursor pagination and bounds hostile pagination", async () => {
+  const cursors: (string | undefined)[] = [];
+  const pagedFetcher = (async (_input: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { method?: string; id?: number; params?: { cursor?: string } };
+    if (body.method === "initialize") {
+      return new Response(JSON.stringify({
+        jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-03-26" },
+      }), { headers: { "content-type": "application/json" } });
+    }
+    if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (body.method === "tools/list") {
+      const cursor = body.params?.cursor;
+      cursors.push(cursor);
+      if (cursor === undefined) {
+        return new Response(JSON.stringify({
+          jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "a" }, { name: "b" }], nextCursor: "page-2" },
+        }), { headers: { "content-type": "application/json" } });
+      }
+      assert.equal(cursor, "page-2");
+      return new Response(JSON.stringify({
+        jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "c" }], nextCursor: null },
+      }), { headers: { "content-type": "application/json" } });
+    }
+    return new Response(null, { status: 202 });
+  }) as typeof fetch;
+  const client = new McpClient("https://paging.example.com/rpc", pagedFetcher);
+  await client.initialize();
+  assert.deepEqual((await client.listTools()).map((tool) => tool.name), ["a", "b", "c"]);
+  assert.deepEqual(cursors, [undefined, "page-2"]);
+
+  const initResponse = (request: RequestInit | undefined) => {
+    const body = JSON.parse(String(request?.body ?? "{}")) as { method?: string; id?: number };
+    return { body, response: new Response(JSON.stringify({
+      jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-03-26" },
+    }), { headers: { "content-type": "application/json" } }) };
+  };
+  const repeated = (async (_input: unknown, init?: RequestInit) => {
+    const { body, response } = initResponse(init);
+    if (body.method === "initialize") return response;
+    if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+    return new Response(JSON.stringify({
+      jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "a" }], nextCursor: "same" },
+    }), { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  const looping = new McpClient("https://loop.example.com/rpc", repeated);
+  await looping.initialize();
+  await assert.rejects(looping.listTools(), /repeated a pagination cursor/);
+
+  let pageCount = 0;
+  const endless = (async (_input: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { method?: string; id?: number };
+    if (body.method === "initialize") {
+      return new Response(JSON.stringify({
+        jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-03-26" },
+      }), { headers: { "content-type": "application/json" } });
+    }
+    if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+    pageCount += 1;
+    return new Response(JSON.stringify({
+      jsonrpc: "2.0", id: body.id, result: { tools: [{ name: `t${pageCount}` }], nextCursor: `cursor-${pageCount}` },
+    }), { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  const tooManyPages = new McpClient("https://endless.example.com/rpc", endless);
+  await tooManyPages.initialize();
+  await assert.rejects(tooManyPages.listTools(), /10-page limit/);
+  assert.equal(pageCount, 10);
+
+  const tooManyTools = (async (_input: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { method?: string; id?: number };
+    if (body.method === "initialize") {
+      return new Response(JSON.stringify({
+        jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-03-26" },
+      }), { headers: { "content-type": "application/json" } });
+    }
+    if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+    return new Response(JSON.stringify({
+      jsonrpc: "2.0", id: body.id,
+      result: { tools: Array.from({ length: 201 }, (_v, index) => ({ name: `tool_${index}` })) },
+    }), { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  const huge = new McpClient("https://huge.example.com/rpc", tooManyTools);
+  await huge.initialize();
+  await assert.rejects(huge.listTools(), /200-tool limit/);
 });

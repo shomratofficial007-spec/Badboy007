@@ -53,6 +53,24 @@ const connected = {
   ...synthesized, id: 'c3', name: 'GitHub MCP', sourceType: 'connected', label: 'Connected (আসল MCP)',
   spec: { endpoint: 'https://mcp.example.com/rpc', tools: [{ name: 'search' }, { name: 'create_issue' }] },
 };
+const itemsAdapter = {
+  ...synthesized, id: 'c5', name: 'Items API adapter', sourceType: 'adapter', label: 'Adapter',
+  spec: {
+    inputs: [], steps: [],
+    operations: [
+      {
+        id: 'get_items', label: 'GET /items', method: 'GET', target: 'https://api.example.com/items',
+        inputs: [{ name: 'limit', type: 'number', required: false }],
+        steps: [{ tool: 'guarded_http_fetch', args: { urlTemplate: 'https://api.example.com/items?limit={{limit}}', method: 'GET' } }],
+      },
+      {
+        id: 'delete_item', label: 'DELETE /items/{id}', method: 'DELETE', target: 'https://api.example.com/items/{{id}}',
+        inputs: [{ name: 'id', type: 'string', required: true }],
+        steps: [{ tool: 'guarded_http_fetch', args: { urlTemplate: 'https://api.example.com/items/{{id}}', method: 'DELETE' } }],
+      },
+    ],
+  },
+};
 
 describe('CapabilitiesScreen', () => {
   beforeEach(() => {
@@ -128,6 +146,74 @@ describe('CapabilitiesScreen', () => {
     expect(screen.getByText('Owner & user নিশ্চয়ায়ন প্রয়োজন')).toBeOnTheScreen();
     await fireEvent.press(screen.getByLabelText('নিশ্চয়ায়ন করে চালান'));
     await waitFor(() => expect(capabilityClient.run).toHaveBeenCalledWith('c3', {}, true, { mcpTool: 'create_issue', mcpArguments: { title: 'Bug' } }));
+  });
+
+  it('sends the optional provider Bearer token only for the request and clears it after connecting', async () => {
+    await render(<CapabilitiesScreen />);
+    await fireEvent.changeText(screen.getByLabelText('Capability intent'), 'GitHub MCP কানেক্ট করে issues দেখো');
+    await fireEvent.changeText(screen.getByLabelText('MCP server endpoint'), 'https://mcp.example.com/rpc');
+    await fireEvent.changeText(screen.getByLabelText('MCP Bearer token'), 'ghp_provider_secret');
+    await fireEvent.press(screen.getByLabelText('Capability তৈরি করুন'));
+    await waitFor(() => expect(capabilityClient.resolveIntent).toHaveBeenCalledWith(
+      'GitHub MCP কানেক্ট করে issues দেখো',
+      { mcpEndpoint: 'https://mcp.example.com/rpc', authToken: 'ghp_provider_secret' },
+    ));
+    expect(screen.getByLabelText('MCP Bearer token').props.value).toBe('');
+  });
+
+  it('passes the provider Bearer token through approval for a connected run without displaying it', async () => {
+    jest.mocked(capabilityClient.list).mockResolvedValue([connected] as never);
+    await render(<CapabilitiesScreen />);
+    await fireEvent.press(screen.getByLabelText('Run GitHub MCP'));
+    expect(screen.getByLabelText('MCP run token').props.secureTextEntry).toBe(true);
+    await fireEvent.changeText(screen.getByLabelText('MCP run token'), 'mcp_run_secret');
+    await fireEvent.press(screen.getByLabelText('চালান নিশ্চিত করুন'));
+    expect(screen.getByText('Owner & user নিশ্চয়ায়ন প্রয়োজন')).toBeOnTheScreen();
+    expect(screen.queryByText(/mcp_run_secret/)).toBeNull();
+    await fireEvent.press(screen.getByLabelText('নিশ্চয়ায়ন করে চালান'));
+    await waitFor(() => expect(capabilityClient.run).toHaveBeenCalledWith(
+      'c3', {}, true, { mcpTool: 'search', mcpArguments: {}, authToken: 'mcp_run_secret' },
+    ));
+  });
+
+  it('runs only the selected OpenAPI operation and shows method + target before approving a write', async () => {
+    jest.mocked(capabilityClient.list).mockResolvedValue([itemsAdapter] as never);
+    await render(<CapabilitiesScreen />);
+
+    await fireEvent.press(screen.getByLabelText('Run Items API adapter'));
+    expect(screen.getByText('OpenAPI অপারেশন নির্বাচন করুন (শুধু নির্বাচিতটি চালবে):')).toBeOnTheScreen();
+    await fireEvent.changeText(screen.getByLabelText('Input limit'), '5');
+    await fireEvent.press(screen.getByLabelText('চালান নিশ্চিত করুন'));
+    await waitFor(() => expect(capabilityClient.run).toHaveBeenCalledWith('c5', { limit: 5 }, false, { operation: 'get_items' }));
+
+    jest.mocked(capabilityClient.run).mockClear();
+    await fireEvent.press(screen.getByLabelText('Run Items API adapter'));
+    await fireEvent.press(screen.getByLabelText('অপারেশন DELETE /items/{id}'));
+    await fireEvent.changeText(screen.getByLabelText('Input id'), '42');
+    await fireEvent.press(screen.getByLabelText('চালান নিশ্চিত করুন'));
+    expect(capabilityClient.run).not.toHaveBeenCalled();
+    expect(screen.getByText(/DELETE https:\/\/api\.example\.com\/items\/\{\{id\}\}/)).toBeOnTheScreen();
+    await fireEvent.press(screen.getByLabelText('নিশ্চয়ায়ন করে চালান'));
+    await waitFor(() => expect(capabilityClient.run).toHaveBeenCalledWith('c5', { id: '42' }, true, { operation: 'delete_item' }));
+  });
+
+  it('constrains the connected run modal to the visible viewport with a scrollable tool list', async () => {
+    const spy = jest.spyOn(require('react-native'), 'useWindowDimensions').mockReturnValue({
+      width: 320, height: 480, scale: 2, fontScale: 1,
+    });
+    try {
+      jest.mocked(capabilityClient.list).mockResolvedValue([connected] as never);
+      await render(<CapabilitiesScreen />);
+      await fireEvent.press(screen.getByLabelText('Run GitHub MCP'));
+      const list = screen.getByLabelText('MCP টুল তালিকা');
+      expect(list).toBeOnTheScreen();
+      expect(list).toHaveStyle({ flexShrink: 1 });
+      expect(screen.getByText('চালান: GitHub MCP').parent).toHaveStyle({ maxHeight: 432 });
+      expect(screen.getByLabelText('চালান নিশ্চিত করুন')).toBeOnTheScreen();
+      expect(screen.getByLabelText('MCP run token')).toBeOnTheScreen();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('blocks invalid MCP argument JSON before any network call', async () => {
