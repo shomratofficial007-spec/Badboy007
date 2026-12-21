@@ -1005,6 +1005,7 @@ function resolveLocalRef(root: Record<string, unknown>, value: unknown): unknown
 interface OpenApiInputMeta {
   type: CapabilityInput["type"];
   format?: string;
+  readOnly?: boolean;
 }
 
 function hasCompatibleScalarAllOf(schema: Record<string, unknown>, typeName: string | undefined): boolean {
@@ -1017,6 +1018,11 @@ function hasCompatibleScalarAllOf(schema: Record<string, unknown>, typeName: str
       || part.oneOf !== undefined || part.anyOf !== undefined) return false;
     return part.allOf === undefined || hasCompatibleScalarAllOf(part, typeName);
   });
+}
+
+function scalarAllOfHasReadOnly(allOf: unknown): boolean {
+  return Array.isArray(allOf) && allOf.some((part) => isRecord(part)
+    && (part.readOnly === true || scalarAllOfHasReadOnly(part.allOf)));
 }
 
 /**
@@ -1048,14 +1054,21 @@ function openApiInputMeta(resolved: unknown): OpenApiInputMeta | null {
   const rawFormat = typeof resolved.format === "string" && /^[a-z0-9_-]{1,32}$/i.test(resolved.format)
     ? resolved.format.toLowerCase()
     : undefined;
+  const allOfReadOnly = scalarAllOfHasReadOnly(resolved.allOf);
   if (typeName === "integer") {
-    return { type: "number", format: rawFormat && isIntegerInputFormat(rawFormat) ? rawFormat : "int32" };
+    return {
+      type: "number",
+      format: rawFormat && isIntegerInputFormat(rawFormat) ? rawFormat : "int32",
+      ...(allOfReadOnly ? { readOnly: true } : {}),
+    };
   }
   if (typeName === "number") {
-    return rawFormat ? { type: "number", format: rawFormat } : { type: "number" };
+    return { type: "number", ...(rawFormat ? { format: rawFormat } : {}), ...(allOfReadOnly ? { readOnly: true } : {}) };
   }
-  if (typeName === "boolean") return { type: "boolean" };
-  if (typeName === "string" || typeName === undefined) return { type: "string" };
+  if (typeName === "boolean") return { type: "boolean", ...(allOfReadOnly ? { readOnly: true } : {}) };
+  if (typeName === "string" || typeName === undefined) {
+    return { type: "string", ...(allOfReadOnly ? { readOnly: true } : {}) };
+  }
   return null;
 }
 
@@ -1081,6 +1094,8 @@ export function adapterSpecFromOpenApi(doc: unknown, sourceUrl: string): Declara
   if (!paths || typeof paths !== "object" || Array.isArray(paths)) throw new Error("OpenAPI document has no paths.");
   const info = isRecord(root.info) ? root.info : {};
   const title = typeof info.title === "string" && info.title.trim() ? info.title.trim() : "API";
+  const openApiVersion = typeof root.openapi === "string" ? root.openapi : "";
+  const supportsReferenceSiblingKeywords = /^3\.(?:[1-9]\d*)(?:\.|$)/.test(openApiVersion);
   const baseUrl = resolveOpenApiBaseUrl(root, source);
   const operations: CapabilityOperation[] = [];
   const usedOperationIds = new Set<string>();
@@ -1168,17 +1183,20 @@ export function adapterSpecFromOpenApi(doc: unknown, sourceUrl: string): Declara
                 } else {
                   const requiredList = Array.isArray(schema.required)
                     ? schema.required.filter((x): x is string => typeof x === "string") : [];
+                  const minProperties = schema.minProperties;
                   bodyTemplate = {};
                   for (const propName of Object.keys(props ?? {}).sort()) {
                     const baseInputName = toInputName(propName);
                     if (!baseInputName) continue;
                     const rawProp = props?.[propName];
-                    if (isRecord(rawProp) && rawProp.readOnly === true) continue;
+                    if (isRecord(rawProp) && rawProp.readOnly === true
+                      && (typeof rawProp.$ref !== "string" || supportsReferenceSiblingKeywords)) continue;
                     const resolvedProp = resolveLocalRef(root, rawProp);
                     // `readOnly` fields are response-only even when listed as
                     // required by a shared request/response schema.
                     if (isRecord(resolvedProp) && resolvedProp.readOnly === true) continue;
                     const propMeta = openApiInputMeta(resolvedProp);
+                    if (propMeta?.readOnly) continue;
                     if (!propMeta) {
                       if (requiredList.includes(propName)) { usable = false; break; }
                       continue;
@@ -1194,6 +1212,12 @@ export function adapterSpecFromOpenApi(doc: unknown, sourceUrl: string): Declara
                     if (!added) { usable = false; break; }
                     bodyTemplate[propName] = `{{${added}}}`;
                   }
+                  if (minProperties !== undefined && (
+                    typeof minProperties !== "number"
+                    || !Number.isInteger(minProperties)
+                    || minProperties < 0
+                    || Object.keys(bodyTemplate).length < minProperties
+                  )) usable = false;
                 }
               } else if (rb.required === true) {
                 usable = false;
