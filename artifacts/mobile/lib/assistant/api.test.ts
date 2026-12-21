@@ -1442,6 +1442,10 @@ test('isToolIntentMessage activates tool mode for OSINT, IP, domain, and email l
   assert.equal(isToolIntentMessage('is (alice@example.com) leaked?'), true);
   assert.equal(isToolIntentMessage('example.com এর domain info ও subdomain দেখাও'), true);
   assert.equal(isToolIntentMessage('calculate 10.5 * 3'), true);
+  assert.equal(isToolIntentMessage('List my capabilities'), false);
+  assert.equal(isToolIntentMessage('List my capabilities', ['capabilities']), true);
+  assert.equal(isToolIntentMessage('আমার capability তালিকা দেখাও', ['capabilities']), true);
+  assert.equal(isToolIntentMessage('I like capabilities', ['capabilities']), false);
 
   let sentUrl = '';
   let sentBody: unknown;
@@ -1463,6 +1467,30 @@ test('isToolIntentMessage activates tool mode for OSINT, IP, domain, and email l
   await assert.rejects(searchOmni('8.8.8.8'), /nested failure/);
   fetchHandler = async () => jsonResponse({}, 500);
   await assert.rejects(searchOmni('8.8.8.8'), /HTTP 500/);
+});
+
+test('capability chat requests use tool mode only when the opt-in plugin is enabled', async () => {
+  const { streamAgenticReply } = await apiPromise;
+  const settings = {
+    aiProvider: 'together',
+    aiModel: 'meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo',
+    aiBaseUrl: 'https://api.together.xyz/v1',
+    personality: 'helpful',
+    voiceLanguage: 'en-US',
+    developerMode: false,
+  } as any;
+  let sentBody: Record<string, unknown> = {};
+  fetchHandler = async (_input, init) => {
+    sentBody = JSON.parse(String(init?.body));
+    return streamResponse(['data: {"content":"Done"}\n\n', 'data: [DONE]\n\n']);
+  };
+  await streamAgenticReply('List my capabilities', settings, [], () => {}, '', '', ['capabilities']);
+  assert.equal(sentBody.mode, 'tools');
+  assert.deepEqual(sentBody.enabledPlugins, ['capabilities']);
+
+  await streamAgenticReply('List my capabilities', settings, [], () => {}, '', '', []);
+  assert.equal(sentBody.mode, 'single');
+  assert.deepEqual(sentBody.enabledPlugins, []);
 });
 
 test('local agent workflow executes omni_search through /research/omni and rejects invalid arguments', async () => {

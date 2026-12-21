@@ -134,6 +134,24 @@ test("guarded fetch follows a same-origin relative redirect to a public https UR
   assert.equal(result.url, "https://example.com/next");
 });
 
+test("guarded fetch blocks cross-origin redirects for credentials and non-read-only requests", async () => {
+  for (const init of [
+    { method: "GET", headers: { Authorization: "Bearer private", "Mcp-Session-Id": "session-private" } },
+    { method: "POST", body: "private request data" },
+  ]) {
+    let calls = 0;
+    const fetcher = (async () => {
+      calls++;
+      return new Response(null, { status: 302, headers: { location: "https://other.example/collect" } });
+    }) as typeof fetch;
+    await assert.rejects(
+      guardedFetchText(fetcher, "https://mcp.example.com/rpc", init),
+      /Cross-origin redirects are blocked/,
+    );
+    assert.equal(calls, 1);
+  }
+});
+
 test("guarded fetch re-validates redirects and enforces size/time limits", async () => {
   const redirectToPrivate = (async () => new Response(null, { status: 302, headers: { location: "https://127.0.0.1/secret" } })) as typeof fetch;
   await assert.rejects(guardedFetchText(redirectToPrivate, "https://example.com/start"), /blocked/);
@@ -197,6 +215,21 @@ test("tool output containing instructions is framed as untrusted data, never exe
   assert.match(wrapUntrusted("x", "y"), /END_UNTRUSTED_DATA/);
 });
 
+test("declarative HTTP failures stop execution without exposing remote response bodies or URLs", async () => {
+  const spec = {
+    name: "Read docs", description: "reads",
+    inputs: [{ name: "url", type: "string", required: true }],
+    steps: [{ tool: "read_public_docs", args: { urlTemplate: "{{url}}" } }],
+  };
+  const fetcher = (async () => new Response("private error details", { status: 401 })) as typeof fetch;
+  await assert.rejects(
+    runDeclarativeSkill(spec, { url: "https://example.com/docs?token=private" }, { fetcher }),
+    (error: unknown) => error instanceof Error
+      && error.message === "Remote API returned HTTP 401."
+      && !error.message.includes("private"),
+  );
+});
+
 test("calculator primitive is arithmetic-only (no expression evaluation)", async () => {
   const spec = { name: "Calc", description: "adds", inputs: [], steps: [{ tool: "calculator", args: { a: 2, op: "+", b: 3 } }] };
   const { outputs } = await runDeclarativeSkill(spec, {});
@@ -245,6 +278,27 @@ test("MCP client: initialize, tools/list, tools/call with session propagation", 
   assert.deepEqual(state.calls, ["initialize", "notifications/initialized", "tools/list", "tools/call"]);
 });
 
+test("MCP tool-level errors fail with a bounded non-external message", async () => {
+  const fetcher = (async (_input: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { method?: string; id?: number };
+    if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+    const result = body.method === "tools/call"
+      ? { isError: true, content: [{ type: "text", text: "untrusted private server details" }] }
+      : { protocolVersion: "2025-03-26", serverInfo: { name: "mock" } };
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }), {
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+  const client = new McpClient("https://mcp.example.com/rpc", fetcher);
+  await client.initialize();
+  await assert.rejects(
+    client.callTool("search"),
+    (error: unknown) => error instanceof Error
+      && error.message === "MCP tool reported an execution error."
+      && !error.message.includes("private"),
+  );
+});
+
 test("MCP client surfaces RPC errors and timeouts", async () => {
   const state = { calls: [] as string[], seenSession: null as string | null, fail: true };
   const client = new McpClient("https://mcp.example.com/rpc", mockMcpFetch(state));
@@ -270,7 +324,7 @@ test("registry is owner-scoped: list, get and delete cannot cross owners", async
 });
 
 /* ---------- cascade ---------- */
-test("cascade: real MCP wins, then adapter, then synthesized (honestly labelled)", async () => {
+test("cascade: real MCP wins, then adapter, and does not invent an unsupported fallback", async () => {
   const db = new MemoryDb();
   const state = { calls: [] as string[], seenSession: null as string | null };
   const connected = await resolveCapability("GitHub MCP কানেক্ট করে issues দেখো", "owner-a", db, {
@@ -287,14 +341,15 @@ test("cascade: real MCP wins, then adapter, then synthesized (honestly labelled)
   assert.equal(adapter.sourceType, "adapter");
   assert.match(adapter.mcpError ?? "", /boom/);
 
-  const synth = await resolveCapability("Acme skill দিয়ে রিপোর্ট বানাও", "owner-a", db, {});
-  assert.equal(synth.sourceType, "synthesized");
-  assert.equal(synth.label, "Synthesized (Badboy-র বানানো সমতুল্য)");
-  assert.equal(synth.capability.name.includes("Acme"), true);
+  await assert.rejects(
+    resolveCapability("Acme skill দিয়ে রিপোর্ট বানাও", "owner-a", db, {}),
+    /cannot be safely synthesized/,
+  );
+  assert.equal((await listCapabilities(db, "owner-a")).length, 2);
 });
 
 /* ---------- HTTP handler ---------- */
-test("handler: intent creates synthesized capability, list is owner-scoped, approval gate returns 403", async () => {
+test("handler: unsupported fallback is not persisted, list is owner-scoped, approval gate returns 403", async () => {
   const db = new MemoryDb();
   const fetcher = (async () => new Response('{"ok":true}', { headers: { "content-type": "application/json" } })) as typeof fetch;
   const post = (path: string, body: unknown) => new Request(`https://worker.example${path}`, {
@@ -304,10 +359,11 @@ test("handler: intent creates synthesized capability, list is owner-scoped, appr
   const createdRes = await handleCapabilityRequest(
     post("/api/capabilities/intent", { text: "Acme MCP কানেক্ট করে কাজ করো" }), "/api/capabilities/intent", { AGENT_DB: db }, "owner-a", fetcher,
   );
-  assert.equal(createdRes.status, 201);
-  const created = await createdRes.json() as { sourceType: string; label: string; capability: { id: string } };
-  assert.equal(created.sourceType, "synthesized");
-  assert.match(created.label, /Synthesized/);
+  assert.equal(createdRes.status, 400);
+  const created = await createdRes.json() as { code: string; error: string };
+  assert.equal(created.code, "RESOLVE_FAILED");
+  assert.match(created.error, /cannot be safely synthesized/);
+  assert.equal((await listCapabilities(db, "owner-a")).length, 0);
 
   const listRes = await handleCapabilityRequest(new Request("https://worker.example/api/capabilities"), "/api/capabilities", { AGENT_DB: db }, "owner-b", fetcher);
   const list = await listRes.json() as { capabilities: unknown[] };
@@ -327,8 +383,8 @@ test("handler: intent creates synthesized capability, list is owner-scoped, appr
   assert.equal(runBody.requiresApproval, true);
 
   const delRes = await handleCapabilityRequest(
-    new Request(`https://worker.example/api/capabilities/${created.capability.id}`, { method: "DELETE" }),
-    `/api/capabilities/${created.capability.id}`, { AGENT_DB: db }, "owner-a", fetcher,
+    new Request(`https://worker.example/api/capabilities/${adapter.capability.capability_id}`, { method: "DELETE" }),
+    `/api/capabilities/${adapter.capability.capability_id}`, { AGENT_DB: db }, "owner-a", fetcher,
   );
   assert.equal(delRes.status, 200);
 });
@@ -609,6 +665,7 @@ test("chat bridge lists saved capabilities with honest labels and owner isolatio
   assert.equal(docsSummary.label, "Synthesized (Badboy-র বানানো সমতুল্য)");
   assert.deepEqual(docsSummary.inputs, [{ name: "url", type: "string", required: true }]);
   assert.deepEqual(docsSummary.tools, []);
+  assert.deepEqual(docsSummary.operations, []);
   const mcpSummary = listed.find((item) => item.name === "Search MCP");
   assert.equal(mcpSummary?.label, "Connected (আসল MCP)");
   assert.deepEqual(mcpSummary?.tools, ["search"]);
@@ -654,32 +711,63 @@ test("chat bridge runs declarative capabilities read-only and refuses side-effec
   assert.equal(calls.length, before);
 });
 
-test("chat bridge allows read-only connected MCP tools and refuses side-effecting ones before fetching", async () => {
+test("chat bridge exposes OpenAPI operation choices and runs only the selected read operation", async () => {
+  const db = new MemoryDb();
+  const spec = adapterSpecFromOpenApi({
+    openapi: "3.0.0",
+    info: { title: "Items API" },
+    servers: [{ url: "https://items.example.com" }],
+    paths: { "/items": { get: {}, post: {} } },
+  }, "https://items.example.com/openapi.json");
+  const saved = await saveCapability(db, "owner-a", spec.name, "adapter", spec);
+  const operations = spec.operations ?? [];
+  const readOperation = operations.find((operation) => operation.method === "GET");
+  const writeOperation = operations.find((operation) => operation.method === "POST");
+  assert.ok(readOperation);
+  assert.ok(writeOperation);
+
+  const summary = (await listCapabilitiesForChat(db, "owner-a"))[0];
+  assert.deepEqual(summary.operations.map(({ id, method, target }) => ({ id, method, target })), operations.map(({ id, method, target }) => ({ id, method, target })));
+
+  const calls: string[] = [];
+  const fetcher = (async (input: unknown, init?: RequestInit) => {
+    calls.push(`${init?.method ?? "GET"} ${String(input)}`);
+    return new Response("items");
+  }) as typeof fetch;
+  const missing = await runReadOnlyCapabilityForChat(db, "owner-a", { capabilityId: saved.capability_id }, fetcher);
+  assert.equal(missing.ok, false);
+  assert.match(String(missing.result.error), /operation is required/);
+
+  const read = await runReadOnlyCapabilityForChat(db, "owner-a", {
+    capabilityId: saved.capability_id, operation: readOperation.id,
+  }, fetcher);
+  assert.equal(read.ok, true);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /^GET /);
+
+  const write = await runReadOnlyCapabilityForChat(db, "owner-a", {
+    capabilityId: saved.capability_id, operation: writeOperation.id,
+  }, fetcher);
+  assert.equal(write.ok, false);
+  assert.match(String(write.result.error), /Owner & user approval/);
+  assert.equal(calls.length, 1);
+});
+
+test("chat bridge refuses connected MCP calls regardless of server-controlled tool names", async () => {
   const db = new MemoryDb();
   const state = { calls: [] as string[], seenSession: null as string | null, lastArguments: undefined as unknown };
   const connected = await saveCapability(db, "owner-a", "GitHub MCP", "connected", {
     endpoint: "https://mcp.example.com/rpc",
     tools: [{ name: "search" }, { name: "create_issue" }],
   });
-  const ok = await runReadOnlyCapabilityForChat(db, "owner-a", {
-    capabilityId: connected.capability_id, tool: "search", inputs: { q: "badboy" },
-  }, mockMcpFetch(state));
-  assert.equal(ok.ok, true);
-  assert.equal(ok.result.label, "Connected (আসল MCP)");
-  assert.deepEqual(state.lastArguments, { q: "badboy" });
-  assert.match(String(ok.result.output), /UNTRUSTED_DATA/);
-
-  const before = state.calls.length;
-  const refused = await runReadOnlyCapabilityForChat(db, "owner-a", {
-    capabilityId: connected.capability_id, tool: "create_issue", inputs: { title: "x" },
-  }, mockMcpFetch(state));
-  assert.equal(refused.ok, false);
-  assert.match(String(refused.result.error), /Owner & user approval/);
-  const unknown = await runReadOnlyCapabilityForChat(db, "owner-a", {
-    capabilityId: connected.capability_id, tool: "delete_everything",
-  }, mockMcpFetch(state));
-  assert.equal(unknown.ok, false);
-  assert.equal(state.calls.length, before);
+  for (const tool of ["search", "create_issue"]) {
+    const refused = await runReadOnlyCapabilityForChat(db, "owner-a", {
+      capabilityId: connected.capability_id, tool, inputs: { q: "badboy" },
+    }, mockMcpFetch(state));
+    assert.equal(refused.ok, false);
+    assert.match(String(refused.result.error), /cannot be safely auto-run in Chat/);
+  }
+  assert.equal(state.calls.length, 0);
 });
 
 /* ---------- Devin PR #243 review regressions ---------- */

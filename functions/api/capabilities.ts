@@ -26,7 +26,7 @@ export const SOURCE_LABELS: Record<SourceType, string> = {
 };
 
 export class ApprovalRequiredError extends Error {
-  constructor(message = "This capability step has side effects and requires explicit Owner approval.") {
+  constructor(message = "This capability step has side effects and requires Owner & user approval.") {
     super(message);
     this.name = "ApprovalRequiredError";
   }
@@ -218,9 +218,8 @@ export async function guardedFetchText(
   let url = assertSafeOutboundUrl(rawUrl);
   let method = (init.method ?? "GET").toUpperCase();
   // Sensitive headers must not follow redirects to a different origin (token leak / CWE-201).
-  const SENSITIVE_HEADER = /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key)$/i;
+  const SENSITIVE_HEADER = /^(authorization|proxy-authorization|cookie|set-cookie|mcp-session-id|x-[\w-]*(?:auth|token|key|session)[\w-]*)$/i;
   let headers = init.headers ? { ...init.headers } : undefined;
-  const originalOrigin = url.origin;
 
   for (let hop = 0; hop <= 3; hop++) {
     if (!checkOutboundRateLimit(url.hostname)) throw new Error("Outbound rate limit exceeded for this host.");
@@ -244,7 +243,13 @@ export async function guardedFetchText(
       }
       if (hop === 3) throw new Error("Too many redirects.");
       const next = assertSafeOutboundUrl(new URL(location, url).toString());
-      if (next.origin !== originalOrigin && headers) {
+      if (next.origin !== url.origin) {
+        const hasSensitiveHeaders = headers && Object.keys(headers).some((name) => SENSITIVE_HEADER.test(name));
+        if (hasSensitiveHeaders || (method !== "GET" && method !== "HEAD")) {
+          throw new Error("Cross-origin redirects are blocked for authenticated or non-read-only requests.");
+        }
+      }
+      if (next.origin !== url.origin && headers) {
         const stripped: Record<string, string> = {};
         for (const [k, v] of Object.entries(headers)) {
           if (!SENSITIVE_HEADER.test(k)) stripped[k] = v;
@@ -699,8 +704,7 @@ export async function runDeclarativeSkill(
         headers: body === undefined ? undefined : { "Content-Type": "application/json" },
       });
       if (result.status < 200 || result.status >= 300) {
-        const snippet = result.text.slice(0, 400);
-        throw new Error(`HTTP ${result.status} from ${url}${snippet ? `: ${snippet}` : ""}`.slice(0, 500));
+        throw new Error(`Remote API returned HTTP ${result.status}.`);
       }
       previous = result.text;
       outputs.push({ tool: step.tool, output: wrapUntrusted(result.text, url) });
@@ -881,18 +885,7 @@ export class McpClient {
   async callTool(name: string, args: Record<string, unknown> = {}): Promise<unknown> {
     const result = await this.request("tools/call", { name, arguments: args });
     if (result && typeof result === "object" && (result as Record<string, unknown>).isError === true) {
-      const content = (result as Record<string, unknown>).content;
-      let detail = "";
-      if (Array.isArray(content)) {
-        detail = content
-          .map((c) => (c && typeof c === "object" && typeof (c as Record<string, unknown>).text === "string"
-            ? String((c as Record<string, unknown>).text)
-            : ""))
-          .filter(Boolean)
-          .join(" ")
-          .slice(0, 300);
-      }
-      throw new Error(detail || `MCP tool "${name}" reported isError.`);
+      throw new Error("MCP tool reported an execution error.");
     }
     return result;
   }
@@ -1350,21 +1343,6 @@ export interface ResolveResult {
   mcpError?: string;
 }
 
-export function synthesizeSpec(intent: CapabilityIntent): DeclarativeSpec {
-  return {
-    name: `${intent.provider} সমতুল্য skill`,
-    description: `Synthesized (Badboy-র বানানো সমতুল্য) — আসল ${intent.provider} MCP/plugin পাওয়া যায়নি। কাজ: ${intent.task}`.slice(0, 300),
-    inputs: [
-      { name: "url", type: "string", required: true },
-      { name: "task", type: "string", required: true },
-    ],
-    steps: [
-      { tool: "read_public_docs", args: { urlTemplate: "{{url}}" } },
-      { tool: "current_datetime" },
-    ],
-  };
-}
-
 export async function resolveCapability(
   text: string,
   ownerId: string,
@@ -1410,9 +1388,10 @@ export async function resolveCapability(
     return { intent, sourceType: "adapter", label: SOURCE_LABELS.adapter, capability, mcpError };
   }
 
-  const spec = synthesizeSpec(intent);
-  const capability = await saveCapability(db, ownerId, spec.name, "synthesized", spec);
-  return { intent, sourceType: "synthesized", label: SOURCE_LABELS.synthesized, capability, mcpError };
+  if (opts.mcpEndpoint || opts.openApiUrl || mcpError) {
+    throw new Error("No executable MCP or OpenAPI adapter could be created. Check the configured URL and document, then try again.");
+  }
+  throw new Error("No MCP endpoint or OpenAPI document was provided; an equivalent executable capability cannot be safely synthesized.");
 }
 
 /* ---------------- HTTP handler ---------------- */
@@ -1522,7 +1501,7 @@ export async function handleCapabilityRequest(
           return json({ code: "UNKNOWN_TOOL", error: "This tool is not registered for the connected capability." }, 400);
         }
         if (mcpToolRequiresApproval(body.mcpTool) && !approved) {
-          return json({ code: "APPROVAL_REQUIRED", error: "এই MCP টুলে পার্শ্বপ্রতিক্রিয়া থাকতে পারে — Owner নিশ্চয়ায়ন প্রয়োজন।", requiresApproval: true }, 403);
+          return json({ code: "APPROVAL_REQUIRED", error: "এই MCP টুলে পার্শ্বপ্রতিক্রিয়া থাকতে পারে — Owner & user নিশ্চয়ায়ন প্রয়োজন।", requiresApproval: true }, 403);
         }
         if (body.mcpArguments !== undefined) {
           if (!body.mcpArguments || typeof body.mcpArguments !== "object" || Array.isArray(body.mcpArguments)) {
@@ -1544,7 +1523,7 @@ export async function handleCapabilityRequest(
       const selected = selectDeclarativeOperation(spec, typeof body.operation === "string" ? body.operation : undefined);
       const requiresApproval = selected.operation ? operationRequiresApproval(selected.operation) : specRequiresApproval(spec);
       if (requiresApproval && !approved) {
-        return json({ code: "APPROVAL_REQUIRED", error: "এই capability-তে পার্শ্বপ্রতিক্রিয়াযুক্ত ধাপ আছে — Owner নিশ্চয়ায়ন প্রয়োজন।", requiresApproval: true }, 403);
+        return json({ code: "APPROVAL_REQUIRED", error: "এই capability-তে পার্শ্বপ্রতিক্রিয়াযুক্ত ধাপ আছে — Owner & user নিশ্চয়ায়ন প্রয়োজন।", requiresApproval: true }, 403);
       }
       const { outputs } = await runDeclarativeSkill(spec, inputs, {
         fetcher,
@@ -1587,12 +1566,13 @@ export interface CapabilityChatSummary {
   label: string;
   inputs: CapabilityInput[];
   tools: string[];
+  operations: Pick<CapabilityOperation, "id" | "label" | "method" | "target" | "inputs">[];
 }
 
 /**
  * List the owner's saved capabilities for the chat tool loop. Only metadata
- * (id, name, honest source label, declared inputs and connected tool names)
- * is exposed; corrupt specs are skipped instead of surfaced.
+ * (id, name, honest source label, declared inputs, operation choices and
+ * connected tool names) is exposed; corrupt specs are skipped.
  */
 export async function listCapabilitiesForChat(
   db: CapabilityDatabase,
@@ -1604,12 +1584,17 @@ export async function listCapabilitiesForChat(
   for (const row of rows) {
     let inputs: CapabilityInput[] = [];
     let tools: string[] = [];
+    let operations: CapabilityChatSummary["operations"] = [];
     try {
       const parsed: unknown = JSON.parse(row.spec);
       if (row.source_type === "connected") {
         tools = validateConnectedSpec(parsed).tools.map((tool) => tool.name);
       } else {
-        inputs = validateDeclarativeSpec(parsed).inputs;
+        const spec = validateDeclarativeSpec(parsed);
+        inputs = spec.inputs;
+        operations = (spec.operations ?? []).map(({ id, label, method, target, inputs: operationInputs }) => ({
+          id, label, method, target, inputs: operationInputs,
+        }));
       }
     } catch {
       continue;
@@ -1621,6 +1606,7 @@ export async function listCapabilitiesForChat(
       label: SOURCE_LABELS[row.source_type],
       inputs,
       tools,
+      operations,
     });
   }
   return out;
@@ -1629,9 +1615,10 @@ export async function listCapabilitiesForChat(
 /**
  * Run a saved capability from chat in read-only mode only. Side-effecting
  * rules are enforced here, server-side:
- * - connected MCP tools whose name is not clearly read-only are refused
- *   (they stay reachable only through the Owner & user approval flow);
- * - declarative specs with any non-GET/HEAD step are refused;
+ * - connected MCP tools are always refused because server-controlled names
+ *   cannot prove that a tool is read-only;
+ * - only the explicitly selected declarative operation is considered, and
+ *   non-GET/HEAD operations are refused;
  * - chat never supplies MCP auth tokens (credentials stay out of the loop);
  * - tool output is framed as untrusted data, never as instructions.
  */
@@ -1660,39 +1647,21 @@ export async function runReadOnlyCapabilityForChat(
 
   try {
     if (row.source_type === "connected") {
-      const spec = validateConnectedSpec(JSON.parse(row.spec));
-      const tool = typeof args.tool === "string" ? args.tool.trim() : "";
-      if (!tool) return { ok: false, result: { error: "tool is required for a connected capability." } };
-      if (!spec.tools.some((item) => item.name === tool)) {
-        return { ok: false, result: { error: "This tool is not registered for the connected capability." } };
-      }
-      if (mcpToolRequiresApproval(tool)) {
-        return {
-          ok: false,
-          result: {
-            error: "This MCP tool may have side effects and needs Owner & user approval. Open the Capabilities screen and confirm it there.",
-          },
-        };
-      }
-      const client = new McpClient(spec.endpoint, fetcher);
-      await client.initialize();
-      const result = await client.callTool(tool, inputs);
-      await touchCapability(db, ownerId, row.capability_id);
-      const raw = JSON.stringify(result).slice(0, CAPABILITY_CHAT_OUTPUT_LIMIT);
       return {
-        ok: true,
+        ok: false,
         result: {
-          capabilityId: row.capability_id,
-          name: row.name,
-          sourceType: "connected",
-          label: SOURCE_LABELS.connected,
-          output: wrapUntrusted(raw, spec.endpoint),
+          error: "Connected MCP tools cannot be safely auto-run in Chat because their names do not prove read-only behavior. Use the Capabilities screen for Owner & user approval.",
         },
       };
     }
 
     const spec = validateDeclarativeSpec(JSON.parse(row.spec));
-    if (specRequiresApproval(spec)) {
+    const operation = typeof args.operation === "string" ? args.operation : undefined;
+    const selected = selectDeclarativeOperation(spec, operation);
+    const requiresApproval = selected.operation
+      ? operationRequiresApproval(selected.operation)
+      : specRequiresApproval(spec);
+    if (requiresApproval) {
       return {
         ok: false,
         result: {
@@ -1700,7 +1669,7 @@ export async function runReadOnlyCapabilityForChat(
         },
       };
     }
-    const { outputs } = await runDeclarativeSkill(spec, inputs, { fetcher, approved: false });
+    const { outputs } = await runDeclarativeSkill(spec, inputs, { fetcher, approved: false, operation });
     await touchCapability(db, ownerId, row.capability_id);
     return {
       ok: true,

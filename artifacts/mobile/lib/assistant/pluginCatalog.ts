@@ -5,9 +5,9 @@ export const BUILTIN_AGENT_PLUGINS = [
   { id: "discord-history", name: "Discord History", description: "Read recent messages from a selected Discord channel.", tool: "discord_history" },
   { id: "google-calendar", name: "Google Calendar", description: "Read upcoming events from the primary calendar.", tool: "google_calendar_events" },
   // Opt-in only: never part of DEFAULT_AGENT_PLUGIN_IDS. Chat can run saved
-  // capabilities read-only; write/side-effecting ones stay approval-gated on
-  // the Capabilities screen.
-  { id: "capabilities", name: "Capabilities (read-only)", description: "Chat থেকে আগে save করা read-only capability খুঁজে চালাতে দেয়; write বা side-effecting action এখানে চলে না — তার জন্য Owner & user approval লাগে।", tool: "capability_list" },
+  // declarative read-only capabilities; connected MCP calls stay on the
+  // Capabilities screen because server-controlled names cannot prove safety.
+  { id: "capabilities", name: "Capabilities (read-only)", description: "Chat থেকে আগে save করা declarative read-only capability খুঁজে চালাতে দেয়; connected MCP ও write action এখানে চলে না — Capabilities screen-এ Owner & user approval লাগে।", tool: "capability_list" },
 ] as const;
 
 export type AgentPluginId = typeof BUILTIN_AGENT_PLUGINS[number]["id"];

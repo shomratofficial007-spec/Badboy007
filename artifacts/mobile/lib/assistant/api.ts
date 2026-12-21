@@ -1079,9 +1079,14 @@ function isEmailToken(token: string): boolean {
   return dotIndex > 0 && dotIndex < domain.length - 1 && !domain.includes('..');
 }
 
-export function isToolIntentMessage(message: string): boolean {
+export function isToolIntentMessage(
+  message: string,
+  enabledPluginIds: AgentPluginId[] = DEFAULT_AGENT_PLUGIN_IDS,
+): boolean {
   const normalized = message.toLocaleLowerCase();
   if (TOOL_INTENT_PHRASES.some((phrase) => normalized.includes(phrase))) return true;
+  const capabilityIntent = /\b(?:list|show|find|search|run|use)\b.{0,80}\b(?:my\s+|saved\s+)?capabilities?\b|\bcapabilities?\b.{0,80}\b(?:list|show|find|search|run|use)\b|(?:আমার|সংরক্ষিত|সেভ করা).{0,80}(?:capabilities?|ক্যাপাবিলিটি)|(?:capabilities?|ক্যাপাবিলিটি).{0,80}(?:দেখাও|তালিকা|চালাও|খুঁজে)/i;
+  if (enabledPluginIds.includes("capabilities") && capabilityIntent.test(normalized)) return true;
   if (/\d\s*[+*/%-]\s*\d/.test(message)) return true;
   return message.split(/\s+/).some((rawToken) => {
     const token = trimTokenPunctuation(rawToken);
@@ -1140,7 +1145,7 @@ export async function streamAgenticReply(
   }
   const safeMemoryContext = memoryContext.trim().slice(0, 5000);
   const safeSkillContext = skillContext.trim().slice(0, 4000);
-  const toolIntent = isToolIntentMessage(message);
+  const toolIntent = isToolIntentMessage(message, enabledPluginIds);
   const workflowMode: 'single' | 'tools' | 'multi' = settings.developerMode ? 'multi' : toolIntent ? 'tools' : 'single';
   const deviceClock = formatDeviceClockForPrompt(buildDeviceClock());
   const personalityWithTemporalContext = `${settings.personality}\n\n${deviceClock}`;
