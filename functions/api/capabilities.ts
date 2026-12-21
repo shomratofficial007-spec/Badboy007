@@ -1007,6 +1007,18 @@ interface OpenApiInputMeta {
   format?: string;
 }
 
+function hasCompatibleScalarAllOf(schema: Record<string, unknown>, typeName: string | undefined): boolean {
+  if (!typeName || !["string", "integer", "number", "boolean"].includes(typeName) || !Array.isArray(schema.allOf)) {
+    return false;
+  }
+  return schema.allOf.every((part) => {
+    if (!isRecord(part) || (part.type !== undefined && part.type !== typeName)) return false;
+    if (part.$ref !== undefined || part.properties !== undefined || part.items !== undefined
+      || part.oneOf !== undefined || part.anyOf !== undefined) return false;
+    return part.allOf === undefined || hasCompatibleScalarAllOf(part, typeName);
+  });
+}
+
 /**
  * Derive an input descriptor from a resolved OpenAPI schema. Object/array
  * (and ambiguous composition) schemas return null so their operations are
@@ -1031,7 +1043,8 @@ function openApiInputMeta(resolved: unknown): OpenApiInputMeta | null {
   }
   if (typeName === "object" || typeName === "array" || typeName === "null") return null;
   if (resolved.properties !== undefined || resolved.items !== undefined) return null;
-  if (resolved.allOf !== undefined || resolved.oneOf !== undefined || resolved.anyOf !== undefined) return null;
+  if (resolved.allOf !== undefined && !hasCompatibleScalarAllOf(resolved, typeName)) return null;
+  if (resolved.oneOf !== undefined || resolved.anyOf !== undefined) return null;
   const rawFormat = typeof resolved.format === "string" && /^[a-z0-9_-]{1,32}$/i.test(resolved.format)
     ? resolved.format.toLowerCase()
     : undefined;
@@ -1159,12 +1172,17 @@ export function adapterSpecFromOpenApi(doc: unknown, sourceUrl: string): Declara
                   for (const propName of Object.keys(props ?? {}).sort()) {
                     const baseInputName = toInputName(propName);
                     if (!baseInputName) continue;
-                    const resolvedProp = resolveLocalRef(root, props?.[propName]);
+                    const rawProp = props?.[propName];
+                    if (isRecord(rawProp) && rawProp.readOnly === true) continue;
+                    const resolvedProp = resolveLocalRef(root, rawProp);
                     // `readOnly` fields are response-only even when listed as
                     // required by a shared request/response schema.
                     if (isRecord(resolvedProp) && resolvedProp.readOnly === true) continue;
                     const propMeta = openApiInputMeta(resolvedProp);
-                    if (!propMeta) { usable = false; break; }
+                    if (!propMeta) {
+                      if (requiredList.includes(propName)) { usable = false; break; }
+                      continue;
+                    }
                     // Body fields always get their own input: a path/query param
                     // with the same normalised name must not steal the body value.
                     let inputName = baseInputName;
