@@ -1184,6 +1184,7 @@ export function adapterSpecFromOpenApi(doc: unknown, sourceUrl: string): Declara
                   const requiredList = Array.isArray(schema.required)
                     ? schema.required.filter((x): x is string => typeof x === "string") : [];
                   const minProperties = schema.minProperties;
+                  const bodyInputNames: string[] = [];
                   bodyTemplate = {};
                   for (const propName of Object.keys(props ?? {}).sort()) {
                     const baseInputName = toInputName(propName);
@@ -1211,13 +1212,25 @@ export function adapterSpecFromOpenApi(doc: unknown, sourceUrl: string): Declara
                     const added = addInput(inputName, requiredList.includes(propName), propMeta.type, propMeta.format);
                     if (!added) { usable = false; break; }
                     bodyTemplate[propName] = `{{${added}}}`;
+                    bodyInputNames.push(added);
                   }
                   if (minProperties !== undefined && (
                     typeof minProperties !== "number"
                     || !Number.isInteger(minProperties)
                     || minProperties < 0
                     || Object.keys(bodyTemplate).length < minProperties
-                  )) usable = false;
+                  )) {
+                    if (rb.required === true) {
+                      usable = false;
+                    } else {
+                      bodyTemplate = undefined;
+                      for (const name of bodyInputNames) {
+                        inputIndex.delete(name);
+                        const inputPosition = opInputs.findIndex((input) => input.name === name);
+                        if (inputPosition >= 0) opInputs.splice(inputPosition, 1);
+                      }
+                    }
+                  }
                 }
               } else if (rb.required === true) {
                 usable = false;

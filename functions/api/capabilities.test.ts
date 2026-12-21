@@ -1232,6 +1232,45 @@ test("OpenAPI adapter skips unsupported-only bodies that cannot meet minProperti
   assert.throws(() => adapterSpecFromOpenApi(doc, "https://items.example.com/openapi.json"), /no usable operations/);
 });
 
+test("OpenAPI adapter keeps optional body operations and omits unsatisfiable request bodies", async () => {
+  const doc = {
+    openapi: "3.0.0",
+    info: { title: "Refresh API" },
+    servers: [{ url: "https://items.example.com" }],
+    paths: {
+      "/refresh": {
+        post: {
+          parameters: [{ name: "mode", in: "query", required: true }],
+          requestBody: {
+            required: false,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  minProperties: 1,
+                  properties: { tags: { type: "array", items: { type: "string" } } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  const spec = adapterSpecFromOpenApi(doc, "https://items.example.com/openapi.json");
+  const operation = spec.operations?.[0];
+  assert.ok(operation);
+  assert.deepEqual(operation.inputs, [{ name: "mode", type: "string", required: true }]);
+
+  const calls: { url: string; body: BodyInit | null | undefined }[] = [];
+  const fetcher = (async (input: unknown, init?: RequestInit) => {
+    calls.push({ url: String(input), body: init?.body });
+    return new Response("{}", { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  await runDeclarativeSkill(spec, { mode: "fast" }, { fetcher, approved: true, operation: operation.id });
+  assert.deepEqual(calls, [{ url: "https://items.example.com/refresh?mode=fast", body: undefined }]);
+});
+
 test("OpenAPI 3.1 readOnly ref siblings are excluded from request bodies", async () => {
   const doc = {
     openapi: "3.1.0",
