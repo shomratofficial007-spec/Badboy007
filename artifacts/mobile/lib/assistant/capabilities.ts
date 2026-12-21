@@ -21,6 +21,8 @@ export interface CapabilityInputSpec {
   name: string;
   type: "string" | "number" | "boolean";
   required: boolean;
+  /** Preserved OpenAPI numeric format (e.g. int32 / int64) for precision checks. */
+  format?: string;
 }
 
 export interface CapabilityToolInfo {
@@ -28,11 +30,21 @@ export interface CapabilityToolInfo {
   description?: string;
 }
 
+export interface CapabilityOperationSpec {
+  id: string;
+  label?: string;
+  method: string;
+  target: string;
+  inputs?: CapabilityInputSpec[];
+  steps?: CapabilitySpecStep[];
+}
+
 export interface CapabilitySpec {
   steps?: CapabilitySpecStep[];
   inputs?: CapabilityInputSpec[];
   tools?: CapabilityToolInfo[];
   endpoint?: string;
+  operations?: CapabilityOperationSpec[];
 }
 
 export interface CapabilityRecord {
@@ -51,12 +63,18 @@ type Requester = <T>(path: string, method: "GET" | "POST" | "DELETE", body?: Rec
 export interface ResolveIntentOptions {
   mcpEndpoint?: string;
   openApiUrl?: string;
+  /** Per-request MCP provider bearer token. Never persisted in the capability spec. */
+  authToken?: string;
 }
 
 export interface RunCapabilityOptions {
   mcpTool?: string;
   /** Tool arguments for a connected MCP tool (never persisted server-side). */
   mcpArguments?: Record<string, unknown>;
+  /** Per-request MCP provider bearer token. Never persisted in results or logs. */
+  authToken?: string;
+  /** Selected OpenAPI operation id for adapter capabilities. */
+  operation?: string;
 }
 
 /** Hard cap mirroring the Worker so an oversized argument blob is rejected early. */
@@ -109,6 +127,7 @@ export function createCapabilityClient(request: Requester = requestOwnerJson as 
         text,
         ...(opts.mcpEndpoint ? { mcpEndpoint: opts.mcpEndpoint } : {}),
         ...(opts.openApiUrl ? { openApiUrl: opts.openApiUrl } : {}),
+        ...(opts.authToken ? { authToken: opts.authToken } : {}),
       });
     },
     async run(id: string, inputs: Record<string, unknown>, approved = false, opts: RunCapabilityOptions = {}): Promise<unknown> {
@@ -117,6 +136,8 @@ export function createCapabilityClient(request: Requester = requestOwnerJson as 
         approved,
         ...(opts.mcpTool ? { mcpTool: opts.mcpTool } : {}),
         ...(opts.mcpArguments ? { mcpArguments: opts.mcpArguments } : {}),
+        ...(opts.authToken ? { authToken: opts.authToken } : {}),
+        ...(opts.operation ? { operation: opts.operation } : {}),
       });
     },
     async remove(id: string): Promise<void> {
@@ -127,28 +148,68 @@ export function createCapabilityClient(request: Requester = requestOwnerJson as 
 
 export const capabilityClient = createCapabilityClient();
 
-/** Mirrors the server approval rule: any non-GET/HEAD fetch step needs Owner confirmation. */
-export function capabilityRequiresApproval(capability: CapabilityRecord): boolean {
-  // Connected MCP tool calls are always confirmed by the Owner in the app;
-  // the server independently classifies each tool name.
-  if (capability.sourceType === "connected") return true;
-  const steps = capability.spec?.steps ?? [];
+function stepsRequireApproval(steps: CapabilitySpecStep[]): boolean {
   return steps.some((step) => {
     const method = typeof step.args?.method === "string" ? step.args.method.toUpperCase() : "GET";
     return (step.tool === "guarded_http_fetch" || step.tool === "read_public_docs") && method !== "GET" && method !== "HEAD";
   });
 }
 
+/** Find the OpenAPI operation a run targets (adapter capabilities only). */
+export function capabilityOperation(
+  capability: CapabilityRecord,
+  operationId: string,
+): CapabilityOperationSpec | undefined {
+  return (capability.spec?.operations ?? []).find((operation) => operation.id === operationId);
+}
+
+/** Mirrors the server approval rule for the selected operation (or the whole legacy spec). */
+export function capabilityRequiresApproval(capability: CapabilityRecord, operationId?: string): boolean {
+  // Connected MCP tool calls are always confirmed by the Owner in the app;
+  // the server independently classifies each tool name.
+  if (capability.sourceType === "connected") return true;
+  const operations = capability.spec?.operations ?? [];
+  if (operationId) {
+    const operation = operations.find((op) => op.id === operationId);
+    // An unknown selection is never treated as safely read-only.
+    return operation ? stepsRequireApproval(operation.steps ?? []) : true;
+  }
+  if (operations.length > 0) return operations.some((operation) => stepsRequireApproval(operation.steps ?? []));
+  return stepsRequireApproval(capability.spec?.steps ?? []);
+}
+
+/** Declared inputs for the selected operation, or the legacy top-level inputs. */
+export function capabilityInputsFor(capability: CapabilityRecord, operationId?: string): CapabilityInputSpec[] {
+  const operations = capability.spec?.operations ?? [];
+  if (operations.length > 0) {
+    if (!operationId) return [];
+    const operation = operations.find((op) => op.id === operationId);
+    return operation?.inputs ?? [];
+  }
+  return capability.spec?.inputs ?? [];
+}
+
+function isIntegerInputFormat(format: string | undefined): boolean {
+  return typeof format === "string" && /^u?int(8|16|32|64)$/.test(format.toLowerCase());
+}
+
 /**
  * Convert the text entered in the run form into typed inputs matching the
- * capability's declared input list. Optional inputs left blank are omitted.
+ * selected operation's (or legacy spec's) declared input list. Optional
+ * inputs left blank are omitted.
  */
 export function buildCapabilityInputs(
   capability: CapabilityRecord,
   values: Record<string, string>,
+  operationId?: string,
 ): Record<string, unknown> {
+  const operations = capability.spec?.operations ?? [];
+  if (operations.length > 0 && (!operationId || !operations.some((op) => op.id === operationId))) {
+    throw new Error("OpenAPI অপারেশন নির্বাচন করুন।");
+  }
+  const declared = capabilityInputsFor(capability, operationId);
   const out: Record<string, unknown> = {};
-  for (const input of capability.spec?.inputs ?? []) {
+  for (const input of declared) {
     const raw = (values[input.name] ?? "").trim();
     if (!raw) {
       if (input.required) throw new Error(`${input.name} আবশ্যক।`);
@@ -157,6 +218,11 @@ export function buildCapabilityInputs(
     if (input.type === "number") {
       const parsed = Number(raw);
       if (!Number.isFinite(parsed)) throw new Error(`${input.name} একটি সংখ্যা হতে হবে।`);
+      // Never round an integer (e.g. int64) before sending: reject values that
+      // JavaScript cannot represent exactly instead of silently changing them.
+      if (isIntegerInputFormat(input.format) && (!/^-?\d+$/.test(raw) || !Number.isSafeInteger(parsed))) {
+        throw new Error(`${input.name} নিরাপদ পূর্ণসংখ্যা হতে হবে।`);
+      }
       out[input.name] = parsed;
     } else if (input.type === "boolean") {
       const lowered = raw.toLowerCase();

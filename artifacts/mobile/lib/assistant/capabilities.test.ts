@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   CAPABILITY_SOURCE_LABELS,
   buildCapabilityInputs,
+  capabilityInputsFor,
   capabilityRequiresApproval,
   createCapabilityClient,
   parseMcpArguments,
@@ -83,10 +84,24 @@ test("client forwards mcpEndpoint / openApiUrl on intent and mcpTool on run", as
   await client.resolveIntent("Stripe plugin যোগ করে charges দেখো", { openApiUrl: "https://api.example.com/openapi.json" });
   await client.run("c3", {}, true, { mcpTool: "create_issue" });
   await client.run("c3", {}, true, { mcpTool: "create_issue", mcpArguments: { title: "x" } });
+  await client.resolveIntent("GitHub MCP কানেক্ট করে issues দেখো", {
+    mcpEndpoint: "https://mcp.example.com/rpc",
+    authToken: "provider-token-secret",
+  });
+  await client.run("c3", {}, true, { mcpTool: "create_issue", authToken: "provider-token-secret" });
+  await client.run("a1", {}, false, { operation: "get_items" });
   assert.deepEqual(calls[0].body, { text: "GitHub MCP কানেক্ট করে issues দেখো", mcpEndpoint: "https://mcp.example.com/rpc" });
   assert.deepEqual(calls[1].body, { text: "Stripe plugin যোগ করে charges দেখো", openApiUrl: "https://api.example.com/openapi.json" });
   assert.deepEqual(calls[2].body, { inputs: {}, approved: true, mcpTool: "create_issue" });
   assert.deepEqual(calls[3].body, { inputs: {}, approved: true, mcpTool: "create_issue", mcpArguments: { title: "x" } });
+  // Per-request provider credential is forwarded only when supplied, never baked into a spec.
+  assert.deepEqual(calls[4].body, {
+    text: "GitHub MCP কানেক্ট করে issues দেখো",
+    mcpEndpoint: "https://mcp.example.com/rpc",
+    authToken: "provider-token-secret",
+  });
+  assert.deepEqual(calls[5].body, { inputs: {}, approved: true, mcpTool: "create_issue", authToken: "provider-token-secret" });
+  assert.deepEqual(calls[6].body, { inputs: {}, approved: false, operation: "get_items" });
 });
 
 test("MCP argument form parses a JSON object and rejects invalid or oversized input", () => {
@@ -116,4 +131,84 @@ test("run form converts declared inputs to typed values and rejects invalid ones
   assert.throws(() => buildCapabilityInputs(capability, { url: "" }), /url আবশ্যক/);
   assert.throws(() => buildCapabilityInputs(capability, { url: "https://example.com", limit: "abc" }), /limit একটি সংখ্যা/);
   assert.throws(() => buildCapabilityInputs(capability, { url: "https://example.com", verbose: "maybe" }), /verbose true/);
+});
+
+test("adapter approval and typed inputs follow the selected OpenAPI operation only", () => {
+  const adapter: CapabilityRecord = {
+    id: "a1", name: "Items adapter", sourceType: "adapter", label: "Adapter", status: "active",
+    createdAt: "", lastUsedAt: null,
+    spec: {
+      inputs: [],
+      steps: [],
+      operations: [
+        {
+          id: "get_items", label: "GET /items", method: "GET", target: "https://api.example.com/items",
+          inputs: [{ name: "limit", type: "number", required: false }],
+          steps: [{ tool: "guarded_http_fetch", args: { urlTemplate: "https://api.example.com/items?limit={{limit}}", method: "GET" } }],
+        },
+        {
+          id: "delete_item", label: "DELETE /items/{id}", method: "DELETE", target: "https://api.example.com/items/{{id}}",
+          inputs: [{ name: "id", type: "string", required: true }],
+          steps: [{ tool: "guarded_http_fetch", args: { urlTemplate: "https://api.example.com/items/{{id}}", method: "DELETE" } }],
+        },
+      ],
+    },
+  };
+  assert.equal(capabilityRequiresApproval(adapter, "get_items"), false);
+  assert.equal(capabilityRequiresApproval(adapter, "delete_item"), true);
+  // Unknown or missing selection is never treated as a safe read.
+  assert.equal(capabilityRequiresApproval(adapter, "unknown"), true);
+  assert.equal(capabilityRequiresApproval(adapter), true);
+
+  assert.deepEqual(capabilityInputsFor(adapter, "get_items").map((input) => input.name), ["limit"]);
+  assert.deepEqual(capabilityInputsFor(adapter, "delete_item").map((input) => input.name), ["id"]);
+  assert.deepEqual(capabilityInputsFor(adapter, "missing"), []);
+  assert.deepEqual(buildCapabilityInputs(adapter, { limit: "5" }, "get_items"), { limit: 5 });
+  assert.deepEqual(buildCapabilityInputs(adapter, { id: "42" }, "delete_item"), { id: "42" });
+  assert.throws(() => buildCapabilityInputs(adapter, { limit: "5" }, "unknown"), /অপারেশন/);
+  assert.throws(() => buildCapabilityInputs(adapter, { limit: "5" }), /অপারেশন/);
+  assert.throws(() => buildCapabilityInputs(adapter, { id: "" }, "delete_item"), /id আবশ্যক/);
+
+  // A legacy flat spec (no operations) keeps its previous behaviour.
+  const legacy: CapabilityRecord = {
+    ...adapter,
+    spec: {
+      inputs: [{ name: "verbose", type: "boolean", required: false }],
+      steps: [{ tool: "guarded_http_fetch", args: { urlTemplate: "https://api.example.com/items", method: "GET" } }],
+    },
+  };
+  assert.equal(capabilityRequiresApproval(legacy), false);
+  assert.deepEqual(buildCapabilityInputs(legacy, { verbose: "true" }), { verbose: true });
+});
+
+test("int64 inputs reject unsafe whole numbers instead of silently rounding them", () => {
+  const capability: CapabilityRecord = {
+    id: "a2", name: "Ledger", sourceType: "adapter", label: "Adapter", status: "active",
+    createdAt: "", lastUsedAt: null,
+    spec: {
+      inputs: [],
+      steps: [],
+      operations: [
+        {
+          id: "post_entries", label: "POST /entries", method: "POST", target: "https://api.example.com/entries",
+          inputs: [
+            { name: "item_id", type: "number", required: true, format: "int64" },
+            { name: "quantity", type: "number", required: true, format: "int32" },
+          ],
+          steps: [{ tool: "guarded_http_fetch", args: { urlTemplate: "https://api.example.com/entries", method: "POST" } }],
+        },
+      ],
+    },
+  };
+  assert.deepEqual(buildCapabilityInputs(capability, { item_id: "9007199254740991", quantity: "3" }, "post_entries"), {
+    item_id: 9007199254740991, quantity: 3,
+  });
+  assert.throws(
+    () => buildCapabilityInputs(capability, { item_id: "9007199254740993", quantity: "3" }, "post_entries"),
+    /item_id নিরাপদ পূর্ণসংখ্যা/,
+  );
+  assert.throws(
+    () => buildCapabilityInputs(capability, { item_id: "1.5", quantity: "3" }, "post_entries"),
+    /item_id নিরাপদ পূর্ণসংখ্যা/,
+  );
 });

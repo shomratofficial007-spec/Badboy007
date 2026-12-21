@@ -217,6 +217,10 @@ export async function guardedFetchText(
   const timeoutMs = init.timeoutMs ?? 10_000;
   let url = assertSafeOutboundUrl(rawUrl);
   let method = (init.method ?? "GET").toUpperCase();
+  // Sensitive headers must not follow redirects to a different origin (token leak / CWE-201).
+  const SENSITIVE_HEADER = /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key)$/i;
+  let headers = init.headers ? { ...init.headers } : undefined;
+  const originalOrigin = url.origin;
 
   for (let hop = 0; hop <= 3; hop++) {
     if (!checkOutboundRateLimit(url.hostname)) throw new Error("Outbound rate limit exceeded for this host.");
@@ -225,7 +229,7 @@ export async function guardedFetchText(
       url.toString(),
       {
         method,
-        headers: init.headers,
+        headers,
         body: method === "GET" || method === "HEAD" ? undefined : init.body,
         redirect: "manual",
       },
@@ -239,8 +243,15 @@ export async function guardedFetchText(
         return { status: response.status, text: "", headers: response.headers, url: url.toString() };
       }
       if (hop === 3) throw new Error("Too many redirects.");
-      // Re-validate every redirect target (SSRF via open redirect).
-      url = assertSafeOutboundUrl(new URL(location, url).toString());
+      const next = assertSafeOutboundUrl(new URL(location, url).toString());
+      if (next.origin !== originalOrigin && headers) {
+        const stripped: Record<string, string> = {};
+        for (const [k, v] of Object.entries(headers)) {
+          if (!SENSITIVE_HEADER.test(k)) stripped[k] = v;
+        }
+        headers = Object.keys(stripped).length > 0 ? stripped : undefined;
+      }
+      url = next;
       if (response.status === 303) method = "GET";
       continue;
     }
@@ -294,54 +305,154 @@ export interface CapabilityInput {
   name: string;
   type: "string" | "number" | "boolean";
   required: boolean;
+  /** Preserved OpenAPI numeric format (e.g. int32 / int64) for precision checks. */
+  format?: string;
 }
 export interface CapabilityStep {
   tool: PrimitiveTool;
   args?: Record<string, unknown>;
+}
+/**
+ * One selectable OpenAPI operation. Adapters expose several operations in one
+ * capability; a run names exactly one operation and only that operation's
+ * inputs/steps are validated, approved and executed.
+ */
+export interface CapabilityOperation {
+  id: string;
+  label: string;
+  method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
+  target: string;
+  inputs: CapabilityInput[];
+  steps: CapabilityStep[];
 }
 export interface DeclarativeSpec {
   name: string;
   description: string;
   inputs: CapabilityInput[];
   steps: CapabilityStep[];
+  operations?: CapabilityOperation[];
 }
 
 const CODE_LIKE = /\b(eval|Function|require|import|child_process|exec|spawn)\s*\(|process\.env|__proto__|constructor\s*:/;
+const OPERATION_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
+const MAX_SPEC_CHARS = 64_000;
+const MAX_OPERATIONS = 20;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function validateDeclarativeInputs(raw: unknown, message = "Capability inputs must be a bounded array."): CapabilityInput[] {
+  if (!Array.isArray(raw) || raw.length > 16) throw new Error(message);
+  const seenInputs = new Set<string>();
+  const inputs: CapabilityInput[] = [];
+  for (const input of raw) {
+    const rec = isRecord(input) ? input : null;
+    if (!rec || typeof rec.name !== "string" || !/^[a-z][a-z0-9_]*$/.test(rec.name)) throw new Error("Capability input name is invalid.");
+    if (seenInputs.has(rec.name)) throw new Error("Capability input names must be unique.");
+    seenInputs.add(rec.name);
+    if (rec.type !== "string" && rec.type !== "number" && rec.type !== "boolean") throw new Error("Capability input type is invalid.");
+    if (typeof rec.required !== "boolean") throw new Error("Capability input required flag is invalid.");
+    if (rec.format !== undefined && (typeof rec.format !== "string" || !/^[a-z0-9_-]{1,32}$/i.test(rec.format))) {
+      throw new Error("Capability input format is invalid.");
+    }
+    inputs.push({
+      name: rec.name,
+      type: rec.type,
+      required: rec.required,
+      ...(typeof rec.format === "string" ? { format: rec.format.toLowerCase() } : {}),
+    });
+  }
+  return inputs;
+}
+
+function isIntegerInputFormat(format: string | undefined): boolean {
+  return typeof format === "string" && /^u?int(8|16|32|64)$/.test(format.toLowerCase());
+}
+
+function validateDeclarativeSteps(raw: unknown, min: number, max: number): CapabilityStep[] {
+  if (!Array.isArray(raw) || raw.length < min || raw.length > max) {
+    throw new Error(min === 1 && max === 20 ? "Capability steps must contain 1–20 steps." : `Capability steps must contain ${min}–${max} steps.`);
+  }
+  const steps: CapabilityStep[] = [];
+  for (const step of raw) {
+    const rec = isRecord(step) ? step : null;
+    if (!rec || typeof rec.tool !== "string" || !PRIMITIVE_TOOLS.includes(rec.tool as PrimitiveTool)) {
+      throw new Error("Capability step requests a non-whitelisted tool.");
+    }
+    if (rec.args !== undefined) {
+      if (!isRecord(rec.args)) throw new Error("Capability step args must be an object.");
+      if (Object.keys(rec.args).length > 20) throw new Error("Capability step args are too many.");
+    }
+    steps.push({ tool: rec.tool as PrimitiveTool, ...(rec.args !== undefined ? { args: rec.args } : {}) });
+  }
+  return steps;
+}
+
+function validateOperationList(raw: unknown): CapabilityOperation[] {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > MAX_OPERATIONS) {
+    throw new Error(`Capability operations must contain 1–${MAX_OPERATIONS} operations.`);
+  }
+  const seenIds = new Set<string>();
+  const operations: CapabilityOperation[] = [];
+  for (const item of raw) {
+    const rec = isRecord(item) ? item : null;
+    if (!rec) throw new Error("Capability operation must be an object.");
+    if (typeof rec.id !== "string" || rec.id.length > 80 || !/^[a-z][a-z0-9_]*$/.test(rec.id)) throw new Error("Capability operation id is invalid.");
+    if (seenIds.has(rec.id)) throw new Error("Capability operation ids must be unique.");
+    seenIds.add(rec.id);
+    if (typeof rec.label !== "string" || !rec.label.trim() || rec.label.length > 200) throw new Error("Capability operation label is invalid.");
+    if (typeof rec.method !== "string" || !OPERATION_METHODS.has(rec.method.toUpperCase())) throw new Error("Capability operation method is invalid.");
+    const method = rec.method.toUpperCase() as CapabilityOperation["method"];
+    if (typeof rec.target !== "string" || !rec.target.trim() || rec.target.length > 2000) throw new Error("Capability operation target is invalid.");
+    const target = rec.target.trim();
+    const inputs = rec.inputs === undefined ? [] : validateDeclarativeInputs(rec.inputs, "Capability operation inputs must be a bounded array.");
+    const steps = validateDeclarativeSteps(rec.steps, 1, 20);
+    const fetchSteps = steps.filter((step) => step.tool === "guarded_http_fetch" || step.tool === "read_public_docs");
+    if (fetchSteps.length !== 1) throw new Error("Capability operation must contain exactly one fetch step.");
+    const fetchStep = fetchSteps[0];
+    const stepMethod = fetchStep.tool === "read_public_docs" ? "GET" : String(fetchStep.args?.method ?? "GET").toUpperCase();
+    const stepTarget = typeof fetchStep.args?.urlTemplate === "string" ? fetchStep.args.urlTemplate : fetchStep.args?.url;
+    if (stepMethod !== method || stepTarget !== target) throw new Error("Capability operation method and target must match its fetch step.");
+    operations.push({ id: rec.id, label: rec.label.trim(), method, target, inputs, steps });
+  }
+  return operations;
+}
 
 export function validateDeclarativeSpec(value: unknown): DeclarativeSpec {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Capability spec must be an object.");
   const item = value as Record<string, unknown>;
   const serialized = JSON.stringify(item);
-  if (serialized.length > 16_000) throw new Error("Capability spec is too large.");
+  if (serialized.length > MAX_SPEC_CHARS) throw new Error("Capability spec is too large.");
   if (CODE_LIKE.test(serialized)) throw new Error("Capability spec contains code-like content, which is not allowed.");
   if (typeof item.name !== "string" || !item.name.trim() || item.name.length > 80) throw new Error("Capability name is invalid.");
   if (typeof item.description !== "string" || !item.description.trim() || item.description.length > 300) throw new Error("Capability description is invalid.");
-  if (!Array.isArray(item.inputs) || item.inputs.length > 16) throw new Error("Capability inputs must be a bounded array.");
-  const seenInputs = new Set<string>();
-  for (const input of item.inputs) {
-    const rec = input as Record<string, unknown>;
-    if (typeof rec?.name !== "string" || !/^[a-z][a-z0-9_]*$/.test(rec.name)) throw new Error("Capability input name is invalid.");
-    if (seenInputs.has(rec.name)) throw new Error("Capability input names must be unique.");
-    seenInputs.add(rec.name);
-    if (rec.type !== "string" && rec.type !== "number" && rec.type !== "boolean") throw new Error("Capability input type is invalid.");
-    if (typeof rec.required !== "boolean") throw new Error("Capability input required flag is invalid.");
-  }
-  if (!Array.isArray(item.steps) || item.steps.length < 1 || item.steps.length > 20) throw new Error("Capability steps must contain 1–20 steps.");
-  for (const step of item.steps) {
-    const rec = step as Record<string, unknown>;
-    if (typeof rec?.tool !== "string" || !PRIMITIVE_TOOLS.includes(rec.tool as PrimitiveTool)) {
-      throw new Error("Capability step requests a non-whitelisted tool.");
+
+  let operations: CapabilityOperation[] | undefined;
+  let inputs: CapabilityInput[];
+  let steps: CapabilityStep[];
+  if (item.operations !== undefined) {
+    operations = validateOperationList(item.operations);
+    // Adapters list operations instead of a flat all-operations step list.
+    // Mixing both could make a run execute steps the user never selected.
+    if (item.inputs !== undefined && validateDeclarativeInputs(item.inputs).length > 0) {
+      throw new Error("Capability spec with operations cannot also declare top-level inputs.");
     }
-    if (rec.args !== undefined) {
-      if (!rec.args || typeof rec.args !== "object" || Array.isArray(rec.args)) throw new Error("Capability step args must be an object.");
-      if (Object.keys(rec.args as object).length > 20) throw new Error("Capability step args are too many.");
+    if (item.steps !== undefined && validateDeclarativeSteps(item.steps, 0, 20).length > 0) {
+      throw new Error("Capability spec with operations cannot also declare top-level steps.");
     }
+    inputs = [];
+    steps = [];
+  } else {
+    inputs = validateDeclarativeInputs(item.inputs);
+    steps = validateDeclarativeSteps(item.steps, 1, 20);
   }
   return {
     name: item.name.trim(),
     description: item.description.trim(),
-    inputs: item.inputs as CapabilityInput[],
-    steps: item.steps as CapabilityStep[],
+    inputs,
+    steps,
+    ...(operations ? { operations } : {}),
   };
 }
 
@@ -359,11 +470,52 @@ export function validateConnectedSpec(value: unknown): { endpoint: string; tools
   return { endpoint: item.endpoint, tools };
 }
 
-export function specRequiresApproval(spec: DeclarativeSpec): boolean {
-  return spec.steps.some((step) => {
+function stepsRequireApproval(steps: CapabilityStep[]): boolean {
+  return steps.some((step) => {
     const method = typeof step.args?.method === "string" ? step.args.method.toUpperCase() : "GET";
     return (step.tool === "guarded_http_fetch" || step.tool === "read_public_docs") && method !== "GET" && method !== "HEAD";
   });
+}
+
+/** Approval is decided for the operation the Owner actually selected. */
+export function operationRequiresApproval(operation: CapabilityOperation): boolean {
+  return stepsRequireApproval(operation.steps);
+}
+
+/** Legacy flat specs: any side-effecting step in the spec needs approval. */
+export function specRequiresApproval(spec: DeclarativeSpec): boolean {
+  return stepsRequireApproval(spec.steps) || (spec.operations ?? []).some(operationRequiresApproval);
+}
+
+export class CapabilityOperationError extends Error {
+  readonly code: "OPERATION_REQUIRED" | "UNKNOWN_OPERATION";
+  constructor(code: "OPERATION_REQUIRED" | "UNKNOWN_OPERATION", message: string) {
+    super(message);
+    this.name = "CapabilityOperationError";
+    this.code = code;
+  }
+}
+
+export interface SelectedDeclarativeOperation {
+  inputs: CapabilityInput[];
+  steps: CapabilityStep[];
+  operation?: CapabilityOperation;
+}
+
+/**
+ * Resolve the single operation a run targets. Legacy flat specs keep working
+ * unchanged; specs with operations require an explicit, known operation id.
+ */
+export function selectDeclarativeOperation(spec: DeclarativeSpec, operationId?: string): SelectedDeclarativeOperation {
+  if (!spec.operations || spec.operations.length === 0) {
+    return { inputs: spec.inputs, steps: spec.steps };
+  }
+  if (typeof operationId !== "string" || !operationId.trim()) {
+    throw new CapabilityOperationError("OPERATION_REQUIRED", "operation is required for this capability.");
+  }
+  const operation = spec.operations.find((op) => op.id === operationId);
+  if (!operation) throw new CapabilityOperationError("UNKNOWN_OPERATION", "Unknown capability operation.");
+  return { inputs: operation.inputs, steps: operation.steps, operation };
 }
 
 const DESTRUCTIVE_VERBS = new Set([
@@ -418,16 +570,24 @@ export function mcpToolRequiresApproval(toolName: string): boolean {
 function substitute(template: string, inputs: Record<string, unknown>, optionalNames: ReadonlySet<string> = new Set()): string {
   let prepared = template;
   if (optionalNames.size > 0 && prepared.includes("?")) {
-    // Optional query parameters that the caller did not supply are dropped
-    // (key + placeholder) so OpenAPI adapters do not require every optional
-    // parameter to be present.
-    prepared = prepared
-      .replace(/([?&])[^=&?#]+=\{\{(\w+)\}\}/g, (match, _sep: string, name: string) =>
-        inputs[name] === undefined && optionalNames.has(name) ? "" : match,
-      )
-      .replace(/\?&+/g, "?")
-      .replace(/&&+/g, "&")
-      .replace(/[?&]+(?=#|$)/, "");
+    const qIndex = prepared.indexOf("?");
+    if (qIndex >= 0) {
+      const before = prepared.slice(0, qIndex);
+      const hashIdx = prepared.indexOf("#");
+      const afterHash = hashIdx >= 0 ? prepared.slice(hashIdx) : "";
+      const queryPart = prepared.slice(qIndex + 1, hashIdx >= 0 ? hashIdx : undefined);
+      const pairs = queryPart.split("&").filter(Boolean);
+      const kept: string[] = [];
+      for (const pair of pairs) {
+        const m = pair.match(/^([^=]+)=\{\{(\w+)\}\}$/);
+        if (m) {
+          const name = m[2];
+          if (inputs[name] === undefined && optionalNames.has(name)) continue;
+        }
+        kept.push(pair);
+      }
+      prepared = kept.length > 0 ? `${before}?${kept.join("&")}${afterHash}` : `${before}${afterHash}`;
+    }
   }
   // A template that is exactly one placeholder takes the raw value (the SSRF
   // guard validates it afterwards); placeholders embedded in a larger URL
@@ -443,6 +603,34 @@ function substitute(template: string, inputs: Record<string, unknown>, optionalN
     if (v === undefined) throw new Error(`Missing input: ${key}`);
     return encodeURIComponent(String(v));
   });
+}
+
+
+function substituteBody(
+  body: unknown,
+  inputs: Record<string, unknown>,
+  optionalNames: ReadonlySet<string>,
+): Record<string, unknown> {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return {};
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(body as Record<string, unknown>)) {
+    if (typeof value === "string") {
+      const m = value.match(/^\{\{(\w+)\}\}$/);
+      if (m) {
+        const name = m[1];
+        if (inputs[name] === undefined) {
+          if (optionalNames.has(name)) continue;
+          throw new Error(`Missing input: ${name}`);
+        }
+        out[key] = inputs[name];
+        continue;
+      }
+      out[key] = substitute(value, inputs, optionalNames);
+    } else {
+      out[key] = value;
+    }
+  }
+  return out;
 }
 
 function pickPath(data: unknown, path: string): unknown {
@@ -461,6 +649,8 @@ export interface RunDeps {
   approved?: boolean;
   now?: Date;
   timeoutMs?: number;
+  /** Required when the spec exposes `operations`; ignored for legacy flat specs. */
+  operation?: string;
 }
 
 export async function runDeclarativeSkill(
@@ -469,19 +659,29 @@ export async function runDeclarativeSkill(
   deps: RunDeps = {},
 ): Promise<{ outputs: { tool: PrimitiveTool; output: string }[] }> {
   const spec = validateDeclarativeSpec(rawSpec);
-  for (const input of spec.inputs) {
+  const selected = selectDeclarativeOperation(spec, deps.operation);
+  for (const input of selected.inputs) {
     if (input.required && inputs[input.name] === undefined) throw new Error(`Missing required input: ${input.name}`);
     const v = inputs[input.name];
-    if (v !== undefined && typeof v !== input.type) throw new Error(`Input ${input.name} must be ${input.type}.`);
+    if (v === undefined) continue;
+    if (input.type === "number") {
+      if (typeof v !== "number") throw new Error(`Input ${input.name} must be ${input.type}.`);
+      if (!Number.isFinite(v)) throw new Error(`Input ${input.name} must be a finite number.`);
+      if (isIntegerInputFormat(input.format) && !Number.isSafeInteger(v)) {
+        throw new Error(`Input ${input.name} must be a safe integer.`);
+      }
+    } else if (typeof v !== input.type) {
+      throw new Error(`Input ${input.name} must be ${input.type}.`);
+    }
   }
-  if (specRequiresApproval(spec) && deps.approved !== true) throw new ApprovalRequiredError();
+  if (stepsRequireApproval(selected.steps) && deps.approved !== true) throw new ApprovalRequiredError();
 
   const fetcher = deps.fetcher ?? fetch;
-  const optionalInputNames = new Set(spec.inputs.filter((input) => !input.required).map((input) => input.name));
+  const optionalInputNames = new Set(selected.inputs.filter((input) => !input.required).map((input) => input.name));
   const outputs: { tool: PrimitiveTool; output: string }[] = [];
   let previous: unknown;
 
-  for (const step of spec.steps) {
+  for (const step of selected.steps) {
     const args = step.args ?? {};
     if (step.tool === "guarded_http_fetch" || step.tool === "read_public_docs") {
       const urlTemplate = typeof args.urlTemplate === "string" ? args.urlTemplate : typeof args.url === "string" ? args.url : null;
@@ -489,12 +689,19 @@ export async function runDeclarativeSkill(
       const url = substitute(urlTemplate, inputs, optionalInputNames);
       const method = step.tool === "read_public_docs" ? "GET" : String(args.method ?? "GET").toUpperCase();
       if (method !== "GET" && method !== "HEAD" && deps.approved !== true) throw new ApprovalRequiredError();
+      const body = method === "GET" || method === "HEAD" || args.body === undefined
+        ? undefined
+        : JSON.stringify(substituteBody(args.body, inputs, optionalInputNames));
       const result = await guardedFetchText(fetcher, url, {
         method,
         timeoutMs: deps.timeoutMs,
-        body: method === "GET" || method === "HEAD" ? undefined : JSON.stringify(args.body ?? {}),
-        headers: method === "GET" || method === "HEAD" ? undefined : { "Content-Type": "application/json" },
+        body,
+        headers: body === undefined ? undefined : { "Content-Type": "application/json" },
       });
+      if (result.status < 200 || result.status >= 300) {
+        const snippet = result.text.slice(0, 400);
+        throw new Error(`HTTP ${result.status} from ${url}${snippet ? `: ${snippet}` : ""}`.slice(0, 500));
+      }
       previous = result.text;
       outputs.push({ tool: step.tool, output: wrapUntrusted(result.text, url) });
     } else if (step.tool === "json_transform") {
@@ -527,6 +734,12 @@ export async function runDeclarativeSkill(
 
 /* ---------------- MCP client (Streamable HTTP) ---------------- */
 
+/** MCP protocol revisions this client implements. */
+export const SUPPORTED_MCP_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] as const;
+/** Upper bounds for tools/list pagination so a hostile server cannot loop forever. */
+export const MAX_MCP_TOOL_PAGES = 10;
+export const MAX_MCP_TOOLS = 200;
+
 export interface McpToolInfo {
   name: string;
   description?: string;
@@ -536,6 +749,7 @@ export interface McpToolInfo {
 export class McpClient {
   private nextId = 1;
   private sessionId: string | null = null;
+  private protocolVersion: string | null = null;
 
   private readonly endpoint: string;
   private readonly fetcher: typeof fetch;
@@ -587,6 +801,8 @@ export class McpClient {
       Accept: "application/json, text/event-stream",
     };
     if (this.sessionId) headers["Mcp-Session-Id"] = this.sessionId;
+    // After initialize the negotiated revision is sent on every MCP HTTP request.
+    if (this.protocolVersion) headers["MCP-Protocol-Version"] = this.protocolVersion;
     if (this.authToken) headers.Authorization = `Bearer ${this.authToken}`;
 
     let result: GuardedFetchResult;
@@ -618,25 +834,66 @@ export class McpClient {
       capabilities: {},
       clientInfo: { name: "badboy007", version: "1.0.0" },
     });
+    const negotiated = typeof result.protocolVersion === "string" ? result.protocolVersion.trim() : "";
+    if (!negotiated || !(SUPPORTED_MCP_PROTOCOL_VERSIONS as readonly string[]).includes(negotiated)) {
+      throw new Error(
+        `MCP server returned an unsupported protocol version${negotiated ? `: ${negotiated.slice(0, 40)}` : "."}`,
+      );
+    }
+    this.protocolVersion = negotiated;
+    // The initialized notification and every later request carry the negotiated
+    // version so servers that require MCP-Protocol-Version accept the session.
     await this.request("notifications/initialized", undefined, false).catch(() => undefined);
     return result;
   }
 
   async listTools(): Promise<McpToolInfo[]> {
-    const result = await this.request("tools/list", {});
-    const tools = Array.isArray(result.tools) ? result.tools : [];
-    return tools.map((t) => {
-      const rec = t as Record<string, unknown>;
-      return {
-        name: String(rec.name ?? ""),
-        ...(typeof rec.description === "string" ? { description: rec.description } : {}),
-        ...(rec.inputSchema !== undefined ? { inputSchema: rec.inputSchema } : {}),
-      };
-    }).filter((t) => t.name);
+    const tools: McpToolInfo[] = [];
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    for (let page = 0; page < MAX_MCP_TOOL_PAGES; page++) {
+      const result = await this.request("tools/list", cursor === undefined ? {} : { cursor });
+      const pageTools = Array.isArray(result.tools) ? result.tools : [];
+      for (const t of pageTools) {
+        if (!t || typeof t !== "object" || Array.isArray(t)) continue;
+        const rec = t as Record<string, unknown>;
+        const name = String(rec.name ?? "");
+        if (!name) continue;
+        if (tools.length >= MAX_MCP_TOOLS) {
+          throw new Error(`MCP tool list exceeds the ${MAX_MCP_TOOLS}-tool limit.`);
+        }
+        tools.push({
+          name,
+          ...(typeof rec.description === "string" ? { description: rec.description } : {}),
+          ...(rec.inputSchema !== undefined ? { inputSchema: rec.inputSchema } : {}),
+        });
+      }
+      const next = result.nextCursor;
+      if (next === undefined || next === null || next === "") return tools;
+      if (typeof next !== "string") throw new Error("MCP tools/list returned an invalid nextCursor.");
+      if (seenCursors.has(next)) throw new Error("MCP tools/list repeated a pagination cursor.");
+      seenCursors.add(next);
+      cursor = next;
+    }
+    throw new Error(`MCP tool list exceeds the ${MAX_MCP_TOOL_PAGES}-page limit.`);
   }
 
   async callTool(name: string, args: Record<string, unknown> = {}): Promise<unknown> {
     const result = await this.request("tools/call", { name, arguments: args });
+    if (result && typeof result === "object" && (result as Record<string, unknown>).isError === true) {
+      const content = (result as Record<string, unknown>).content;
+      let detail = "";
+      if (Array.isArray(content)) {
+        detail = content
+          .map((c) => (c && typeof c === "object" && typeof (c as Record<string, unknown>).text === "string"
+            ? String((c as Record<string, unknown>).text)
+            : ""))
+          .filter(Boolean)
+          .join(" ")
+          .slice(0, 300);
+      }
+      throw new Error(detail || `MCP tool "${name}" reported isError.`);
+    }
     return result;
   }
 }
@@ -720,11 +977,114 @@ export async function touchCapability(db: CapabilityDatabase, ownerId: string, c
   ).bind(new Date().toISOString(), ownerId, capabilityId).run().catch(() => undefined);
 }
 
+/** Resolve local JSON-pointer `$ref`s (e.g. #/components/schemas/Item). Throws on external, unresolved or circular refs. */
+function resolveLocalRef(root: Record<string, unknown>, value: unknown): unknown {
+  let current = value;
+  const seen = new Set<string>();
+  while (isRecord(current) && typeof current.$ref === "string") {
+    const ref = current.$ref;
+    if (!ref.startsWith("#/")) throw new Error("Only local $ref values are supported.");
+    if (seen.has(ref)) throw new Error("Circular $ref in OpenAPI document.");
+    seen.add(ref);
+    const segments = ref.slice(2).split("/").map((part) => {
+      try { return decodeURIComponent(part).replace(/~1/g, "/").replace(/~0/g, "~"); }
+      catch { throw new Error("Invalid $ref pointer."); }
+    });
+    let target: unknown = root;
+    for (const segment of segments) {
+      if (!isRecord(target) || !Object.prototype.hasOwnProperty.call(target, segment)) {
+        throw new Error(`Unresolved $ref: ${ref}`);
+      }
+      target = target[segment];
+    }
+    current = target;
+  }
+  return current;
+}
+
+interface OpenApiInputMeta {
+  type: CapabilityInput["type"];
+  format?: string;
+  readOnly?: boolean;
+}
+
+function hasCompatibleScalarAllOf(schema: Record<string, unknown>, typeName: string | undefined): boolean {
+  if (!typeName || !["string", "integer", "number", "boolean"].includes(typeName) || !Array.isArray(schema.allOf)) {
+    return false;
+  }
+  return schema.allOf.every((part) => {
+    if (!isRecord(part) || (part.type !== undefined && part.type !== typeName)) return false;
+    if (part.$ref !== undefined || part.properties !== undefined || part.items !== undefined
+      || part.oneOf !== undefined || part.anyOf !== undefined) return false;
+    return part.allOf === undefined || hasCompatibleScalarAllOf(part, typeName);
+  });
+}
+
+function scalarAllOfHasReadOnly(allOf: unknown): boolean {
+  return Array.isArray(allOf) && allOf.some((part) => isRecord(part)
+    && (part.readOnly === true || scalarAllOfHasReadOnly(part.allOf)));
+}
+
 /**
- * Deterministic OpenAPI -> Adapter conversion. No model is involved: paths
- * become guarded_http_fetch steps, path/query parameters become typed
- * inputs. Non-GET operations become steps too, but runtime approval gating
- * (specRequiresApproval) keeps them inert until the Owner confirms.
+ * Derive an input descriptor from a resolved OpenAPI schema. Object/array
+ * (and ambiguous composition) schemas return null so their operations are
+ * skipped instead of sending a JSON string where the API expects an
+ * object/array. Integer formats (int32/int64) are preserved so both clients
+ * and the Worker can reject values that cannot be represented exactly.
+ */
+function openApiInputMeta(resolved: unknown): OpenApiInputMeta | null {
+  if (!isRecord(resolved)) return { type: "string" };
+  const rawType = resolved.type;
+  let typeName: string | undefined;
+  if (rawType === undefined) {
+    typeName = undefined;
+  } else if (typeof rawType === "string") {
+    typeName = rawType;
+  } else if (Array.isArray(rawType)) {
+    const nonNull = rawType.filter((part): part is string => typeof part === "string" && part !== "null");
+    if (nonNull.length !== 1) return null;
+    typeName = nonNull[0];
+  } else {
+    return null;
+  }
+  if (typeName === "object" || typeName === "array" || typeName === "null") return null;
+  if (resolved.properties !== undefined || resolved.items !== undefined) return null;
+  if (resolved.allOf !== undefined && !hasCompatibleScalarAllOf(resolved, typeName)) return null;
+  if (resolved.oneOf !== undefined || resolved.anyOf !== undefined) return null;
+  const rawFormat = typeof resolved.format === "string" && /^[a-z0-9_-]{1,32}$/i.test(resolved.format)
+    ? resolved.format.toLowerCase()
+    : undefined;
+  const allOfReadOnly = scalarAllOfHasReadOnly(resolved.allOf);
+  if (typeName === "integer") {
+    return {
+      type: "number",
+      format: rawFormat && isIntegerInputFormat(rawFormat) ? rawFormat : "int32",
+      ...(allOfReadOnly ? { readOnly: true } : {}),
+    };
+  }
+  if (typeName === "number") {
+    return { type: "number", ...(rawFormat ? { format: rawFormat } : {}), ...(allOfReadOnly ? { readOnly: true } : {}) };
+  }
+  if (typeName === "boolean") return { type: "boolean", ...(allOfReadOnly ? { readOnly: true } : {}) };
+  if (typeName === "string" || typeName === undefined) {
+    return { type: "string", ...(allOfReadOnly ? { readOnly: true } : {}) };
+  }
+  return null;
+}
+
+function uniqueBodyInputName(base: string, existing: ReadonlyMap<string, CapabilityInput>): string {
+  for (let suffix = 2; suffix < 100; suffix += 1) {
+    const candidate = `${base.slice(0, 54)}_${suffix}`;
+    if (!existing.has(candidate)) return candidate;
+  }
+  return "";
+}
+
+/**
+ * Deterministic OpenAPI -> Adapter conversion. No model is involved: each
+ * path+method becomes one selectable operation (path/query/JSON-body params
+ * become typed inputs), and a run executes only the single explicitly chosen
+ * operation. Local `$ref` schemas are resolved before deriving inputs.
  */
 export function adapterSpecFromOpenApi(doc: unknown, sourceUrl: string): DeclarativeSpec {
   const source = assertSafeOutboundUrl(sourceUrl);
@@ -732,80 +1092,194 @@ export function adapterSpecFromOpenApi(doc: unknown, sourceUrl: string): Declara
   const root = doc as Record<string, unknown>;
   const paths = root.paths;
   if (!paths || typeof paths !== "object" || Array.isArray(paths)) throw new Error("OpenAPI document has no paths.");
-  const info = (root.info && typeof root.info === "object") ? root.info as Record<string, unknown> : {};
+  const info = isRecord(root.info) ? root.info : {};
   const title = typeof info.title === "string" && info.title.trim() ? info.title.trim() : "API";
+  const openApiVersion = typeof root.openapi === "string" ? root.openapi : "";
+  const supportsReferenceSiblingKeywords = /^3\.(?:[1-9]\d*)(?:\.|$)/.test(openApiVersion);
   const baseUrl = resolveOpenApiBaseUrl(root, source);
+  const operations: CapabilityOperation[] = [];
+  const usedOperationIds = new Set<string>();
 
-  const inputs: CapabilityInput[] = [];
-  const seenInputs = new Set<string>();
-  const addInput = (name: string, required: boolean) => {
-    if (!name) return;
-    if (seenInputs.has(name)) {
-      if (required) {
-        const existing = inputs.find((input) => input.name === name);
-        if (existing) existing.required = true;
-      }
-      return;
-    }
-    seenInputs.add(name);
-    inputs.push({ name, type: "string", required });
-  };
-
-  const steps: CapabilityStep[] = [];
-  for (const path of Object.keys(paths).sort()) {
-    if (steps.length >= 20) break;
+  for (const path of Object.keys(paths).sort((a, b) => a.localeCompare(b))) {
+    if (operations.length >= MAX_OPERATIONS) break;
     const pathItem = (paths as Record<string, unknown>)[path];
-    if (!pathItem || typeof pathItem !== "object" || Array.isArray(pathItem)) continue;
+    if (!isRecord(pathItem)) continue;
     const rawPathParams = [...path.matchAll(/\{([^}]+)\}/g)].map((m) => m[1]);
     const pathParamNames = rawPathParams.map(toInputName);
     if (pathParamNames.some((name) => !name)) continue;
     const pathWithTemplates = path.replace(/\{([^}]+)\}/g, (_match, raw: string) => `{{${toInputName(raw)}}}`);
     const urlPathTemplate = baseUrl + (pathWithTemplates.startsWith("/") ? pathWithTemplates : `/${pathWithTemplates}`);
-    const pathItemRecord = pathItem as Record<string, unknown>;
-    const pathLevelParams = Array.isArray(pathItemRecord.parameters) ? pathItemRecord.parameters : [];
-    for (const method of Object.keys(pathItemRecord).sort()) {
-      if (steps.length >= 20) break;
+    const pathLevelParams = Array.isArray(pathItem.parameters) ? pathItem.parameters : [];
+
+    for (const method of Object.keys(pathItem).sort((a, b) => a.localeCompare(b))) {
+      if (operations.length >= MAX_OPERATIONS) break;
       if (!OPENAPI_METHODS.has(method)) continue;
-      const op = pathItemRecord[method];
-      const opRecord = op && typeof op === "object" && !Array.isArray(op) ? op as Record<string, unknown> : {};
+      const op = pathItem[method];
+      const opRecord = isRecord(op) ? op : {};
       const params = [...pathLevelParams, ...(Array.isArray(opRecord.parameters) ? opRecord.parameters : [])];
       let usable = true;
-      const queryNames: string[] = [];
+      const opInputs: CapabilityInput[] = [];
+      const inputIndex = new Map<string, CapabilityInput>();
+      const addInput = (
+        name: string,
+        required: boolean,
+        type: CapabilityInput["type"] = "string",
+        format?: string,
+      ): string | null => {
+        if (!name) return null;
+        const existing = inputIndex.get(name);
+        if (existing) {
+          if (required) existing.required = true;
+          return existing.type === type ? existing.name : null;
+        }
+        if (opInputs.length >= 16) return null;
+        const input: CapabilityInput = { name, type, required, ...(format ? { format } : {}) };
+        opInputs.push(input);
+        inputIndex.set(name, input);
+        return name;
+      };
+
+      const queryPairs: { original: string; input: string }[] = [];
       for (const p of params) {
-        const rec = p && typeof p === "object" && !Array.isArray(p) ? p as Record<string, unknown> : null;
+        const rec = isRecord(p) ? p : null;
         if (!rec) continue;
         const rawName = typeof rec.name === "string" ? rec.name : "";
         if (rec.in === "path") {
           const name = toInputName(rawName);
-          if (!name) { usable = false; break; }
-          addInput(name, true);
+          if (!name || !addInput(name, true)) { usable = false; break; }
         } else if (rec.in === "query") {
           const name = toInputName(rawName);
-          if (!name) continue; // cannot be expressed as a safe declarative input; skip it
-          addInput(name, rec.required === true);
-          if (!queryNames.includes(name)) queryNames.push(name);
+          if (!name || !rawName) continue;
+          if (!addInput(name, rec.required === true)) { usable = false; break; }
+          if (!queryPairs.some((pair) => pair.input === name)) queryPairs.push({ original: rawName, input: name });
         }
       }
       if (!usable) continue;
-      pathParamNames.forEach((name) => addInput(name, true));
-      const query = queryNames.length > 0
-        ? `?${queryNames.map((name) => `${name}={{${name}}}`).join("&")}`
+      for (const name of pathParamNames) {
+        if (!addInput(name, true)) { usable = false; break; }
+      }
+      if (!usable) continue;
+
+      let bodyTemplate: Record<string, string> | undefined;
+      if (method !== "get" && method !== "head") {
+        const rbRaw = opRecord.requestBody;
+        if (rbRaw !== undefined) {
+          try {
+            const rb = resolveLocalRef(root, rbRaw);
+            if (!isRecord(rb)) {
+              usable = false;
+            } else {
+              const content = isRecord(rb.content) ? rb.content : null;
+              const jsonMedia = content ? (content["application/json"] ?? content["application/*+json"]) : undefined;
+              const mediaRec = isRecord(jsonMedia) ? jsonMedia : null;
+              const rawSchema = mediaRec?.schema;
+              if (rawSchema !== undefined) {
+                const schema = resolveLocalRef(root, rawSchema);
+                const props = isRecord(schema) && isRecord(schema.properties) ? schema.properties : null;
+                if (!isRecord(schema) || !(schema.type === "object" || props)) {
+                  usable = false;
+                } else if (Object.keys(props ?? {}).length > 12) {
+                  usable = false;
+                } else {
+                  const requiredList = Array.isArray(schema.required)
+                    ? schema.required.filter((x): x is string => typeof x === "string") : [];
+                  const minProperties = schema.minProperties;
+                  const bodyInputNames: string[] = [];
+                  bodyTemplate = {};
+                  for (const propName of Object.keys(props ?? {}).sort((a, b) => a.localeCompare(b))) {
+                    const baseInputName = toInputName(propName);
+                    if (!baseInputName) continue;
+                    const rawProp = props?.[propName];
+                    if (isRecord(rawProp) && rawProp.readOnly === true
+                      && (typeof rawProp.$ref !== "string" || supportsReferenceSiblingKeywords)) continue;
+                    const resolvedProp = resolveLocalRef(root, rawProp);
+                    // `readOnly` fields are response-only even when listed as
+                    // required by a shared request/response schema.
+                    if (isRecord(resolvedProp) && resolvedProp.readOnly === true) continue;
+                    const propMeta = openApiInputMeta(resolvedProp);
+                    if (propMeta?.readOnly) continue;
+                    if (!propMeta) {
+                      if (requiredList.includes(propName)) { usable = false; break; }
+                      continue;
+                    }
+                    // Body fields always get their own input: a path/query param
+                    // with the same normalised name must not steal the body value.
+                    let inputName = baseInputName;
+                    if (inputIndex.has(inputName)) {
+                      inputName = uniqueBodyInputName(baseInputName, inputIndex);
+                      if (!inputName) { usable = false; break; }
+                    }
+                    const added = addInput(inputName, requiredList.includes(propName), propMeta.type, propMeta.format);
+                    if (!added) { usable = false; break; }
+                    bodyTemplate[propName] = `{{${added}}}`;
+                    bodyInputNames.push(added);
+                  }
+                  if (minProperties !== undefined && (
+                    typeof minProperties !== "number"
+                    || !Number.isInteger(minProperties)
+                    || minProperties < 0
+                    || Object.keys(bodyTemplate).length < minProperties
+                  )) {
+                    if (rb.required === true) {
+                      usable = false;
+                    } else {
+                      bodyTemplate = undefined;
+                      for (const name of bodyInputNames) {
+                        inputIndex.delete(name);
+                        const inputPosition = opInputs.findIndex((input) => input.name === name);
+                        if (inputPosition >= 0) opInputs.splice(inputPosition, 1);
+                      }
+                    }
+                  }
+                }
+              } else if (rb.required === true) {
+                usable = false;
+              }
+            }
+          } catch {
+            // Unresolved, external or circular $ref: skip this operation instead
+            // of silently saving it with an empty body.
+            usable = false;
+          }
+        }
+      }
+      if (!usable) continue;
+
+      const methodUpper = method.toUpperCase() as CapabilityOperation["method"];
+      const query = queryPairs.length > 0
+        ? `?${queryPairs.map((q) => `${encodeURIComponent(q.original)}={{${q.input}}}`).join("&")}`
         : "";
       const urlTemplate = `${urlPathTemplate}${query}`;
-      steps.push({
-        tool: "guarded_http_fetch",
-        args: method === "get" || method === "head"
-          ? { urlTemplate, method: method.toUpperCase() }
-          : { urlTemplate, method: method.toUpperCase(), body: {} },
+      if (urlTemplate.length > 2000) continue;
+
+      const baseOperationId = toInputName(`${method}_${path.replace(/\{([^}]+)\}/g, "$1")}`) || method;
+      let operationId = baseOperationId;
+      let suffix = 2;
+      while (usedOperationIds.has(operationId)) {
+        operationId = `${baseOperationId.slice(0, 56)}_${suffix}`;
+        suffix += 1;
+      }
+      usedOperationIds.add(operationId);
+      const stepArgs: Record<string, unknown> = { urlTemplate, method: methodUpper };
+      if (bodyTemplate !== undefined) stepArgs.body = bodyTemplate;
+      operations.push({
+        id: operationId,
+        label: `${methodUpper} ${path}`.slice(0, 200),
+        method: methodUpper,
+        target: urlTemplate,
+        inputs: opInputs,
+        steps: [{ tool: "guarded_http_fetch", args: stepArgs }],
       });
     }
   }
-  if (steps.length === 0) throw new Error("OpenAPI document yielded no usable operations.");
+  if (operations.length === 0) throw new Error("OpenAPI document yielded no usable operations.");
   return {
     name: `${title} adapter`.slice(0, 80),
-    description: `Adapter derived from the official OpenAPI document at ${sourceUrl}`.slice(0, 300),
-    inputs,
-    steps,
+    // Keep query strings (which may contain credentials) out of persisted descriptions.
+    description: `Adapter derived from the official OpenAPI document at ${source.origin}${source.pathname}`.slice(0, 300),
+    inputs: [],
+    steps: [],
+    operations,
   };
 }
 
@@ -829,18 +1303,38 @@ function toInputName(raw: string): string {
  */
 function resolveOpenApiBaseUrl(root: Record<string, unknown>, source: URL): string {
   const servers = Array.isArray(root.servers) ? root.servers : [];
+  let sawServerUrl = false;
+  let lastServerError: Error | null = null;
   for (const server of servers) {
     const rec = server && typeof server === "object" && !Array.isArray(server) ? server as Record<string, unknown> : null;
-    const url = typeof rec?.url === "string" ? rec.url.trim() : "";
+    let url = typeof rec?.url === "string" ? rec.url.trim() : "";
     if (!url) continue;
-    const withoutVariables = url.replace(/\{[^}]+\}/g, "");
+    sawServerUrl = true;
+    const variables = rec?.variables && typeof rec.variables === "object" && !Array.isArray(rec.variables)
+      ? rec.variables as Record<string, unknown> : {};
+    url = url.replace(/\{([^}]+)\}/g, (_m, name: string) => {
+      const v = variables[name];
+      const vRec = v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : null;
+      return typeof vRec?.default === "string" ? vRec.default : "";
+    });
     let resolved: URL;
+    try { resolved = new URL(url, source); } catch { continue; }
     try {
-      resolved = new URL(withoutVariables, source);
-    } catch {
-      continue;
+      const safe = assertSafeOutboundUrl(resolved.toString());
+      return `${safe.origin}${safe.pathname.replace(/\/+$/, "")}`;
+    } catch (err) {
+      lastServerError = err instanceof Error ? err : new Error(String(err));
     }
-    const safe = assertSafeOutboundUrl(resolved.toString());
+  }
+  if (sawServerUrl && lastServerError) throw lastServerError;
+  const host = typeof root.host === "string" ? root.host.trim() : "";
+  if (host) {
+    const schemes = Array.isArray(root.schemes)
+      ? root.schemes.filter((s): s is string => typeof s === "string").map((s) => s.toLowerCase()) : [];
+    const scheme = schemes.includes("https") ? "https" : (source.protocol.replace(":", "") || "https");
+    const basePath = typeof root.basePath === "string" ? root.basePath.trim() : "";
+    const joined = `${scheme}://${host}${basePath.startsWith("/") || !basePath ? basePath : `/${basePath}`}`;
+    const safe = assertSafeOutboundUrl(joined);
     return `${safe.origin}${safe.pathname.replace(/\/+$/, "")}`;
   }
   return source.origin;
@@ -901,7 +1395,8 @@ export async function resolveCapability(
       const fetched = await guardedFetchText(opts.fetcher ?? fetch, opts.openApiUrl, { maxBytes: 1024 * 1024 });
       let doc: unknown;
       try { doc = JSON.parse(fetched.text); } catch { throw new Error("OpenAPI document is not valid JSON."); }
-      const spec = validateDeclarativeSpec(adapterSpecFromOpenApi(doc, opts.openApiUrl));
+      // Relative `servers` URLs resolve against the final URL after redirects.
+      const spec = validateDeclarativeSpec(adapterSpecFromOpenApi(doc, fetched.url));
       const capability = await saveCapability(db, ownerId, spec.name, "adapter", spec);
       return { intent, sourceType: "adapter", label: SOURCE_LABELS.adapter, capability, mcpError };
     } catch (error) {
@@ -1046,13 +1541,22 @@ export async function handleCapabilityRequest(
         return json({ label: SOURCE_LABELS.connected, sourceType: "connected", output: wrapUntrusted(JSON.stringify(result), spec.endpoint) });
       }
       const spec = validateDeclarativeSpec(JSON.parse(row.spec));
-      if (specRequiresApproval(spec) && !approved) {
+      const selected = selectDeclarativeOperation(spec, typeof body.operation === "string" ? body.operation : undefined);
+      const requiresApproval = selected.operation ? operationRequiresApproval(selected.operation) : specRequiresApproval(spec);
+      if (requiresApproval && !approved) {
         return json({ code: "APPROVAL_REQUIRED", error: "এই capability-তে পার্শ্বপ্রতিক্রিয়াযুক্ত ধাপ আছে — Owner নিশ্চয়ায়ন প্রয়োজন।", requiresApproval: true }, 403);
       }
-      const { outputs } = await runDeclarativeSkill(spec, inputs, { fetcher, approved });
+      const { outputs } = await runDeclarativeSkill(spec, inputs, {
+        fetcher,
+        approved,
+        ...(selected.operation ? { operation: selected.operation.id } : {}),
+      });
       await touchCapability(db, ownerId, row.capability_id);
       return json({ label: SOURCE_LABELS[row.source_type], sourceType: row.source_type, outputs });
     } catch (error) {
+      if (error instanceof CapabilityOperationError) {
+        return json({ code: error.code, error: error.message }, 400);
+      }
       if (error instanceof ApprovalRequiredError) {
         return json({ code: "APPROVAL_REQUIRED", error: error.message, requiresApproval: true }, 403);
       }
