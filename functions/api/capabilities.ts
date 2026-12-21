@@ -1100,7 +1100,7 @@ export function adapterSpecFromOpenApi(doc: unknown, sourceUrl: string): Declara
   const operations: CapabilityOperation[] = [];
   const usedOperationIds = new Set<string>();
 
-  for (const path of Object.keys(paths).sort()) {
+  for (const path of Object.keys(paths).sort((a, b) => a.localeCompare(b))) {
     if (operations.length >= MAX_OPERATIONS) break;
     const pathItem = (paths as Record<string, unknown>)[path];
     if (!isRecord(pathItem)) continue;
@@ -1111,7 +1111,7 @@ export function adapterSpecFromOpenApi(doc: unknown, sourceUrl: string): Declara
     const urlPathTemplate = baseUrl + (pathWithTemplates.startsWith("/") ? pathWithTemplates : `/${pathWithTemplates}`);
     const pathLevelParams = Array.isArray(pathItem.parameters) ? pathItem.parameters : [];
 
-    for (const method of Object.keys(pathItem).sort()) {
+    for (const method of Object.keys(pathItem).sort((a, b) => a.localeCompare(b))) {
       if (operations.length >= MAX_OPERATIONS) break;
       if (!OPENAPI_METHODS.has(method)) continue;
       const op = pathItem[method];
@@ -1186,7 +1186,7 @@ export function adapterSpecFromOpenApi(doc: unknown, sourceUrl: string): Declara
                   const minProperties = schema.minProperties;
                   const bodyInputNames: string[] = [];
                   bodyTemplate = {};
-                  for (const propName of Object.keys(props ?? {}).sort()) {
+                  for (const propName of Object.keys(props ?? {}).sort((a, b) => a.localeCompare(b))) {
                     const baseInputName = toInputName(propName);
                     if (!baseInputName) continue;
                     const rawProp = props?.[propName];
