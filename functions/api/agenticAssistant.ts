@@ -20,7 +20,7 @@ import { createTerminalJob, getTerminalJob } from "./terminalJobs.ts";
 import { resolveGithubToken, type GithubOAuthEnv } from "./githubOAuth.ts";
 
 const CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions";
-/** Connect/first-response deadline for the direct Gemini call, matching OpenRouter's. */
+/** Connect/first-response deadline for the direct Gemini call, matching Groq's. */
 const GEMINI_CONNECT_TIMEOUT_MS = 8_000;
 const [FREE_LIGHTNING, FREE_ULTRA = FREE_LIGHTNING, FREE_FLINT = FREE_LIGHTNING, FREE_PARTICLE = FREE_LIGHTNING] = GROQ_CHAT_FALLBACK_MODELS;
 const FREE_MODELS = [
@@ -42,9 +42,9 @@ export interface FinalAnswerCandidate {
   model: string;
 }
 
-/** Reject retired and OpenRouter-era IDs; accept plain Groq model IDs. */
+/** Reject retired and Groq-era IDs; accept plain Groq model IDs. */
 function isAllowedChatModel(model: string): boolean {
-  if (!model || model.includes(":free") || model.startsWith("openrouter/")) return false;
+  if (!model || model.includes(":free") || model.startsWith("groq/")) return false;
   return /^[a-zA-Z0-9._/-]{1,120}$/.test(model);
 }
 
@@ -1233,11 +1233,11 @@ export function selectAgentModels(messages: ChatMessage[]): string[] {
   const codeTask = /(code|coding|typescript|javascript|python|kotlin|java|debug|bug|refactor|প্রোগ্রামিং|কোড|ডিবাগ)/i.test(prompt);
   const reasoningTask = /(analy[sz]e|reason|plan|compare|architecture|strategy|বিশ্লেষণ|পরিকল্পনা|তুলনা)/i.test(prompt);
   const preferred = codeTask
-    ? [FREE_ULTRA, OPENROUTER_FREE_ROUTER, FREE_LIGHTNING, FREE_FLINT, FREE_PARTICLE]
+    ? [FREE_ULTRA, FREE_LIGHTNING, FREE_FLINT, FREE_PARTICLE]
     : reasoningTask
-      ? [FREE_LIGHTNING, OPENROUTER_FREE_ROUTER, FREE_ULTRA, FREE_PARTICLE, FREE_FLINT]
+      ? [FREE_LIGHTNING, FREE_ULTRA, FREE_PARTICLE, FREE_FLINT]
       : [...FREE_MODELS];
-  return preferred.filter((model) => model === OPENROUTER_FREE_ROUTER || model.endsWith(":free"));
+  return preferred.filter((model, index) => preferred.indexOf(model) === index);
 }
 
 async function requestCompletion(
@@ -1657,9 +1657,6 @@ async function streamFinalAnswer(
     : buildFinalAnswerCandidates({
         ...(answerProviders?.groq ? { groqModel: answerProviders.groq.model } : {}),
         ...(answerProviders?.gemini ? { geminiModel: answerProviders.gemini.model } : {}),
-        groqModels: answerProviders?.groqFallbackEnabled === false
-          ? []
-          : rankFastModelCandidates(selectAgentModels(messages).slice(0, 3), recentModelLatency),
       });
   let closed = false;
   const stream = new ReadableStream<Uint8Array>({

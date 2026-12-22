@@ -120,8 +120,8 @@ test("onRequestGet - health check endpoint returns status ok", async () => {
     status: "degraded",
     aiConfigured: false,
     capabilities: { chat: false, transcription: false, serverSpeech: false },
-    providers: { openrouter: false, geminiChat: false, groqChat: false, groqTranscription: false },
-    model: "openrouter/free",
+    providers: { groq: false, geminiChat: false, groqChat: false, groqTranscription: false },
+    model: "groq/free",
     fallbackCount: 4,
   });
 });
@@ -139,8 +139,8 @@ test("onRequestGet - health check endpoint without leading /api prefix returns s
     status: "degraded",
     aiConfigured: false,
     capabilities: { chat: false, transcription: false, serverSpeech: false },
-    providers: { openrouter: false, geminiChat: false, groqChat: false, groqTranscription: false },
-    model: "openrouter/free",
+    providers: { groq: false, geminiChat: false, groqChat: false, groqTranscription: false },
+    model: "groq/free",
     fallbackCount: 4,
   });
 });
@@ -160,7 +160,7 @@ test("onRequestGet - reports transcription capability when only Groq is configur
     serverSpeech: false,
   });
   assert.deepStrictEqual(json.providers, {
-    openrouter: false,
+    groq: false,
     geminiChat: false,
     groqChat: true,
     groqTranscription: true,
@@ -198,8 +198,8 @@ test("onRequestGet - health check endpoint with trailing slash returns status ok
     status: "degraded",
     aiConfigured: false,
     capabilities: { chat: false, transcription: false, serverSpeech: false },
-    providers: { openrouter: false, geminiChat: false, groqChat: false, groqTranscription: false },
-    model: "openrouter/free",
+    providers: { groq: false, geminiChat: false, groqChat: false, groqTranscription: false },
+    model: "groq/free",
     fallbackCount: 4,
   });
 });
@@ -234,7 +234,7 @@ test("onRequestGet - integrations status returns configured flags instead of the
   assert.strictEqual(json.integrations.providerSecretsStayServerSide, true);
 });
 
-test("onRequestPost - returns 503 if OPENROUTER_API_KEY is missing", async () => {
+test("onRequestPost - returns 503 if GROQ_API_KEY is missing", async () => {
   const context = {
     request: new Request("https://example.com/api/assistant/chat", {
       method: "POST",
@@ -257,7 +257,7 @@ test("onRequestPost - returns 400 for invalid body payload", async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message: "" }),
     }),
-    env: { OPENROUTER_API_KEY: "dummy-key" },
+    env: { GROQ_API_KEY: "dummy-key" },
   } as any;
 
   const response = await onRequestPost(context);
@@ -274,7 +274,7 @@ test("onRequestPost - rejects malformed voiceLanguage prompt text", async () => 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: "Hello", voiceLanguage }),
       }),
-      env: { OPENROUTER_API_KEY: "dummy-key" },
+      env: { GROQ_API_KEY: "dummy-key" },
     } as any);
     assert.strictEqual(response.status, 400, voiceLanguage);
     const json = (await response.json()) as any;
@@ -358,7 +358,7 @@ test("onRequestPost - chat reply language honors every selected voice locale", a
   }
 });
 
-test("onRequestPost - transcribe returns 503 if neither GROQ_API_KEY nor OPENROUTER_API_KEY is configured", async () => {
+test("onRequestPost - transcribe returns 503 if neither GROQ_API_KEY nor GROQ_API_KEY is configured", async () => {
   const context = {
     request: new Request("https://example.com/api/assistant/transcribe", {
       method: "POST",
@@ -414,7 +414,7 @@ test("onRequestPost - transcribe uses Groq Whisper Large-V3 as primary when GROQ
           language: "bn-BD",
         }),
       }),
-      env: { GROQ_API_KEY: "test-groq-key", OPENROUTER_API_KEY: "test-openrouter-key" },
+      env: { GROQ_API_KEY: "test-groq-key" },
     } as any;
 
     const response = await onRequestPost(context);
@@ -470,7 +470,6 @@ test("onRequestPost - transcribe normalizes English locale tags for Groq Whisper
 test("onRequestPost - transcribe returns upstream failure when Groq fails with 429 (no third whisper fallback)", async () => {
   const originalFetch = globalThis.fetch;
   let groqAttempted = false;
-  let openrouterAttempted = false;
 
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     if (new URL(url).hostname === "api.groq.com") {
@@ -480,8 +479,8 @@ test("onRequestPost - transcribe returns upstream failure when Groq fails with 4
         headers: { "Content-Type": "application/json" },
       });
     }
-    if (url.includes("openrouter.ai/api/v1/audio/transcriptions")) {
-      openrouterAttempted = true;
+    if (url.includes("groq.ai/api/v1/audio/transcriptions")) {
+      groqAttempted = true;
       return new Response(JSON.stringify({ text: "must never be used" }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -501,14 +500,14 @@ test("onRequestPost - transcribe returns upstream failure when Groq fails with 4
           language: "bn",
         }),
       }),
-      env: { GROQ_API_KEY: "test-groq-key", OPENROUTER_API_KEY: "test-openrouter-key" },
+      env: { GROQ_API_KEY: "test-groq-key" },
     } as any;
 
     const response = await onRequestPost(context);
     assert.strictEqual(response.status, 502);
     const json = (await response.json()) as any;
     assert.strictEqual(groqAttempted, true);
-    assert.strictEqual(openrouterAttempted, false);
+    assert.strictEqual(groqAttempted, false);
     assert.strictEqual(json.code, "TRANSCRIPTION_UPSTREAM_FAILED");
   } finally {
     globalThis.fetch = originalFetch;
@@ -931,14 +930,14 @@ test("getGroqChatModel defaults to Qwen and rejects GPT-named env overrides", ()
 
 test("onRequestPost - transcribe catches Groq network failure, runs language-agnostic Gemini instruction, and respects abort", async () => {
   const originalFetch = globalThis.fetch;
-  let openrouterCalled = false;
+  let groqCalled = false;
   globalThis.fetch = (async (url: string) => {
     const parsed = new URL(String(url));
     if (parsed.hostname === "api.groq.com") {
       throw new Error("groq socket timeout");
     }
-    if (parsed.hostname === "openrouter.ai") {
-      openrouterCalled = true;
+    if (parsed.hostname === "groq.ai") {
+      groqCalled = true;
       return new Response(JSON.stringify({ text: "must never be used" }), { status: 200 });
     }
     throw new Error(`Unexpected URL called: ${url}`);
@@ -955,11 +954,11 @@ test("onRequestPost - transcribe catches Groq network failure, runs language-agn
           language: "en",
         }),
       }),
-      env: { GROQ_API_KEY: "test-groq-key", OPENROUTER_API_KEY: "test-openrouter-key" },
+      env: { GROQ_API_KEY: "test-groq-key" },
     } as any);
     assert.strictEqual(recovered.status, 502);
     assert.strictEqual(((await recovered.json()) as any).code, "TRANSCRIPTION_UPSTREAM_FAILED");
-    assert.strictEqual(openrouterCalled, false);
+    assert.strictEqual(groqCalled, false);
 
     let geminiInstruction = "";
     globalThis.fetch = (async (url: string, init?: RequestInit) => {
@@ -1010,7 +1009,7 @@ test("onRequestPost - transcribe catches Groq network failure, runs language-agn
         }),
         signal: controller.signal,
       }),
-      env: { GROQ_API_KEY: "test-groq-key", OPENROUTER_API_KEY: "test-openrouter-key" },
+      env: { GROQ_API_KEY: "test-groq-key" },
     } as any);
     assert.strictEqual(abortedResponse.status, 499);
   } finally {
@@ -1064,7 +1063,7 @@ test("onRequestPost - unknown TTS locale falls back locally instead of selecting
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: "Hello", language: "zu-ZA" }),
       }),
-      env: { OPENROUTER_API_KEY: "test-openrouter-key" },
+      env: { GROQ_API_KEY: "test-groq-key" },
     } as any;
     const response = await onRequestPost(context);
     assert.strictEqual(response.status, 503);
@@ -1304,7 +1303,7 @@ test("onRequestPost - rejects oversized chat JSON while reading a chunked body",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message: "x".repeat(70 * 1024) }),
     }),
-    env: { OPENROUTER_API_KEY: "test-secret-key" },
+    env: { GROQ_API_KEY: "test-secret-key" },
   } as any;
 
   const response = await onRequestPost(context);
@@ -1367,7 +1366,7 @@ test("onRequestPost - rejects malformed JSON with a consistent error envelope", 
       headers: { "Content-Type": "application/json" },
       body: "{invalid-json",
     }),
-    env: { OPENROUTER_API_KEY: "test-secret-key" },
+    env: { GROQ_API_KEY: "test-secret-key" },
   } as any;
 
   const response = await onRequestPost(context);
@@ -1396,7 +1395,7 @@ test("developer health reports only the Badboy Native engine capability", async 
 test("developer health does not claim analysis is ready before the D1 migration exists", async () => {
   const response = await onRequestGet({
     request: new Request("https://example.com/api/developer/health"),
-    env: { OPENROUTER_API_KEY: "test-key" },
+    env: { GROQ_API_KEY: "test-key" },
   } as any);
   assert.equal(response.status, 503);
   const payload = await response.json() as any;
@@ -1418,7 +1417,7 @@ test("developer analysis rejects invalid payloads before contacting providers", 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: " " }),
       }),
-      env: { OPENROUTER_API_KEY: "test-key", AGENT_DB: testAgentDb() },
+      env: { GROQ_API_KEY: "test-key", AGENT_DB: testAgentDb() },
     } as any;
     const response = await onRequestPost(context);
     assert.strictEqual(response.status, 400);
@@ -1678,7 +1677,7 @@ test("legacy assistant voice route remains owner-authenticated and returns the d
 test("requires owner authentication for private API and Developer Agent routes", async () => {
   const env = {
     BADBOY_OWNER_TOKEN: TEST_OWNER_TOKEN,
-    OPENROUTER_API_KEY: "test-openrouter-key",
+    GROQ_API_KEY: "test-groq-key",
     AGENT_DB: {},
   };
   const protectedPostPaths = [
@@ -1729,7 +1728,7 @@ test("requires owner authentication for private API and Developer Agent routes",
 
   const publicHealth = await rawOnRequestGet({
     request: new Request("https://example.com/api/healthz"),
-    env: { OPENROUTER_API_KEY: "test-openrouter-key" },
+    env: { GROQ_API_KEY: "test-groq-key" },
   } as any);
   assert.equal(publicHealth.status, 200);
 });
@@ -2444,7 +2443,7 @@ test("assistant chat reports empty, truncated and malformed upstream streams wit
 });
 
 
-test("speech endpoint uses the authenticated OpenRouter audio fallback when Edge TTS is unavailable", async () => {
+test("speech endpoint uses the authenticated Groq audio fallback when Edge TTS is unavailable", async () => {
   const originalFetch = globalThis.fetch;
   const originalWebSocket = globalThis.WebSocket;
   let requestedUrl = "";
@@ -2470,12 +2469,12 @@ test("speech endpoint uses the authenticated OpenRouter audio fallback when Edge
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: "হ্যালো", language: "bn-BD" }),
       }),
-      env: { OPENROUTER_API_KEY: "test-openrouter-key" },
+      env: { GROQ_API_KEY: "test-groq-key" },
     } as any);
     assert.equal(response.status, 200);
-    assert.equal(requestedUrl, "https://openrouter.ai/api/v1/audio/speech");
-    assert.equal(authorization, "Bearer test-openrouter-key");
-    assert.equal(response.headers.get("X-TTS-Engine"), "openrouter-fish-audio");
+    assert.equal(requestedUrl, "https://groq.ai/api/v1/audio/speech");
+    assert.equal(authorization, "Bearer test-groq-key");
+    assert.equal(response.headers.get("X-TTS-Engine"), "groq-fish-audio");
     const speechPayload = JSON.parse(requestBody) as Record<string, unknown>;
     assert.equal(speechPayload.model, "fish-audio/s2.1-pro-free:free");
     assert.equal(speechPayload.input, "হ্যালো");

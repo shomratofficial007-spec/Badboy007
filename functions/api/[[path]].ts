@@ -21,7 +21,7 @@ import { handleTerminalJobRequest } from "./terminalJobs.ts";
 import { handleGithubOAuthRequest } from "./githubOAuth.ts";
 import { handleCapabilityRequest } from "./capabilities.ts";
 import { buildGeminiTranscriptionInstruction, buildTranscriptionPrompt } from "./transcriptionPrompt.ts";
-import { OPENROUTER_FREE_MODELS, OPENROUTER_FREE_ROUTER } from "./openrouterModels.ts";
+import { GROQ_CHAT_FALLBACK_MODELS, GROQ_CHAT_ROUTER } from "./chatModels.ts";
 import { formatTemporalContextForPrompt } from "./temporalContext.ts";
 import {
   BADBOY_NATIVE_PROVIDER_ID,
@@ -31,15 +31,14 @@ import {
 } from "./nativeEngine.ts";
 // Cloudflare Worker API: Developer mode runs only on the Badboy Native Engine
 // (no external provider, model selection, or fallback). Ordinary
-// /api/assistant/chat remains on its existing OpenRouter route.
+// /api/assistant/chat remains on its existing Groq route.
 
 const GROQ_BASE_URL_DEFAULT = "https://api.groq.com/openai/v1";
 const GROQ_BASE_URL = "https://api.groq.com/openai/v1";
 const DEFAULT_CHAT_MODEL_ID = GROQ_CHAT_ROUTER;
-const OPENROUTER_FREE_FALLBACKS = OPENROUTER_FREE_MODELS;
+const GROQ_FREE_FALLBACKS = GROQ_CHAT_FALLBACK_MODELS;
 
 interface Env {
-  OPENROUTER_API_KEY?: string;
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
   GROQ_API_KEY?: string;
@@ -110,7 +109,7 @@ function logModelDiagnostic(event: string, model: string, statusCode?: number) {
   }));
 }
 
-type ChatProvider = "openrouter" | "gemini" | "groq";
+type ChatProvider = "groq";
 
 
 async function fetchGroqChat(
@@ -137,7 +136,7 @@ async function fetchGroqChat(
 
 /**
  * Route ordinary Server AI chat to Groq only (Owner decision, 2026-12-14:
- * this deployment has no OpenRouter key, so OpenRouter/Gemini attempts were
+ * this deployment has no extra provider keys, so non-Groq attempts were
  * dead branches here). The three server Groq keys rotate per request and
  * are tried in turn, so one rate-limited key never blocks the others.
  * A key is switched only before any response bytes reach the client.
@@ -826,50 +825,6 @@ async function handleSpeechRequest(request: Request, env: Env): Promise<Response
     console.warn("[CF Function Warn] Edge-TTS synthesis failed:", edgeErr instanceof Error ? edgeErr.message : String(edgeErr));
   }
 
-  // 2. Secondary fallback: OpenRouter audio/speech (if configured)
-  const openrouterApiKey = env.OPENROUTER_API_KEY?.trim();
-  if (openrouterApiKey) {
-    const upstreamAbort = createUpstreamAbortSignal(request, 30_000);
-    try {
-      const upstream = await fetch(`${OPENROUTER_BASE_URL}/audio/speech`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${openrouterApiKey}`,
-          "Content-Type": "application/json",
-          Accept: "audio/mpeg",
-        },
-        body: JSON.stringify({
-          model: "fish-audio/s2.1-pro-free:free",
-          input: cleanText,
-          response_format: "mp3",
-          // Fish Audio accepts requests without `voice`. `selectedVoice` is an
-          // Edge-TTS voice name, not a Fish Audio voice identifier, so sending
-          // it here makes the fallback fail for a valid request.
-        }),
-        signal: upstreamAbort.signal,
-      });
-
-      if (upstream.ok) {
-        const audioBytes = await upstream.arrayBuffer();
-        if (audioBytes.byteLength > 0) {
-          return new Response(audioBytes, {
-            status: 200,
-            headers: {
-              "Content-Type": upstream.headers.get("content-type") || "audio/mpeg",
-              "X-TTS-Voice": selectedVoice,
-              "X-TTS-Engine": "openrouter-fish-audio",
-              ...CORS_HEADERS,
-            },
-          });
-        }
-      }
-    } catch (ttsErr) {
-      console.warn("[CF Function Warn] Cloud speech upstream failed:", ttsErr instanceof Error ? ttsErr.message : String(ttsErr));
-    } finally {
-      upstreamAbort.cleanup();
-    }
-
-  }
 
   // The mobile client treats every 2xx response as audio bytes. Use a non-2xx
   // status so requestSpeech parses this JSON error and voice.ts activates local TTS.
@@ -1320,12 +1275,11 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
       }, analysisAvailable ? 200 : 503);
     }
     if (pathname === "/api/healthz" || pathname === "/api/health") {
-      const openrouterConfigured = Boolean(env.OPENROUTER_API_KEY?.trim());
       const geminiConfigured = Boolean(env.GEMINI_API_KEY?.trim());
       const groqConfigured = hasGroqApiKey(env);
-      // Ordinary Server AI chat is Groq-only now (see fetchChatWithProviderFallbacks).
+      // Ordinary Server AI chat is Groq-only (see fetchChatWithProviderFallbacks).
       const chatConfigured = groqConfigured;
-      const transcriptionConfigured = Boolean(groqConfigured || geminiConfigured || openrouterConfigured);
+      const transcriptionConfigured = Boolean(groqConfigured || geminiConfigured);
       const anyCapabilityConfigured = chatConfigured || transcriptionConfigured;
       return jsonResponse(
         {
@@ -1335,23 +1289,20 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
           capabilities: {
             chat: chatConfigured,
             transcription: transcriptionConfigured,
-            // The existing cloud speech endpoint still depends on OpenRouter.
-            serverSpeech: openrouterConfigured,
+            // Cloud speech uses Edge-TTS primary; no third-provider fallback.
+            serverSpeech: false,
           },
           providers: {
-            openrouter: openrouterConfigured,
             geminiChat: geminiConfigured,
             groqChat: groqConfigured,
             groqTranscription: groqConfigured,
           },
-          model: openrouterConfigured
-            ? OPENROUTER_MODEL_ID
+          model: groqConfigured
+            ? getGroqChatModel(env.GROQ_MODEL)
             : geminiConfigured
               ? getGeminiModel(env.GEMINI_MODEL)
-              : groqConfigured
-                ? getGroqChatModel(env.GROQ_MODEL)
-                : OPENROUTER_MODEL_ID,
-          fallbackCount: OPENROUTER_FREE_FALLBACKS.length,
+              : DEFAULT_CHAT_MODEL_ID,
+          fallbackCount: GROQ_FREE_FALLBACKS.length,
         },
         anyCapabilityConfigured ? 200 : 503,
       );
@@ -1443,7 +1394,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
   const upstreamAbort = createUpstreamAbortSignal(request, 90_000);
   let upstream: Response;
   let selectedProvider: ChatProvider = "groq";
-  let selectedModel = OPENROUTER_MODEL_ID;
+  let selectedModel = getGroqChatModel(env.GROQ_MODEL);
   try {
     const routed = await fetchChatWithProviderFallbacks(env, [
       {
@@ -1566,7 +1517,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
           return;
         }
         if (upstreamAbort.wasTimedOut()) {
-          send(JSON.stringify({ error: "OpenRouter request timed out." }));
+          send(JSON.stringify({ error: "Groq request timed out." }));
         } else if (!receivedDone) {
           send(JSON.stringify({ error: `${providerLabel} stream ended before the completion marker.` }));
         } else if (!emittedContent) {

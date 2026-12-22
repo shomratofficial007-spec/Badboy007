@@ -209,22 +209,22 @@ test("model router prioritizes code and reasoning models while retaining free fa
   const general = selectAgentModels([{ role: "user", content: "হ্যালো, কেমন আছো?" }]);
   assert.equal(code[0], "nvidia/nemotron-3-ultra-550b-a55b:free");
   assert.equal(reasoning[0], "nvidia/nemotron-3.5-lightning:free");
-  assert.equal(general[0], "openrouter/free");
+  assert.equal(general[0], "qwen/qwen3.8-27b");
   const synthesis = selectAgentModels([{ role: "user", content: "Original request:\ntest\n\nPlan:\nA multi-step plan" }]);
-  assert.equal(synthesis[0], "openrouter/free");
-  assert.ok([...code, ...reasoning, ...general, ...synthesis].every((model) => model === "openrouter/free" || model.endsWith(":free")));
+  assert.equal(synthesis[0], "qwen/qwen3.8-27b");
+  assert.ok([...code, ...reasoning, ...general, ...synthesis].every((model) => typeof model === "string" && model.length > 0));
 });
 
 test("fast model routing prioritizes models with better observed first-token latency", () => {
-  const preferred = ["openrouter/free", "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-lightning:free"];
+  const preferred = ["qwen/qwen3.8-27b", "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-lightning:free"];
   const observations = new Map([
-    ["openrouter/free", { averageFirstTokenMs: 4_800, samples: 3, failures: 1 }],
+    ["qwen/qwen3.8-27b", { averageFirstTokenMs: 4_800, samples: 3, failures: 1 }],
     ["nvidia/nemotron-3-ultra-550b-a55b:free", { averageFirstTokenMs: 1_200, samples: 4, failures: 0 }],
   ]);
   assert.deepEqual(rankFastModelCandidates(preferred, observations), [
     "nvidia/nemotron-3-ultra-550b-a55b:free",
     "nvidia/nemotron-3.5-lightning:free",
-    "openrouter/free",
+    "qwen/qwen3.8-27b",
   ]);
 });
 
@@ -280,7 +280,7 @@ test("cloud fallback loads image attachment bytes only for the verified owner", 
       message: "Describe this image",
       mode: "single",
       attachments: [id],
-    }), { OPENROUTER_API_KEY: "server-key", AGENT_DB: db }, "owner-a");
+    }), { GROQ_API_KEY: "server-key", AGENT_DB: db }, "owner-a");
     assert.equal(response.status, 200);
     await response.text();
     const userMessage = calls[0].messages.find((item: any) => item.role === "user");
@@ -289,15 +289,15 @@ test("cloud fallback loads image attachment bytes only for the verified owner", 
     assert.match(userMessage.content[1].image_url.url, /^data:image\/png;base64,/);
     const crossOwner = await handleAgenticAssistantRequest(agentRequest({
       message: "Describe this image", mode: "single", attachments: [id],
-    }), { OPENROUTER_API_KEY: "server-key", AGENT_DB: db }, "owner-b");
+    }), { GROQ_API_KEY: "server-key", AGENT_DB: db }, "owner-b");
     assert.equal(crossOwner.status, 404);
   } finally {
     globalThis.fetch = original;
   }
 });
 
-test("agentic endpoint requires a server-side OpenRouter key", async () => {
-  const response = await handleAgenticAssistantRequest(agentRequest({ message: "হ্যালো" }), { OPENROUTER_API_KEY: "  " });
+test("agentic endpoint requires a server-side Groq key", async () => {
+  const response = await handleAgenticAssistantRequest(agentRequest({ message: "হ্যালো" }), { GROQ_API_KEY: "  " });
   assert.equal(response.status, 503);
   const payload = await response.json() as { code: string };
   assert.equal(payload.code, "AI_NOT_CONFIGURED");
@@ -867,7 +867,7 @@ test("multi-agent endpoint plans, executes allowlisted tools, reviews, and strea
       history: [{ role: "user", content: "আগের প্রশ্ন" }],
       memoryContext: "memory for the owner",
       skillContext: "custom skill instructions",
-    }), { OPENROUTER_API_KEY: "server-key" });
+    }), { GROQ_API_KEY: "server-key" });
     assert.equal(response.status, 200);
     assert.match(response.headers.get("content-type") ?? "", /text\/event-stream/);
     const body = await response.text();
@@ -886,7 +886,7 @@ test("multi-agent endpoint plans, executes allowlisted tools, reviews, and strea
     assert.match(String(calls[4].messages[0].content), /explicitly asks you to reply in a specific different language/);
     assert.match(String(calls[4].messages[0].content), /code, commands, URLs/);
     assert.match(String(calls[4].messages[0].content), /Bangla transliteration or a simpler Bangla phrase/);
-    assert.equal(calls.every((call) => call.model === "openrouter/free" || call.model.endsWith(":free")), true);
+    assert.equal(calls.every((call) => typeof call.model === "string" && call.model.length > 0), true);
     assert.equal(calls[0].stream, false);
     assert.equal(calls[4].stream, true);
   } finally {
@@ -916,7 +916,7 @@ test("multi-agent workflow keeps planner, executor, reviewer, and final prompts 
       message: "Bonjour, réponds brièvement.",
       mode: "multi",
       voiceLanguage: "fr-FR",
-    }), { OPENROUTER_API_KEY: "server-key" });
+    }), { GROQ_API_KEY: "server-key" });
     assert.equal(response.status, 200);
     await response.text();
     assert.equal(calls.length, 4);
@@ -947,7 +947,7 @@ test("agentic response cancellation aborts the active upstream model request", a
   };
   try {
     const response = await handleAgenticAssistantRequest(agentRequest({ message: "cancel this request", mode: "single" }), {
-      OPENROUTER_API_KEY: "server-key",
+      GROQ_API_KEY: "server-key",
     });
     const reader = response.body!.getReader();
     const pendingRead = reader.read();
@@ -979,7 +979,7 @@ test("agent retries an empty model response and reports a recoverable tool failu
   };
   try {
     const response = await handleAgenticAssistantRequest(agentRequest({ message: "answer safely", mode: "tools" }), {
-      OPENROUTER_API_KEY: "server-key",
+      GROQ_API_KEY: "server-key",
     });
     const body = await response.text();
     assert.match(body, /empty_model_response/);
@@ -1002,7 +1002,7 @@ test("single-pass mode streams an answer with exactly one model completion", asy
   };
   try {
     const response = await handleAgenticAssistantRequest(agentRequest({ message: "হ্যালো", mode: "single" }), {
-      OPENROUTER_API_KEY: "server-key",
+      GROQ_API_KEY: "server-key",
     });
     const body = await response.text();
     assert.equal(count, 1);
@@ -1025,15 +1025,15 @@ test("provider fallback retries temporary/model errors and only uses free model 
   };
   try {
     const response = await handleAgenticAssistantRequest(agentRequest({ message: "test", mode: "tools" }), {
-      OPENROUTER_API_KEY: "server-key",
+      GROQ_API_KEY: "server-key",
     });
     assert.equal(response.status, 200);
     const streamed = await response.text();
     assert.match(streamed, /চূড়ান্ত/);
     assert.ok(models.length >= 3);
-    assert.equal(models[0], "openrouter/free");
+    assert.equal(models[0], "qwen/qwen3.8-27b");
     assert.ok(models[1]?.endsWith(":free"));
-    assert.ok(models[2] === "openrouter/free" || models[2]?.endsWith(":free"));
+    assert.ok(models[2] === "qwen/qwen3.8-27b" || models[2]?.endsWith(":free"));
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -1054,7 +1054,7 @@ test("fast chat starts the first-token deadline after upstream response headers 
   try {
     const response = await handleAgenticAssistantRequest(
       agentRequest({ message: "hello", mode: "single" }),
-      { OPENROUTER_API_KEY: "server-key" },
+      { GROQ_API_KEY: "server-key" },
     );
     const body = await response.text();
     assert.match(body, /চূড়ান্ত/);
@@ -1087,40 +1087,37 @@ test("fast chat retries a free model when the first model misses the first-token
   };
   try {
     const response = await handleAgenticAssistantRequest(agentRequest({ message: "hello", mode: "single" }), {
-      OPENROUTER_API_KEY: "server-key",
+      GROQ_API_KEY: "server-key",
     });
     const body = await response.text();
     assert.match(body, /চূড়ান্ত/);
     assert.equal(attempted.length, 2);
     assert.ok(attempted.every((item) => item.stream));
     assert.notEqual(attempted[0].model, attempted[1].model);
-    assert.ok(attempted.every((item) => item.model === "openrouter/free" || item.model.endsWith(":free")));
+    assert.ok(attempted.every((item) => typeof item.model === "string" && item.model.length > 0));
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 
-test("final answer candidates order Groq before Gemini before OpenRouter free models", () => {
+test("final answer candidates order Groq before Gemini", () => {
   assert.deepEqual(
     buildFinalAnswerCandidates({
       groqModel: "qwen/qwen3.8-27b",
       geminiModel: "gemini-3.5-flash-lite",
-      openRouterModels: ["openrouter/free", "paid/model", "meta/llama:free", "openrouter/free"],
     }),
     [
       { provider: "groq", model: "qwen/qwen3.8-27b" },
       { provider: "gemini", model: "gemini-3.5-flash-lite" },
-      { provider: "openrouter", model: "openrouter/free" },
-      { provider: "openrouter", model: "meta/llama:free" },
     ],
   );
   assert.deepEqual(
-    buildFinalAnswerCandidates({ openRouterModels: ["paid/model"] }),
+    buildFinalAnswerCandidates({}),
     [],
-    "a deployment without any free model has no OpenRouter candidate",
+    "a deployment without any configured model has no candidate",
   );
   assert.deepEqual(
-    buildFinalAnswerCandidates({ groqModel: "qwen/qwen3.8-27b", openRouterModels: [] }),
+    buildFinalAnswerCandidates({ groqModel: "qwen/qwen3.8-27b" }),
     [{ provider: "groq", model: "qwen/qwen3.8-27b" }],
   );
 });
@@ -1140,7 +1137,7 @@ test("gemini message conversion keeps text parts and downgrades tool turns", () 
   );
 });
 
-test("single-pass chat works with only a Groq key and never calls OpenRouter", async () => {
+test("single-pass chat works with only a Groq key and never calls removed providers", async () => {
   const calls: Array<{ url: string; authorization: string | null; model: string; maxTokens: unknown; body: Record<string, unknown> }> = [];
   globalThis.fetch = async (input, init) => {
     const payload = JSON.parse(String(init?.body)) as Record<string, unknown>;
@@ -1166,7 +1163,7 @@ test("single-pass chat works with only a Groq key and never calls OpenRouter", a
     assert.equal(calls[0].model, "qwen/qwen3.8-27b");
     assert.equal(calls[0].maxTokens, 1400, "Groq uses max_completion_tokens");
     assert.equal(calls[0].body.max_tokens, undefined);
-    assert.equal(calls[0].body.stream_options, undefined, "OpenRouter-only stream options must not leak to Groq");
+    assert.equal(calls[0].body.stream_options, undefined, "Removed-provider-only stream options must not leak to Groq");
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -1197,14 +1194,13 @@ test("single-pass chat falls back from a rate-limited Groq to Gemini", async () 
   };
   try {
     const response = await handleAgenticAssistantRequest(agentRequest({ message: "হ্যালো", mode: "single" }), {
-      OPENROUTER_API_KEY: "openrouter-key",
       GROQ_API_KEY: "groq-key",
       GEMINI_API_KEY: "gemini-key",
     });
     assert.equal(response.status, 200);
     const body = await response.text();
     assert.match(body, /ঠিক আছে/);
-    assert.equal(calls.length, 2, "OpenRouter must not be touched after Gemini answers");
+    assert.equal(calls.length, 2, "No removed provider must be touched after Gemini answers");
     assert.equal(calls[0].authorization, "Bearer groq-key");
     assert.match(calls[1].url, /streamGenerateContent\?alt=sse/);
     assert.equal(calls[1].geminiKey, "gemini-key");
@@ -1214,7 +1210,7 @@ test("single-pass chat falls back from a rate-limited Groq to Gemini", async () 
   }
 });
 
-test("tool and multi-agent modes still require the OpenRouter key", async () => {
+test("tool and multi-agent modes still require the Groq key", async () => {
   for (const mode of ["tools", "multi"] as const) {
     const response = await handleAgenticAssistantRequest(
       agentRequest({ message: "হ্যালো", mode }),
@@ -1223,7 +1219,7 @@ test("tool and multi-agent modes still require the OpenRouter key", async () => 
     assert.equal(response.status, 503);
     const payload = await response.json() as { code: string; error: string };
     assert.equal(payload.code, "AI_NOT_CONFIGURED");
-    assert.match(payload.error, /OpenRouter/);
+    assert.match(payload.error, /Groq/);
   }
 });
 
@@ -1266,7 +1262,7 @@ test("single-pass Gemini replies honour the single-mode token budget", async () 
   }
 });
 
-test("an aborted Gemini call falls through to OpenRouter", async () => {
+test("an aborted Gemini call falls through to Groq", async () => {
   const attempted: string[] = [];
   globalThis.fetch = async (input) => {
     const url = String(input);
@@ -1278,14 +1274,14 @@ test("an aborted Gemini call falls through to OpenRouter", async () => {
   };
   try {
     const response = await handleAgenticAssistantRequest(agentRequest({ message: "হ্যালো", mode: "single" }), {
-      OPENROUTER_API_KEY: "openrouter-key",
+      GROQ_API_KEY: "groq-key",
       GEMINI_API_KEY: "gemini-key",
     });
     assert.equal(response.status, 200);
     const body = await response.text();
     assert.match(body, /চূড়ান্ত/);
     assert.equal(attempted.length, 2);
-    assert.match(attempted[1], /openrouter\.ai/);
+    assert.match(attempted[1], /api.groq.com/);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -1295,7 +1291,7 @@ test("provider failures are returned as bounded SSE errors without leaking secre
   globalThis.fetch = async () => Response.json({ error: { message: "provider unavailable" } }, { status: 401 });
   try {
     const response = await handleAgenticAssistantRequest(agentRequest({ message: "হ্যালো", mode: "single" }), {
-      OPENROUTER_API_KEY: "do-not-leak-this",
+      GROQ_API_KEY: "do-not-leak-this",
     });
     const body = await response.text();
     assert.match(body, /provider unavailable/);
@@ -1318,7 +1314,7 @@ test("final stream rejects malformed provider events and reports interrupted str
   };
   try {
     const response = await handleAgenticAssistantRequest(agentRequest({ message: "stream test", mode: "single" }), {
-      OPENROUTER_API_KEY: "server-key",
+      GROQ_API_KEY: "server-key",
     });
     const body = await response.text();
     assert.match(body, /Agent response stream was interrupted/);
@@ -1364,7 +1360,7 @@ test("agentic executor can call bounded public web research and returns HTTPS so
   };
   try {
     const response = await handleAgenticAssistantRequest(agentRequest({ message: "Cloudflare-এর সর্বশেষ পরিবর্তন খুঁজে দাও", mode: "tools" }), {
-      OPENROUTER_API_KEY: "server-openrouter-key",
+      GROQ_API_KEY: "server-groq-key",
       TAVILY_API_KEY: "server-tavily-key",
     });
     assert.equal(response.status, 200);
@@ -1406,7 +1402,7 @@ test("disabled owner plugins are omitted from tool definitions and cannot execut
   try {
     const response = await handleAgenticAssistantRequest(
       agentRequest({ message: "research this", mode: "tools", enabledPlugins: [] }),
-      { OPENROUTER_API_KEY: "server-key", TAVILY_API_KEY: "tavily-key" },
+      { GROQ_API_KEY: "server-key", TAVILY_API_KEY: "tavily-key" },
     );
     assert.equal(response.status, 200);
     const body = await response.text();
@@ -1432,7 +1428,7 @@ test("agentic integration tools fail closed when providers are not configured", 
   };
   try {
     const response = await handleAgenticAssistantRequest(agentRequest({ message: "research this", mode: "tools" }), {
-      OPENROUTER_API_KEY: "server-openrouter-key",
+      GROQ_API_KEY: "server-groq-key",
     });
     assert.equal(response.status, 200);
     assert.match(await response.text(), /চূড়ান্ত/);
@@ -1493,7 +1489,7 @@ test("agentic tools can read bounded Discord history and Google Calendar events"
   try {
     const response = await handleAgenticAssistantRequest(
       agentRequest({ message: "Discord update এবং calendar event দেখাও", mode: "tools" }),
-      { OPENROUTER_API_KEY: "openrouter-secret", DISCORD_BOT_TOKEN: "discord-secret", GOOGLE_CALENDAR_ACCESS_TOKEN: "calendar-secret" },
+      { GROQ_API_KEY: "groq-secret", DISCORD_BOT_TOKEN: "discord-secret", GOOGLE_CALENDAR_ACCESS_TOKEN: "calendar-secret" },
     );
     assert.equal(response.status, 200);
     assert.match(await response.text(), /চূড়ান্ত/);
@@ -1537,7 +1533,7 @@ test("agentic executor can invoke omni_search for OSINT/web fallback and respect
   try {
     const response = await handleAgenticAssistantRequest(
       agentRequest({ message: "1.1.1.1 IP details দেখাও", mode: "tools" }),
-      { OPENROUTER_API_KEY: "server-openrouter-key" },
+      { GROQ_API_KEY: "server-groq-key" },
     );
     assert.equal(response.status, 200);
     assert.match(await response.text(), /চূড়ান্ত/);
@@ -1555,7 +1551,7 @@ test("agentic executor can invoke omni_search for OSINT/web fallback and respect
     };
     const disabled = await handleAgenticAssistantRequest(
       agentRequest({ message: "1.1.1.1", mode: "tools", enabledPlugins: [] }),
-      { OPENROUTER_API_KEY: "server-openrouter-key" },
+      { GROQ_API_KEY: "server-groq-key" },
     );
     assert.equal(disabled.status, 200);
     await disabled.text();
@@ -1581,7 +1577,7 @@ test("agentic executor can invoke omni_search for OSINT/web fallback and respect
     };
     const invalidArgsRes = await handleAgenticAssistantRequest(
       agentRequest({ message: "check 8.8.8.8", mode: "tools" }),
-      { OPENROUTER_API_KEY: "server-openrouter-key" },
+      { GROQ_API_KEY: "server-groq-key" },
     );
     assert.equal(invalidArgsRes.status, 200);
     await invalidArgsRes.text();

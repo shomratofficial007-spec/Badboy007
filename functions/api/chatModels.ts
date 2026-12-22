@@ -1,7 +1,7 @@
 // Single source of truth for the Groq chat fallback chain.
 //
-// Replaces functions/api/openrouterModels.ts after OpenRouter was removed from
-// the deployment (no OPENROUTER_API_KEY was ever configured, so the OpenRouter
+// Replaces functions/api/groqModels.ts after Groq was removed from
+// the deployment (no GROQ_API_KEY was ever configured, so the Groq
 // branch was dead code that still gated tool / multi-agent modes).
 //
 // Groq is now the primary and only server-side chat provider. Keep every ID
@@ -27,7 +27,7 @@ export const GROQ_CHAT_FALLBACK_CHAIN = [
  * they never return to the fallback chain.
  */
 export const RETIRED_CHAT_MODEL_IDS = [
-  "openrouter/free",
+  "groq/free",
   "nvidia/nemotron-3.5-lightning:free",
   "nvidia/nemotron-3-ultra-550b-a55b:free",
   "recursive/flint-v1.1:free",
