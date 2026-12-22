@@ -1,4 +1,4 @@
-type ProviderId = "groq" | "openrouter" | "gemini" | "together" | "cerebras" | "sambanova" | "mistral" | "cloudflare" | "cohere" | "nvidia" | "custom";
+type ProviderId = "groq" | "gemini" | "together" | "cerebras" | "sambanova" | "mistral" | "cloudflare" | "cohere" | "nvidia" | "custom";
 type ChatRole = "system" | "user" | "assistant";
 
 type ChatMessage = {
@@ -7,7 +7,6 @@ type ChatMessage = {
 };
 
 const PROVIDER_BASE_URLS: Record<Exclude<ProviderId, "custom">, string> = {
-  openrouter: "https://openrouter.ai/api/v1",
   gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
   groq: "https://api.groq.com/openai/v1",
   together: "https://api.together.xyz/v1",
@@ -42,7 +41,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function providerIdFrom(value: unknown): ProviderId | null {
   return value === "groq" ||
-    value === "openrouter" ||
     value === "gemini" ||
     value === "together" ||
     value === "cerebras" ||
@@ -110,10 +108,6 @@ function buildUpstreamHeaders(providerId: ProviderId, apiKey: string, accept: st
     Authorization: "Bearer " + apiKey,
     Accept: accept,
   });
-  if (providerId === "openrouter") {
-    headers.set("HTTP-Referer", "https://badboy-vs-versel-ai.app");
-    headers.set("X-Title", "Badboy AI");
-  }
   return headers;
 }
 

@@ -33,9 +33,9 @@ import {
 // (no external provider, model selection, or fallback). Ordinary
 // /api/assistant/chat remains on its existing OpenRouter route.
 
-const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
+const GROQ_BASE_URL_DEFAULT = "https://api.groq.com/openai/v1";
 const GROQ_BASE_URL = "https://api.groq.com/openai/v1";
-const OPENROUTER_MODEL_ID = OPENROUTER_FREE_ROUTER;
+const DEFAULT_CHAT_MODEL_ID = GROQ_CHAT_ROUTER;
 const OPENROUTER_FREE_FALLBACKS = OPENROUTER_FREE_MODELS;
 
 interface Env {
