@@ -459,13 +459,6 @@ export default function ChatScreen() {
     setSpeakingMessageId(owner);
   }, []);
 
-  const stopCurrentSpeechPlayback = useCallback(() => {
-    stopSpeaking();
-    speakingOwnerRef.current = null;
-    setSpeakingMessageId(null);
-    setSpeakingText('');
-  }, []);
-
   const speakVoiceReply = useCallback(async (text: string, voiceSessionAtEntry = false) => {
     // A voice turn can lose its active flag while the reply streams (user
     // stop / session-end cleanup sets it false). The entry capture keeps
@@ -1581,7 +1574,10 @@ export default function ChatScreen() {
     setVoiceStandbyOffline(true);
     voiceSessionActiveRef.current = false;
     if (busy) suppressAutoSpeakForNextReplyRef.current = true;
-    stopCurrentSpeechPlayback();
+    stopSpeaking();
+    speakingOwnerRef.current = null;
+    setSpeakingMessageId(null);
+    setSpeakingText('');
     stopDictationRef.current?.();
     stopDictationRef.current = null;
 
@@ -1594,7 +1590,7 @@ export default function ChatScreen() {
     // available so the user can reactivate the floating voice experience.
     voiceSessionActiveRef.current = true;
     await resumeWakeWord();
-  }, [busy, finishRecordedVoice, resumeWakeWord, setVoiceSession, stopCurrentSpeechPlayback]);
+  }, [busy, finishRecordedVoice, resumeWakeWord, setVoiceSession]);
 
   const toggleVoice = useCallback(async () => {
     if (!settings.voiceInputEnabled) {
@@ -1753,11 +1749,10 @@ export default function ChatScreen() {
       return;
     }
     if (voiceSessionModeRef.current !== null || listening || transcribing) return;
-    stopCurrentSpeechPlayback();
     setVoiceSession('live');
     setWakeDetected(false);
     await toggleVoice();
-  }, [listening, settings.voiceOutputEnabled, setVoiceSession, stopCurrentSpeechPlayback, toggleVoice, transcribing]);
+  }, [listening, settings.voiceOutputEnabled, setVoiceSession, toggleVoice, transcribing]);
 
   const stopLiveVoiceConversation = useCallback(async () => {
     // Phone-off/active live button always stops; it never toggles into a new
