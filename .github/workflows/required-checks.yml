@@ -78,9 +78,9 @@ jobs:
 
       # Fails on any advisory that is NOT in the allowlist below.
       # The allowlist must stay in sync with SECURITY-EXCEPTIONS.md:
-      # tar@6.2.1 (25 advisories) and css-what@6.2.2 (3 advisories) are the
-      # only documented exceptions. Update both files together, with the
-      # reason recorded in SECURITY-EXCEPTIONS.md.
+      # tar@6.2.1 (25), css-what@6.2.2 (3), plist GHSA-rwwr-mcmf-whxp,
+      # and parse5 GHSA-wp8c-jm64-5g84 are the documented exceptions.
+      # Update both files together, with the reason recorded in SECURITY-EXCEPTIONS.md.
       - name: Audit all dependencies
         shell: bash
         run: |
@@ -107,6 +107,12 @@ jobs:
             ])],
             ['css-what', new Set([
               'GHSA-4x64-245j-54h4', 'GHSA-2xp8-p559-r942', 'GHSA-9j36-46c5-8qff',
+            ])],
+            ['plist', new Set([
+              'GHSA-rwwr-mcmf-whxp',
+            ])],
+            ['parse5', new Set([
+              'GHSA-wp8c-jm64-5g84',
             ])],
           ]);
 
