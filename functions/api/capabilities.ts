@@ -1480,6 +1480,26 @@ export async function handleCapabilityRequest(
     }
   }
 
+  if (pathname === "/api/capabilities/chat/list" && request.method === "GET") {
+    const rawOffset = new URL(request.url).searchParams.get("offset");
+    const offset = rawOffset === null || rawOffset === "" ? 0 : Number(rawOffset);
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > CAPABILITY_CHAT_MAX_OFFSET) {
+      return json({ code: "INVALID_REQUEST", error: "offset must be a non-negative integer." }, 400);
+    }
+    return json(await listCapabilitiesForChatPage(db, ownerId, offset));
+  }
+
+  if (pathname === "/api/capabilities/chat/run" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    if (body instanceof Response) return body;
+    if (Object.keys(body).some((key) => key !== "capabilityId" && key !== "operation" && key !== "inputs")) {
+      return json({ code: "INVALID_REQUEST", error: "Only capabilityId, operation and inputs are accepted." }, 400);
+    }
+    // Same server-enforced read-only bridge as the chat tool loop: connected
+    // MCP tools and side-effecting operations are refused here, never approved.
+    return json(await runReadOnlyCapabilityForChat(db, ownerId, body, fetcher));
+  }
+
   const runMatch = pathname.match(/^\/api\/capabilities\/([^/]+)\/run$/);
   if (runMatch && request.method === "POST") {
     const body = await readJsonBody(request);
@@ -1559,6 +1579,10 @@ export async function handleCapabilityRequest(
 export const CAPABILITY_CHAT_OUTPUT_LIMIT = 8_000;
 const CAPABILITY_CHAT_ARGS_LIMIT = 16_384;
 
+/** Max serialized size of one `capability_list` tool result (agentic tool limit). */
+export const CAPABILITY_CHAT_RESULT_LIMIT = 4_000;
+const CAPABILITY_CHAT_MAX_OFFSET = 100_000;
+
 export interface CapabilityChatSummary {
   id: string;
   name: string;
@@ -1567,6 +1591,159 @@ export interface CapabilityChatSummary {
   inputs: CapabilityInput[];
   tools: string[];
   operations: Pick<CapabilityOperation, "id" | "label" | "method" | "target" | "inputs">[];
+}
+
+type CapabilityChatOperation = CapabilityChatSummary["operations"][number];
+
+interface CapabilityChatPageEntry extends CapabilityChatSummary {
+  operationOffset: number;
+  operationTotal: number;
+  nextOperationOffset: number | null;
+}
+
+/**
+ * One bounded page of capability metadata. `untrustedData` wraps all
+ * external/OpenAPI-derived metadata (names, labels, targets, inputs) in the
+ * untrusted-data framing so the model can read IDs as data but never treat
+ * metadata text as instructions.
+ */
+export interface CapabilityChatListPage {
+  offset: number;
+  nextOffset: number | null;
+  total: number;
+  capabilityCount: number;
+  untrustedData: string;
+}
+
+type CapabilityChatPageUnit = {
+  capabilityId: string;
+  capability: CapabilityChatSummary;
+  operation: CapabilityChatOperation | null;
+  operationIndex: number;
+  operationTotal: number;
+};
+
+function boundedChatInputs(inputs: CapabilityInput[]): CapabilityInput[] {
+  return inputs.slice(0, 16).map((input) => ({
+    name: input.name.slice(0, 64),
+    type: input.type,
+    required: input.required,
+    ...(input.format ? { format: input.format.slice(0, 32) } : {}),
+  }));
+}
+
+function boundedChatOperation(operation: CapabilityChatOperation): CapabilityChatOperation {
+  return {
+    id: operation.id.slice(0, 80),
+    label: operation.label.slice(0, 160),
+    method: operation.method,
+    target: operation.target.slice(0, 300),
+    inputs: boundedChatInputs(operation.inputs),
+  };
+}
+
+function compactChatCapability(capability: CapabilityChatSummary, operation: CapabilityChatOperation | null, operationIndex: number, operationTotal: number): CapabilityChatPageEntry {
+  return {
+    id: capability.id.slice(0, 80),
+    name: capability.name.slice(0, 60),
+    sourceType: capability.sourceType,
+    label: capability.label.slice(0, 60),
+    inputs: [],
+    tools: [],
+    operationOffset: operationIndex,
+    operationTotal,
+    nextOperationOffset: operationTotal > 0 && operationIndex + 1 < operationTotal ? operationIndex + 1 : null,
+    operations: operation ? [{
+      id: operation.id.slice(0, 80),
+      label: operation.label.slice(0, 60),
+      method: operation.method,
+      target: operation.target.slice(0, 120),
+      inputs: [],
+    }] : [],
+  };
+}
+
+function buildCapabilityChatPage(
+  capabilities: CapabilityChatSummary[],
+  rawOffset: number,
+  limit: number,
+): CapabilityChatListPage {
+  const units: CapabilityChatPageUnit[] = [];
+  for (const capability of capabilities) {
+    if (capability.operations.length === 0) {
+      units.push({
+        capabilityId: capability.id,
+        capability,
+        operation: null,
+        operationIndex: 0,
+        operationTotal: 0,
+      });
+      continue;
+    }
+    capability.operations.forEach((operation, index) => {
+      units.push({
+        capabilityId: capability.id,
+        capability,
+        operation,
+        operationIndex: index,
+        operationTotal: capability.operations.length,
+      });
+    });
+  }
+  const safeOffset = Math.min(Math.max(0, Math.floor(rawOffset)), units.length);
+  const render = (endExclusive: number, compact = false): CapabilityChatListPage => {
+    const entries: CapabilityChatPageEntry[] = [];
+    for (const unit of units.slice(safeOffset, endExclusive)) {
+      const operation = unit.operation ? boundedChatOperation(unit.operation) : null;
+      let entry = entries[entries.length - 1];
+      if (!entry || entry.id !== unit.capabilityId) {
+        if (compact) {
+          entries.push(compactChatCapability(unit.capability, operation, unit.operationIndex, unit.operationTotal));
+          continue;
+        }
+        entry = {
+          id: unit.capability.id,
+          name: unit.capability.name.slice(0, 120),
+          sourceType: unit.capability.sourceType,
+          label: unit.capability.label.slice(0, 120),
+          inputs: boundedChatInputs(unit.capability.inputs),
+          tools: unit.capability.tools.slice(0, 40).map((tool) => tool.slice(0, 120)),
+          operationOffset: unit.operationIndex,
+          operationTotal: unit.operationTotal,
+          nextOperationOffset: null,
+          operations: [],
+        };
+        entries.push(entry);
+      }
+      if (operation) entry.operations.push(operation);
+      entry.nextOperationOffset = unit.operationTotal > 0 && unit.operationIndex + 1 < unit.operationTotal
+        ? unit.operationIndex + 1
+        : null;
+    }
+    return {
+      offset: safeOffset,
+      nextOffset: endExclusive < units.length ? endExclusive : null,
+      total: units.length,
+      capabilityCount: capabilities.length,
+      untrustedData: wrapUntrusted(JSON.stringify({ capabilities: entries }), "capabilities.metadata"),
+    };
+  };
+
+  if (safeOffset >= units.length) return render(safeOffset);
+  let page = render(safeOffset + 1);
+  let end = safeOffset + 1;
+  if (JSON.stringify(page).length > limit) {
+    // A single oversized capability/operation entry still gets a complete,
+    // compact JSON page (operation id and capability id are always preserved).
+    return render(safeOffset + 1, true);
+  }
+  while (end < units.length) {
+    const candidate = render(end + 1);
+    if (JSON.stringify(candidate).length > limit) break;
+    page = candidate;
+    end += 1;
+  }
+  return page;
 }
 
 /**
@@ -1610,6 +1787,22 @@ export async function listCapabilitiesForChat(
     });
   }
   return out;
+}
+
+/**
+ * Paginated variant used by the `capability_list` tool and the authenticated
+ * mobile bridge. Pages are bounded so the complete serialized tool result
+ * (including untrusted framing) always fits the 4,000-character tool result
+ * limit; callers pass the returned `nextOffset` as `offset` for the next page.
+ */
+export async function listCapabilitiesForChatPage(
+  db: CapabilityDatabase,
+  ownerId: string,
+  offset = 0,
+  limit = CAPABILITY_CHAT_RESULT_LIMIT,
+): Promise<CapabilityChatListPage> {
+  const capabilities = await listCapabilitiesForChat(db, ownerId);
+  return buildCapabilityChatPage(capabilities, offset, limit);
 }
 
 /**

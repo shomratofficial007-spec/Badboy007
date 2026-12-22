@@ -813,6 +813,38 @@ async function executeLocalAgentTool(
   }
 }
 
+async function getCapabilityChatListPage(offset: number, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  const response = await expoFetch(apiUrl(`/capabilities/chat/list?offset=${offset}`), {
+    method: 'GET',
+    headers: { Accept: 'application/json', Authorization: await ownerAuthorizationHeader() },
+    signal,
+  });
+  const body = await response.json().catch(() => ({})) as Record<string, unknown> & { error?: unknown };
+  if (!response.ok) {
+    throw new Error(typeof body.error === 'string' ? body.error : `Capability list failed (HTTP ${response.status}).`);
+  }
+  return body;
+}
+
+async function runCapabilityChatTool(args: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: boolean; result: unknown }> {
+  const response = await expoFetch(apiUrl('/capabilities/chat/run'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Authorization: await ownerAuthorizationHeader(),
+    },
+    body: JSON.stringify(args),
+    signal,
+  });
+  const body = await response.json().catch(() => ({})) as { ok?: unknown; result?: unknown; error?: string };
+  if (!response.ok) {
+    throw new Error(body.error ?? `Capability run failed (HTTP ${response.status}).`);
+  }
+  if (typeof body.ok !== 'boolean') throw new Error('Capability bridge returned an invalid result.');
+  return { ok: body.ok, result: body.result };
+}
+
 async function runLocalAgentTool(
   name: string,
   rawArguments: string,
@@ -881,6 +913,26 @@ async function runLocalAgentTool(
         throw new Error('google_calendar_events accepts only an optional UTC ISO-8601 timeMin.');
       }
       return { ok: true, result: await getCalendarEvents(typeof args.timeMin === 'string' ? args.timeMin : new Date().toISOString(), signal) };
+    }
+    if (name === 'capability_list') {
+      requireExactKeys(args, ['offset']);
+      if (args.offset !== undefined && (typeof args.offset !== 'number' || !Number.isSafeInteger(args.offset) || args.offset < 0 || args.offset > 100_000)) {
+        throw new Error('capability_list offset must be a non-negative integer.');
+      }
+      return { ok: true, result: await getCapabilityChatListPage(typeof args.offset === 'number' ? args.offset : 0, signal) };
+    }
+    if (name === 'capability_run') {
+      requireExactKeys(args, ['capabilityId', 'operation', 'inputs']);
+      if (typeof args.capabilityId !== 'string' || !args.capabilityId.trim() || args.capabilityId.length > 200) {
+        throw new Error('capability_run requires a capabilityId up to 200 characters.');
+      }
+      if (args.operation !== undefined && (typeof args.operation !== 'string' || args.operation.length > 80)) {
+        throw new Error('capability_run operation must be a string up to 80 characters.');
+      }
+      if (args.inputs !== undefined && (!args.inputs || typeof args.inputs !== 'object' || Array.isArray(args.inputs))) {
+        throw new Error('capability_run inputs must be a JSON object.');
+      }
+      return await runCapabilityChatTool(args, signal);
     }
     throw new Error('Tool is not in the Badboy allowlist.');
 
@@ -1085,7 +1137,7 @@ export function isToolIntentMessage(
 ): boolean {
   const normalized = message.toLocaleLowerCase();
   if (TOOL_INTENT_PHRASES.some((phrase) => normalized.includes(phrase))) return true;
-  const capabilityIntent = /\b(?:list|show|find|search|run|use)\b.{0,80}\b(?:my\s+|saved\s+)?capabilities?\b|\bcapabilities?\b.{0,80}\b(?:list|show|find|search|run|use)\b|(?:আমার|সংরক্ষিত|সেভ করা).{0,80}(?:capabilities?|ক্যাপাবিলিটি)|(?:capabilities?|ক্যাপাবিলিটি).{0,80}(?:দেখাও|তালিকা|চালাও|খুঁজে)/i;
+  const capabilityIntent = /\b(?:list|show|find|search|run|use|execute|call)\b.{0,80}\b(?:my\s+|saved\s+)?capabilit(?:y|ies)\b|\bcapabilit(?:y|ies)\b.{0,80}\b(?:list|show|find|search|run|use|execute|call)\b|(?:আমার|সংরক্ষিত|সেভ করা).{0,80}(?:capabilit(?:y|ies)|ক্যাপাবিলিটি(?:গুলো|গুলি|স)?)|(?:capabilit(?:y|ies)|ক্যাপাবিলিটি(?:গুলো|গুলি|স)?).{0,80}(?:দেখাও|দেখান|দেখো|তালিকা|চালাও|চালান|চালিয়ে|রান|খুঁজে|খোঁজো)/i;
   if (enabledPluginIds.includes("capabilities") && capabilityIntent.test(normalized)) return true;
   if (/\d\s*[+*/%-]\s*\d/.test(message)) return true;
   return message.split(/\s+/).some((rawToken) => {
