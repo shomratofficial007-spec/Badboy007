@@ -16,6 +16,7 @@ const items = [
   { name: 'workflows', label: 'ওয়ার্কফ্লো', icon: 'git-branch' as const, route: '/(tabs)/workflows' },
   { name: 'skills', label: 'Skills', icon: 'book-open' as const, route: '/(tabs)/skills' },
   { name: 'plugins', label: 'Plugins', icon: 'package' as const, route: '/(tabs)/plugins' },
+  { name: 'capabilities', label: 'Capabilities', icon: 'zap' as const, route: '/(tabs)/capabilities' },
   { name: 'settings', label: 'সেটিংস', icon: 'sliders' as const, route: '/(tabs)/settings' },
 ];
 
@@ -85,7 +86,7 @@ export default function TabLayout() {
   }
   const redirect = getOwnerRouteRedirect(ready, authenticated, ['(tabs)']);
   if (redirect) return <Redirect href={redirect} />;
-  return <View style={{flex:1,backgroundColor:colors.background}}><TopNavigation/><View style={{flex:1,width:'100%',maxWidth:960,alignSelf:'center'}}><Tabs screenOptions={{headerShown:false,tabBarStyle:{display:'none'}}}><Tabs.Screen name="index"/><Tabs.Screen name="memory"/><Tabs.Screen name="workflows"/><Tabs.Screen name="skills"/><Tabs.Screen name="plugins"/><Tabs.Screen name="settings"/></Tabs></View></View>;
+  return <View style={{flex:1,backgroundColor:colors.background}}><TopNavigation/><View style={{flex:1,width:'100%',maxWidth:960,alignSelf:'center'}}><Tabs screenOptions={{headerShown:false,tabBarStyle:{display:'none'}}}><Tabs.Screen name="index"/><Tabs.Screen name="memory"/><Tabs.Screen name="workflows"/><Tabs.Screen name="skills"/><Tabs.Screen name="plugins"/><Tabs.Screen name="capabilities"/><Tabs.Screen name="settings"/></Tabs></View></View>;
 }
 
 const styles=StyleSheet.create({header:{paddingHorizontal:14,paddingBottom:10,borderBottomWidth:1},headerInner:{gap:10},brand:{height:40,flexDirection:'row',alignItems:'center',gap:9},logo:{width:29,height:29,borderRadius:10,alignItems:'center',justifyContent:'center'},brandText:{fontSize:17,fontWeight:'800',letterSpacing:0.2},nav:{flexDirection:'row',borderWidth:1,borderRadius:15,padding:4,gap:4},navItem:{flex:1,minHeight:39,borderRadius:11,alignItems:'center',justifyContent:'center',flexDirection:'row',gap:6},navText:{fontSize:12,fontWeight:'700'}});
