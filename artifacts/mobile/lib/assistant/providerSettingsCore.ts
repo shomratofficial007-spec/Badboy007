@@ -16,12 +16,31 @@ export function normalizeProviderBaseUrl(value: string): string {
   return parsed.toString().replace(/\/+$/, '');
 }
 
-export function parseProviderModelIds(payload: unknown): string[] {
+export type ModelCapability = 'text' | 'vision' | 'tool';
+
+export interface ProviderModelEntry {
+  id: string;
+  capabilities: ModelCapability[];
+}
+
+export function parseProviderModels(payload: unknown): ProviderModelEntry[] {
   if (typeof payload !== 'object' || payload === null || !('data' in payload) || !Array.isArray((payload as { data?: unknown }).data)) {
     throw new Error('Provider Groq-compatible /models response দেয়নি।');
   }
-  const data = (payload as { data: Array<{ id?: unknown }> }).data;
-  return [...new Set(data.map((item) => item?.id).filter((id): id is string => typeof id === 'string' && /^[\w./:-]{1,200}$/.test(id)))].sort((a, b) => a.localeCompare(b)).slice(0, 500);
+  const data = (payload as { data: Array<{ id?: unknown; capabilities?: unknown }> }).data;
+  const byId = new Map<string, ProviderModelEntry>();
+  for (const item of data) {
+    const id = item?.id;
+    if (typeof id !== 'string' || !/^[\w./:-]{1,200}$/.test(id) || byId.has(id)) continue;
+    const rawCaps = Array.isArray(item.capabilities) ? item.capabilities : [];
+    const caps = (['text', 'vision', 'tool'] as const).filter((cap) => rawCaps.includes(cap));
+    byId.set(id, { id, capabilities: caps.length > 0 ? caps : ['text'] });
+  }
+  return [...byId.values()].sort((a, b) => a.id.localeCompare(b.id)).slice(0, 500);
+}
+
+export function parseProviderModelIds(payload: unknown): string[] {
+  return parseProviderModels(payload).map((item) => item.id);
 }
 
 export interface SecureKeyStorageAdapter {

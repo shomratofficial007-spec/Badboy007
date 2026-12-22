@@ -49,14 +49,8 @@ export function SettingsAiSection({
           <Feather name="zap" size={17} color={colors.primary} />
           <Text style={[styles.sectionTitle, { color: colors.foreground }]}>AI Provider &amp; Model</Text>
         </View>
-        <InfoRow colors={colors} icon="hexagon" label="AI Provider" value={settings.aiProvider === 'server' ? 'Server AI' : settings.aiProvider} />
-        <InfoRow colors={colors} icon="cpu" label="Model Selection" value={settings.aiModel || 'Model not selected'} />
-        <InfoRow
-          colors={colors}
-          icon="layers"
-          label="Multi-AI Fallback"
-          value={settings.aiFallbackProvider && settings.aiFallbackProvider !== 'none' ? `${settings.aiFallbackProvider} · ${settings.aiFallbackModel}` : 'Disabled'}
-        />
+        <InfoRow colors={colors} icon="hexagon" label="AI Provider" value="Badboy" />
+        <InfoRow colors={colors} icon="cpu" label="Model Selection" value="Badboy007" />
         <Pressable
           onPress={() => Alert.alert('Features Control', `Online AI is currently ${settings.onlineAI ? 'enabled' : 'disabled'}. Change it in Privacy & Personalization below.`)}
           style={styles.accountInfoRow}

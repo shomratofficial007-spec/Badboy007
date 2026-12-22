@@ -86,6 +86,25 @@ test('fetchProviderModels sends owner auth and the selected provider key through
   });
 });
 
+test('fetchProviderModelEntries parses real capabilities and defaults missing metadata to text', async () => {
+  const { fetchProviderModelEntries } = await providerSettingsPromise;
+  ownerToken = 'owner-token-test';
+  providerResponse = new Response(JSON.stringify({
+    data: [
+      { id: 'model-b', capabilities: ['text', 'vision', 'tool'] },
+      { id: 'model-a' },
+      { id: 'model-c', capabilities: ['unknown'] },
+    ],
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+  const entries = await fetchProviderModelEntries('https://openrouter.ai/api/v1', 'provider-key', 'openrouter');
+  assert.deepEqual(entries, [
+    { id: 'model-a', capabilities: ['text'] },
+    { id: 'model-b', capabilities: ['text', 'vision', 'tool'] },
+    { id: 'model-c', capabilities: ['text'] },
+  ]);
+});
+
 test('fetchProviderModels rejects empty keys and missing owner sessions before network access', async () => {
   const { fetchProviderModels } = await providerSettingsPromise;
   providerRequest = null;

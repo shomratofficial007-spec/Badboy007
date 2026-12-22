@@ -60,6 +60,44 @@ test('provider model proxy continues to reject unsupported provider identifiers'
 });
 
 
+test('provider model proxy extracts verified capability tags when upstream metadata exists', async () => {
+  globalThis.fetch = async () => Response.json({
+    data: [
+      {
+        id: 'vision-tool-model',
+        architecture: { input_modalities: ['text', 'image'] },
+        supported_parameters: ['temperature', 'tools'],
+      },
+      {
+        id: 'plain-model',
+      },
+      {
+        id: 'cap-object-model',
+        capabilities: { vision: true, tools: false },
+      },
+    ],
+  });
+  try {
+    const response = await handleProviderModelsProxy(
+      new Request('https://worker.example/api/assistant/provider-models', {
+        method: 'POST',
+        headers: { 'X-Provider-Key': 'test-provider-key' },
+      }),
+      { providerId: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1' },
+    );
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      data: [
+        { id: 'cap-object-model', capabilities: ['vision'] },
+        { id: 'plain-model' },
+        { id: 'vision-tool-model', capabilities: ['text', 'vision', 'tool'] },
+      ],
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('additional providers accept Groq-compatible chat completion requests', async () => {
   const requested: Array<{ url: string; authorization: string | null }> = [];
   globalThis.fetch = async (input, init) => {

@@ -223,6 +223,72 @@ export async function handleProviderChatProxy(
   });
 }
 
+export type ModelCapability = "text" | "vision" | "tool";
+
+function hasWord(values: unknown, needles: readonly string[]): boolean {
+  if (!Array.isArray(values)) return false;
+  return values.some(
+    (item) => typeof item === "string" && needles.includes(item.trim().toLowerCase()),
+  );
+}
+
+function extractModelCapabilities(item: Record<string, unknown>): ModelCapability[] | null {
+  const tags = new Set<ModelCapability>();
+  let sawMetadata = false;
+
+  const architecture = isRecord(item.architecture) ? item.architecture : null;
+  if (architecture) {
+    if (Array.isArray(architecture.input_modalities)) {
+      sawMetadata = true;
+      if (hasWord(architecture.input_modalities, ["text"])) tags.add("text");
+      if (hasWord(architecture.input_modalities, ["image", "vision"])) tags.add("vision");
+    }
+    if (typeof architecture.modality === "string" && architecture.modality.trim()) {
+      sawMetadata = true;
+      const lower = architecture.modality.toLowerCase();
+      if (lower.includes("text")) tags.add("text");
+      if (lower.includes("image") || lower.includes("vision")) tags.add("vision");
+    }
+  }
+
+  for (const field of [item.input_modalities, item.modalities]) {
+    if (Array.isArray(field)) {
+      sawMetadata = true;
+      if (hasWord(field, ["text"])) tags.add("text");
+      if (hasWord(field, ["image", "vision"])) tags.add("vision");
+    }
+  }
+
+  if (Array.isArray(item.supported_parameters)) {
+    sawMetadata = true;
+    if (hasWord(item.supported_parameters, ["tools", "tool_choice", "function_calling", "functions"])) {
+      tags.add("tool");
+    }
+  }
+
+  if (isRecord(item.capabilities)) {
+    sawMetadata = true;
+    if (item.capabilities.vision === true || item.capabilities.image === true) tags.add("vision");
+    if (item.capabilities.tools === true || item.capabilities.tool_calling === true || item.capabilities.function_calling === true) {
+      tags.add("tool");
+    }
+    if (item.capabilities.text === true) tags.add("text");
+  }
+
+  if (typeof item.supports_vision === "boolean") {
+    sawMetadata = true;
+    if (item.supports_vision) tags.add("vision");
+  }
+  if (typeof item.supports_tools === "boolean") {
+    sawMetadata = true;
+    if (item.supports_tools) tags.add("tool");
+  }
+
+  if (!sawMetadata) return null;
+  if (tags.size === 0) tags.add("text");
+  return (["text", "vision", "tool"] as const).filter((tag) => tags.has(tag));
+}
+
 export async function handleProviderModelsProxy(
   request: Request,
   payload: unknown,
@@ -287,12 +353,19 @@ export async function handleProviderModelsProxy(
     });
   }
 
-  const ids = [...new Set(
-    result.data
-      .filter(isRecord)
-      .map((item) => item.id)
-      .filter((id): id is string => typeof id === "string" && /^[\w./:-]{1,200}$/.test(id)),
-  )].sort((a, b) => a.localeCompare(b)).slice(0, 500);
+  const byId = new Map<string, { id: string; capabilities?: ModelCapability[] }>();
+  for (const rawItem of result.data) {
+    if (!isRecord(rawItem)) continue;
+    const id = rawItem.id;
+    if (typeof id !== "string" || !/^[\w./:-]{1,200}$/.test(id)) continue;
+    if (byId.has(id)) continue;
+    const capabilities = extractModelCapabilities(rawItem);
+    byId.set(id, capabilities ? { id, capabilities } : { id });
+  }
 
-  return jsonResponse(200, { data: ids.map((id) => ({ id })) });
+  const entries = [...byId.values()]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .slice(0, 500);
+
+  return jsonResponse(200, { data: entries });
 }
