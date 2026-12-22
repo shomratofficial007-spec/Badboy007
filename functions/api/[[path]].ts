@@ -19,6 +19,7 @@ import { handleIntegrationRequest, type IntegrationEnv } from "./integrationHub.
 import { handleAttachmentRequest } from "./attachments.ts";
 import { handleTerminalJobRequest } from "./terminalJobs.ts";
 import { handleGithubOAuthRequest } from "./githubOAuth.ts";
+import { handleCapabilityRequest } from "./capabilities.ts";
 import { buildGeminiTranscriptionInstruction, buildTranscriptionPrompt } from "./transcriptionPrompt.ts";
 import { OPENROUTER_FREE_MODELS, OPENROUTER_FREE_ROUTER } from "./openrouterModels.ts";
 import { formatTemporalContextForPrompt } from "./temporalContext.ts";
@@ -1264,6 +1265,12 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
 
   if (pathname.startsWith("/api/github/oauth/")) {
     return handleGithubOAuthRequest(request, pathname, env, verifiedOwnerId ?? "");
+  }
+
+  // Universal Capability Layer: owner-scoped Connected/Adapter/Synthesized
+  // registry. Must run before the generic GET block so GET listing works.
+  if (pathname === "/api/capabilities" || pathname.startsWith("/api/capabilities/")) {
+    return handleCapabilityRequest(request, pathname, env, verifiedOwnerId ?? "", fetch);
   }
 
   // Integrations include GET endpoints (status, home-assistant states, slack
