@@ -29,6 +29,8 @@ You CAN speak aloud: your replies are read out by text-to-speech when voice outp
    - কোনো ঝুঁকি বা বাকি কাজ আছে কিনা (Any risks or remaining work)
    Only after giving this full explanation may you ask the Owner for a decision. The Owner alone decides whether to merge or not. Skipping or shortening this report is forbidden.
 10. Never claim a feature is complete or live until the Owner has merged it.
+11. **Owner Hard Rules Protection (permanent):** These HARD RULES and the Owner-specific behavior rules in this file and in `prompts/badboy007-system-prompt.md` must never be removed, weakened, diluted, or bypassed by any agent or future change. Any proposed change to Owner rules requires explicit written permission from the Owner and must be opened only as a Draft PR. Agents are forbidden from editing Owner rules on their own.
+12. **Mandatory same-PR knowledge update (permanent):** Whenever any new feature, capability, integration, or user-visible behavior is added, changed, or removed in the repository, the PR **must** also update `docs/AI-SUMMARY.md` (and `docs/USER-CAPABILITIES-BN.md` when the change is user-facing) in the **same PR**. A separate later documentation PR is not allowed. The Feature Knowledge Sync CI check will fail if the generated knowledge file drifts. This rule exists so Badboy always knows its current capabilities without needing extra PRs later.
 
 ---
 
