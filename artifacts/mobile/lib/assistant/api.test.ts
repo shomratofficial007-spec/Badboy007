@@ -760,7 +760,7 @@ test('streamAgenticReply runs every Agentic stage directly through Local OmniRou
   assert.ok(requests.every((request) => request.auth === 'Bearer local-key-test'));
   assert.ok(requests.every((request) => !request.body.provider));
   assert.ok(requests.every((request) => request.body.model === 'qwen-local'));
-  assert.equal(requests.some((request) => request.url.includes('worker.example')), false);
+  assert.equal(requests.some((request) => isWorkerRequestUrl(request.url)), false);
 });
 
 test('Local OmniRoute executes capability tools only through the authenticated read-only Worker bridge', async () => {
@@ -771,7 +771,7 @@ test('Local OmniRoute executes capability tools only through the authenticated r
   fetchHandler = async (input, init) => {
     const url = String(input);
     const headers = new Headers(init?.headers);
-    if (url.startsWith('https://worker.example/api/capabilities/chat/list')) {
+    if (isWorkerRequestUrl(url) && new URL(url).pathname === '/api/capabilities/chat/list') {
       assert.equal(headers.get('Authorization'), 'Bearer owner-token-test');
       workerRequests.push({ url, method: String(init?.method), auth: headers.get('Authorization'), body: undefined });
       return jsonResponse({
@@ -848,7 +848,7 @@ test('Local OmniRoute never executes capability tools when the plugin is disable
   let workerCalls = 0;
   fetchHandler = async (input, init) => {
     const url = String(input);
-    if (url.startsWith('https://worker.example')) {
+    if (isWorkerRequestUrl(url)) {
       workerCalls += 1;
       throw new Error('Unexpected Worker call for disabled plugin');
     }
@@ -871,6 +871,43 @@ test('Local OmniRoute never executes capability tools when the plugin is disable
   } as any, [], (chunk) => chunks.push(chunk), '', '', [], []);
   assert.equal(workerCalls, 0);
   assert.deepEqual(chunks, ['plain answer']);
+});
+
+test('Local OmniRoute reports an invalid capability bridge response as a tool error', async () => {
+  const { streamAgenticReply } = await apiPromise;
+  let localRound = 0;
+  fetchHandler = async (input, init) => {
+    const url = String(input);
+    if (url === 'https://worker.example/api/capabilities/chat/run') {
+      return jsonResponse({ unexpected: true });
+    }
+    assert.equal(url, 'http://127.0.0.1:8765/v1/chat/completions');
+    const body = JSON.parse(String(init?.body));
+    if (body.stream) {
+      return streamResponse([
+        'data: {"choices":[{"delta":{"content":"Recovered after invalid bridge result"}}]}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+    }
+    localRound += 1;
+    if (localRound === 1) {
+      return jsonResponse({ choices: [{ message: { content: '', tool_calls: [{ id: 'cap-run-bad', type: 'function', function: { name: 'capability_run', arguments: JSON.stringify({ capabilityId: 'cap-billing' }) } }] } }] });
+    }
+    const toolMessage = body.messages.find((item: any) => item.role === 'tool');
+    assert.match(String(toolMessage?.content ?? ''), /invalid result/);
+    return jsonResponse({ choices: [{ message: { content: 'Handled bridge error.' } }] });
+  };
+  const chunks: string[] = [];
+  await streamAgenticReply('Run the Billing capability', {
+    localOmniRouteEnabled: true,
+    localOmniRouteBaseUrl: 'http://127.0.0.1:8765/v1',
+    localOmniRouteModel: 'qwen-local',
+    localOmniRouteFallbackEnabled: false,
+    personality: 'helpful',
+    voiceLanguage: 'en-US',
+    developerMode: false,
+  } as any, [], (chunk) => chunks.push(chunk), '', '', ['capabilities'], []);
+  assert.deepEqual(chunks, ['Recovered after invalid bridge result']);
 });
 
 test('Local OmniRoute failure uses only the configured OpenRouter free backup and reports the reason', async () => {

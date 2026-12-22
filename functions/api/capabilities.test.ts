@@ -834,6 +834,53 @@ test("chat capability list paginates OpenAPI operations inside the 4,000-charact
   assert.equal(beyond.total, expectedOperationIds.length);
 });
 
+test("chat capability list compacts oversized single entries while preserving IDs", async () => {
+  const connectedDb = new MemoryDb();
+  const connected = await saveCapability(connectedDb, "owner-a", "Huge MCP", "connected", {
+    endpoint: "https://mcp.example.com/rpc",
+    tools: Array.from({ length: 40 }, (_, index) => ({
+      name: `tool_${String(index).padStart(2, "0")}_${"x".repeat(100)}`,
+    })),
+  });
+  const connectedPage = await listCapabilitiesForChatPage(connectedDb, "owner-a", 0);
+  assert.ok(JSON.stringify(connectedPage).length <= 4000);
+  const connectedPayload = connectedPage.untrustedData.split("\n").find((line) => line.startsWith("{"));
+  assert.ok(connectedPayload);
+  const connectedParsed = JSON.parse(connectedPayload) as {
+    capabilities: Array<{ id: string; tools: string[]; operations: Array<{ id: string }>; operationOffset: number; operationTotal: number; nextOperationOffset: number | null }>;
+  };
+  assert.equal(connectedParsed.capabilities.length, 1);
+  assert.equal(connectedParsed.capabilities[0].id, connected.capability_id);
+  assert.deepEqual(connectedParsed.capabilities[0].tools, []);
+  assert.deepEqual(connectedParsed.capabilities[0].operations, []);
+  assert.equal(connectedParsed.capabilities[0].operationOffset, 0);
+  assert.equal(connectedParsed.capabilities[0].operationTotal, 0);
+  assert.equal(connectedParsed.capabilities[0].nextOperationOffset, null);
+  assert.equal(connectedPage.nextOffset, null);
+  assert.equal(connectedPage.total, 1);
+
+  const adapterDb = new MemoryDb();
+  const spec = adapterSpecFromOpenApi({
+    openapi: "3.0.0",
+    info: { title: "Items API" },
+    servers: [{ url: "https://items.example.com" }],
+    paths: { "/items": { get: {} }, "/orders": { get: {} } },
+  }, "https://items.example.com/openapi.json");
+  await saveCapability(adapterDb, "owner-a", spec.name, "adapter", spec);
+  const compacted = await listCapabilitiesForChatPage(adapterDb, "owner-a", 0, 300);
+  const compactPayload = compacted.untrustedData.split("\n").find((line) => line.startsWith("{"));
+  assert.ok(compactPayload);
+  const compactParsed = JSON.parse(compactPayload) as {
+    capabilities: Array<{ operations: Array<{ id: string; inputs: unknown[] }>; operationTotal: number; nextOperationOffset: number | null }>;
+  };
+  assert.equal(compactParsed.capabilities.length, 1);
+  assert.equal(compactParsed.capabilities[0].operations.length, 1);
+  assert.equal(compactParsed.capabilities[0].operations[0].inputs.length, 0);
+  assert.equal(compactParsed.capabilities[0].operationTotal, 2);
+  assert.equal(compactParsed.capabilities[0].nextOperationOffset, 1);
+  assert.equal(compacted.nextOffset, 1);
+});
+
 test("chat capability list frames external metadata as untrusted data and warns on injection text", async () => {
   const db = new MemoryDb();
   const spec = {

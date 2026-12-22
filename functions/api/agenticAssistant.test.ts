@@ -1316,6 +1316,78 @@ test("Groq-only Server AI runs tool mode, invokes capability_list, and returns c
   }
 });
 
+test("agentic tool loop dispatches capability_run read-only and reports invalid arguments", async () => {
+  const capabilityRow = {
+    capability_id: "cap-hook",
+    owner_id: "owner-a",
+    name: "Hook poster",
+    source_type: "adapter",
+    spec: JSON.stringify({
+      name: "Hook poster",
+      description: "Post a webhook.",
+      inputs: [{ name: "url", type: "string", required: true }],
+      steps: [{ tool: "guarded_http_fetch", args: { urlTemplate: "https://example.com/hook", method: "POST" } }],
+    }),
+    status: "active",
+    created_at: "2026-12-20T00:00:00.000Z",
+    last_used_at: null,
+  };
+  const capabilityDb = {
+    prepare: (_sql: string) => {
+      const statement = {
+        bind(..._args: unknown[]) { return statement; },
+        all: async () => ({ results: [capabilityRow] }),
+        first: async () => capabilityRow,
+        run: async () => ({ success: true, meta: { changes: 0 } }),
+      };
+      return statement;
+    },
+  };
+  let toolArguments = "{}";
+  const toolResults: string[] = [];
+  globalThis.fetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body)) as { stream: boolean; messages: Array<{ role: string; content: unknown }> };
+    if (body.stream) return finalStream();
+    const toolMessage = body.messages.find((item) => item.role === "tool");
+    if (!toolMessage) {
+      return completion("", [{
+        id: "cap-run-1",
+        function: { name: "capability_run", arguments: toolArguments },
+      }]);
+    }
+    toolResults.push(String(toolMessage.content ?? ""));
+    return completion("Capability run checked.");
+  };
+  try {
+    const request = (env: Record<string, unknown>) => handleAgenticAssistantRequest(
+      agentRequest({ message: "Run the saved capability", mode: "tools", enabledPlugins: ["capabilities"] }),
+      { GROQ_API_KEY: "groq-key", ...env } as never,
+      "owner-a",
+    );
+
+    toolArguments = JSON.stringify({ capabilityId: "cap-hook", approved: true });
+    const invalid = await request({ AGENT_DB: capabilityDb });
+    assert.equal(invalid.status, 200);
+    await invalid.text();
+    assert.match(toolResults[0] ?? "", /accepts only capabilityId, operation and inputs/);
+
+    toolResults.length = 0;
+    toolArguments = JSON.stringify({ capabilityId: "cap-hook" });
+    const missingStorage = await request({});
+    assert.equal(missingStorage.status, 200);
+    await missingStorage.text();
+    assert.match(toolResults[0] ?? "", /Capability storage is unavailable/);
+
+    toolResults.length = 0;
+    const readOnlyRefusal = await request({ AGENT_DB: capabilityDb });
+    assert.equal(readOnlyRefusal.status, 200);
+    await readOnlyRefusal.text();
+    assert.match(toolResults[0] ?? "", /Owner & user approval/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("Groq-only Server AI runs multi-agent mode without an OpenRouter key", async () => {
   const calls: string[] = [];
   globalThis.fetch = async (input, init) => {
