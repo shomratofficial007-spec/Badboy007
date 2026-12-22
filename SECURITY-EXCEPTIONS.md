@@ -1,5 +1,22 @@
 # Security exception register
 
+## Active: plist <5.0.1 — GHSA-rwwr-mcmf-whxp
+
+- Status: **active exception, documented 2026-12-22.** Not introduced by this docs PR; `pnpm audit` on the existing lockfile reports it.
+- Advisory: high, vulnerable range `<5.0.1`. Patched in `plist >= 5.0.1`.
+- Dependency path: transitive Expo / React Native config tooling in `pnpm-lock.yaml` (not a direct Badboy dependency, not shipped as app source). Forcing `plist` 5.x under older Expo consumers without an upstream-compatible release risks breaking config/prebuild.
+- Review conclusion: keep the locked version until the parent package consumes `plist >= 5.0.1`. Any other `plist` advisory still fails Dependency Review.
+- Removal condition: delete this entry and the workflow allowlist entry as soon as the lockfile no longer resolves `plist < 5.0.1`.
+
+## Active: parse5 >=7.0.0 <8.1.1 — GHSA-wp8c-jm64-5g84
+
+- Status: **active exception, documented 2026-12-22.** Not introduced by this docs PR; `pnpm audit` on the existing lockfile reports it.
+- Advisory: high, vulnerable range `>=7.0.0 <8.1.1`. Patched in `parse5 >= 8.1.1`.
+- Dependency path: transitive HTML parser used by test/tooling packages in `pnpm-lock.yaml`. The app does not parse untrusted HTML with this copy. Forcing `parse5` 8.x under consumers pinned to 7.x without upstream compatibility proof risks breaking those tools.
+- Review conclusion: keep the locked version until the parent package consumes `parse5 >= 8.1.1`. Any other `parse5` advisory still fails Dependency Review.
+- Removal condition: delete this entry and the workflow allowlist entry as soon as the lockfile no longer resolves a vulnerable `parse5`.
+
+
 ## Active: tar 6.2.1 — 25 GitHub advisories (see workflow allowlist for exact IDs)
 
 - Status: **active exception, documented 2026-12-11. Enforcement gap as of 2026-12-13: the allowlist lived in `.github/workflows/required-validation.yml`, which was deleted in PR #205, and no workflow currently runs Dependency Review. Until it is restored (step 2 of `docs/CI-CHECK-PLAN.md`), this exception is documented but unenforced — do not treat it as an active gate.**

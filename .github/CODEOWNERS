@@ -14,3 +14,11 @@
 /.github/agents/badboy-maintainer.agent.md @shomratofficial007-spec
 /.github/workflows/ @shomratofficial007-spec
 /.github/scripts/ @shomratofficial007-spec
+
+# Owner rules & AI knowledge files — must never be changed without Owner approval
+/docs/AI-SUMMARY.md @shomratofficial007-spec
+/docs/USER-CAPABILITIES-BN.md @shomratofficial007-spec
+/docs/FEATURE-KNOWLEDGE.md @shomratofficial007-spec
+/prompts/ @shomratofficial007-spec
+/scripts/generate-feature-knowledge.mjs @shomratofficial007-spec
+/scripts/generate-identity-prompt.mjs @shomratofficial007-spec
