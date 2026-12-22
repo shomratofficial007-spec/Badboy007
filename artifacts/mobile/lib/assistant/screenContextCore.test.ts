@@ -78,6 +78,13 @@ test('preserves dates and ordinary text while redacting long numeric identifiers
   assert.match(result, /Reference: \[phone\/account number\]/);
 });
 
+test('phone/card redaction handles separator-heavy input without catastrophic matching', () => {
+  const separatorHeavy = `Number: 1234567890${' -'.repeat(2_500)} tail`;
+  const result = redactSensitiveScreenText(separatorHeavy);
+  assert.doesNotMatch(result, /1234567890/);
+  assert.match(result, /\[phone\/account number\]/);
+});
+
 test('removes control characters and bounds screen context', () => {
   const normalized = normalizeVisibleScreenText('A\u0000B\n' + 'x'.repeat(5_000));
   assert.ok(!normalized.includes('\u0000'));

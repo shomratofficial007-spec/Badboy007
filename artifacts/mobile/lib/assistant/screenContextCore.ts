@@ -1,7 +1,6 @@
 const EMAIL_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
 // One pass for 10+ digit identifiers so phone-like numbers never get
 // mislabeled as cards just because they fall in the 13-19 digit card range.
-const PHONE_OR_CARD_PATTERN = /\+?\d(?:[\s().-]{0,4}\d){9,}/g;
 const CARD_LIKE_SPAN_PATTERN = /^[\d -]+$/;
 const OTP_PATTERN = /\b(OTP|one[- ]time code|verification code|security code|2FA code)(?:\s*[:=]\s*|\s+)\d{4,8}\b/gi;
 const CVV_PATTERN = /\b(cvv|cvc|card security code)\s*[:=]\s*\d{3,4}\b/gi;
@@ -25,6 +24,60 @@ function isCardNumber(span: string): boolean {
   return !(digits.length === 13 && digits.startsWith('880'));
 }
 
+function redactPhoneAndCardNumbers(value: string): string {
+  const output: string[] = [];
+  let index = 0;
+  while (index < value.length) {
+    if (value[index] !== '+' && !/\d/.test(value[index])) {
+      output.push(value[index]);
+      index += 1;
+      continue;
+    }
+
+    let end = index;
+    if (value[index] === '+') {
+      end += 1;
+      if (end >= value.length || !/\d/.test(value[end])) {
+        output.push(value[index]);
+        index += 1;
+        continue;
+      }
+    }
+
+    let digits = 0;
+    while (end < value.length) {
+      if (!/\d/.test(value[end])) break;
+      digits += 1;
+      end += 1;
+    }
+
+    while (end < value.length && digits > 0) {
+      const separatorStart = end;
+      while (end < value.length && end - separatorStart < 4 && /[\s().-]/.test(value[end])) {
+        end += 1;
+      }
+      if (end === separatorStart || end >= value.length || !/\d/.test(value[end])) {
+        end = separatorStart;
+        break;
+      }
+      while (end < value.length && /\d/.test(value[end])) {
+        digits += 1;
+        end += 1;
+      }
+    }
+
+    if (digits >= 10) {
+      const span = value.slice(index, end);
+      output.push(isCardNumber(span) ? '[card number]' : '[phone/account number]');
+      index = end;
+    } else {
+      output.push(value[index]);
+      index += 1;
+    }
+  }
+  return output.join('');
+}
+
 export function redactSensitiveScreenText(value: string): string {
   if (typeof value !== 'string') return '';
   const preservedDates: string[] = [];
@@ -44,11 +97,12 @@ export function redactSensitiveScreenText(value: string): string {
     .replace(COOKIE_PATTERN, '$1[redacted]')
     .replace(URL_SECRET_PATTERN, '$1[redacted]')
     .replace(JWT_PATTERN, '[token]')
-    .replace(SECRET_TOKEN_PATTERN, '[secret token]')
-    .replace(PHONE_OR_CARD_PATTERN, (span) => (
-      isCardNumber(span) ? '[card number]' : '[phone/account number]'
-    ));
-  return redacted.replace(/__BADBOY_DATE_(\d+)__/g, (_placeholder, index: string) => preservedDates[Number(index)] ?? '');
+    .replace(SECRET_TOKEN_PATTERN, '[secret token]');
+  const withPhoneAndCardRedaction = redactPhoneAndCardNumbers(redacted);
+  return withPhoneAndCardRedaction.replace(
+    /__BADBOY_DATE_(\d+)__/g,
+    (_placeholder, index: string) => preservedDates[Number(index)] ?? '',
+  );
 }
 
 export const SCREEN_CONTEXT_PROMPT_PREFIX =

@@ -1401,22 +1401,23 @@ export default function ChatScreen() {
       setTranscribing(false);
       transcriptionInFlightRef.current = false;
       voiceTurnFinalizingRef.current = false;
-      if (stale) return;
-      const activeMode = voiceSessionModeRef.current;
-      if (
-        turnSubmitted &&
-        activeMode &&
-        voiceSessionActiveRef.current &&
-        shouldContinueVoiceSession(activeMode, settings.autoSubmitVoice)
-      ) {
-        await startVoiceCapture(activeMode);
-      } else {
-        if (activeMode) setVoiceSession(null);
-        // A completed turn that was not submitted (auto-submit off, busy, or a
-        // transcription failure) must not leave the microphone open and overwrite
-        // the draft. Return to wake-word standby instead.
-        voiceSessionActiveRef.current = true;
-        await resumeWakeWord();
+      if (!stale) {
+        const activeMode = voiceSessionModeRef.current;
+        if (
+          turnSubmitted &&
+          activeMode &&
+          voiceSessionActiveRef.current &&
+          shouldContinueVoiceSession(activeMode, settings.autoSubmitVoice)
+        ) {
+          await startVoiceCapture(activeMode);
+        } else {
+          if (activeMode) setVoiceSession(null);
+          // A completed turn that was not submitted (auto-submit off, busy, or a
+          // transcription failure) must not leave the microphone open and overwrite
+          // the draft. Return to wake-word standby instead.
+          voiceSessionActiveRef.current = true;
+          await resumeWakeWord();
+        }
       }
     }
   }, [audioRecorder, resumeWakeWord, retainVoiceRecordingForRetry, sendMessage, setVoiceSession, settings.autoSubmitVoice, settings.voiceInputEnabled, settings.voiceProcessingConsent, startVoiceCapture]);

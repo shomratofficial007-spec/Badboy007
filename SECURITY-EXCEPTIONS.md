@@ -19,7 +19,7 @@
 
 ## Active: tar 6.2.1 — 25 GitHub advisories (see workflow allowlist for exact IDs)
 
-- Status: **active exception, documented 2026-12-11. Enforcement gap as of 2026-12-13: the allowlist lived in `.github/workflows/required-validation.yml`, which was deleted in PR #205, and no workflow currently runs Dependency Review. Until it is restored (step 2 of `docs/CI-CHECK-PLAN.md`), this exception is documented but unenforced — do not treat it as an active gate.**
+- Status: **active exception, documented 2026-12-11; enforced by `.github/workflows/required-checks.yml`.**
 - Dependency path: `nodejs-mobile-react-native → nodejs-mobile-gyp@0.4.0 → make-fetch-happen@13.0.1 → cacache@18.0.4 → tar@6.2.1` (see `pnpm-lock.yaml`). This is **build-time tooling only**: it fetches/extracts Node-gyp resources on developer/CI machines during the native build. It is not shipped in the APK — the APK carries `libnode.so` plus the app JS bundle, and `badboy-terminal.js` uses Node builtins only.
 - Severity: critical/high/moderate advisories with vulnerable ranges up to `<8.0.2`. A fix requires a `cacache`/`nodejs-mobile-gyp` release that consumes `tar >= 8.0.2` (or a `nodejs-mobile-react-native` upgrade carrying one); forcing `tar` 8.x under `cacache` 18.x without upstream compatibility proof risks breaking native builds.
 - Review conclusion: keep the locked version until upstream ships the compatible upgrade; re-check on every dependency update. Any other advisory — including future `tar` advisories beyond the allowlisted IDs — still fails Dependency Review.
@@ -27,7 +27,7 @@
 
 ## Active: css-what 6.2.2 — GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff
 
-- Status: **active exception, documented 2026-12-10. Enforcement gap as of 2026-12-13: no workflow currently runs Dependency Review, so these three advisories are documented but unenforced — see `docs/CI-CHECK-PLAN.md` §3.1.**
+- Status: **active exception, documented 2026-12-10; enforced by `.github/workflows/required-checks.yml`.**
 - Dependency path: `react-native-svg → css-select@5.2.2 → css-what@6.2.2` (see `pnpm-lock.yaml`). `css-what` parses CSS selectors internally; the app does not feed remote or user-supplied selector strings to it.
 - Severity: moderate, vulnerable ranges `<8.1.0`. A fix requires an upstream `css-select` release that consumes `css-what >= 8.1.0` (or a `react-native-svg` upgrade carrying one); forcing `css-what` 8.x under `css-select` 5.x without upstream compatibility proof risks runtime breakage.
 - Review conclusion: keep the locked versions until upstream ships the compatible upgrade; re-check on every dependency update. Any other advisory — including future `css-what` advisories beyond the three IDs above — still fails Dependency Review.
@@ -39,7 +39,25 @@
 - Advisory: critical, affects `vite >=7.0.0 <7.3.8`; patched in `vite@7.3.8`.
 - Dependency path: build/test tooling — catalog `vite` used by `artifacts/mockup-sandbox` (along with its `@tailwindcss/vite` / `@vitejs/plugin-react` peers), plus the root `vitest` toolchain (peer/dependency resolution). Not shipped in the APK or Worker bundle.
 - Fix: catalog specifier bumped to `^7.3.8` (workspace importers keep `specifier: 'catalog:'` in the lockfile) and a scoped `vitest>vite: "^7.3.8"` override added to `package.json` and `pnpm-workspace.yaml` so the transitive `vitest` resolution cannot stay on 7.3.7; `pnpm-lock.yaml` resolves every `vite` entry to 7.3.8.
-- Verification: `pnpm audit --json` reports only the 25 allowlisted `tar` advisories and 3 allowlisted `css-what` advisories; the `vite` advisory is gone.
+- Verification: `pnpm audit --json` reports only the documented `tar`, `css-what`, `plist`, and `parse5` advisories; the `vite` advisory is gone.
+
+## Active: plist 3.1.1 — GHSA-rwwr-mcmf-whxp
+
+- Status: **reviewed and documented 2026-12-22; exact advisory is allowlisted in `.github/workflows/required-checks.yml`.**
+- Advisory: high severity uncontrolled recursion in the binary property-list parser; fixed in `plist@5.0.1`.
+- Dependency path: `expo → @expo/config-plugins@57.0.10 → xcode@3.0.1 → simple-plist@1.3.1 → plist@3.1.1` (see `pnpm-lock.yaml`). This is Expo build/configuration tooling, not a mobile or Worker runtime dependency.
+- Exposure review: the vulnerable parser is reachable only when local/CI build tooling parses a binary plist. The application does not pass user or network input to it; CI audit/build jobs receive no production credentials. The input-controlled DoS risk is limited to repository build inputs and CI availability.
+- Review conclusion: do not force `plist@5` under `simple-plist@1` without upstream compatibility evidence; the major-version change could break Expo/Xcode project parsing. Keep this exact advisory blocked from neither review nor visibility: only this GHSA is allowlisted, and all other `plist` advisories fail.
+- Removal condition: remove the exception and allowlist entry when Expo's locked `simple-plist`/`xcode` dependency path resolves `plist >=5.0.1`, then verify Expo prebuild and Android builds.
+
+## Active: parse5 7.3.0 — GHSA-wp8c-jm64-5g84
+
+- Status: **reviewed and documented 2026-12-22; exact advisory is allowlisted in `.github/workflows/required-checks.yml`.**
+- Advisory: high severity uncaught exception from malformed low-surrogate pairs; fixed in `parse5@8.1.1`.
+- Dependency path: `vitest → jsdom@20.0.3 → parse5@7.3.0` (see `pnpm-lock.yaml`). This is a development/test-only dependency, not shipped in the mobile app or Worker.
+- Exposure review: the parser is exercised only by local/CI test DOM handling; production app and Worker do not parse user/network HTML through `parse5`. The affected input is repository-controlled test input, and CI jobs have no production credentials.
+- Review conclusion: upgrading `jsdom`/its test harness or forcing a major `parse5` version is outside this focused fix; retain the exact advisory as a documented exception and keep every other `parse5` advisory blocking.
+- Removal condition: remove this exception and allowlist entry when the locked `jsdom` path resolves `parse5 >=8.1.1`, then rerun the mobile tests.
 
 ## Historical: GHSA-gcqx-w48m-w2h4 — deepmerge 4.3.1
 
