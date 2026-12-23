@@ -142,7 +142,7 @@ describe('ProviderManagerSection', () => {
     await fireEvent(view.getByLabelText('Select / Add Provider'), 'valueChange', true);
 
     expect(view.getByRole('button', { name: 'Groq' })).toBeOnTheScreen();
-    expect(view.getByRole('button', { name: 'OpenRouter' })).toBeOnTheScreen();
+    expect(view.queryByRole('button', { name: 'OpenRouter' })).toBeNull();
     expect(view.getByRole('button', { name: 'Google Gemini' })).toBeOnTheScreen();
     expect(view.getByRole('button', { name: 'Custom / Proxy' })).toBeOnTheScreen();
     expect(view.queryByRole('button', { name: 'Server AI' })).toBeNull();
@@ -181,18 +181,18 @@ describe('ProviderManagerSection', () => {
   it('auto-loads saved provider models and restores silent Server AI when toggled OFF', async () => {
     mockSettings = {
       ...mockSettings,
-      aiProvider: 'openrouter',
-      aiBaseUrl: 'https://openrouter.ai/api/v1',
+      aiProvider: 'groq',
+      aiBaseUrl: 'https://api.groq.com/openai/v1',
       aiModel: 'qwen/qwen3.8-27b',
     };
-    mockGetProviderApiKey.mockResolvedValue('or-saved-key');
+    mockGetProviderApiKey.mockResolvedValue('gsk-saved-key');
 
     const view = await render(<ProviderManagerSection />);
     await waitFor(() => {
       expect(mockFetchProviderModelEntries).toHaveBeenCalledWith(
-        'https://openrouter.ai/api/v1',
-        'or-saved-key',
-        'openrouter',
+        'https://api.groq.com/openai/v1',
+        'gsk-saved-key',
+        'groq',
       );
       expect(view.getByText('qwen/qwen3.8-27b')).toBeOnTheScreen();
     });

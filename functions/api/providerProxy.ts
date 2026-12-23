@@ -1,10 +1,9 @@
-type ProviderId = "groq" | "gemini" | "together" | "cerebras" | "sambanova" | "mistral" | "cloudflare" | "cohere" | "nvidia" | "custom";
 import {
   isBannedProviderModelId,
   isValidProviderModelId,
 } from "./providerModelPolicy.ts";
 
-type ProviderId = "groq" | "openrouter" | "gemini" | "together" | "cerebras" | "sambanova" | "mistral" | "cloudflare" | "cohere" | "nvidia" | "custom";
+type ProviderId = "groq" | "gemini" | "together" | "cerebras" | "sambanova" | "mistral" | "cloudflare" | "cohere" | "nvidia" | "custom";
 type ChatRole = "system" | "user" | "assistant";
 
 type ChatMessage = {

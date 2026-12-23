@@ -58,9 +58,6 @@ describe('SettingsAiSection', () => {
       />,
     );
 
-    expect(view.getByText('Server AI')).toBeOnTheScreen();
-    expect(view.getByText('badboy-fast')).toBeOnTheScreen();
-    expect(view.getByText('groq · fallback-model')).toBeOnTheScreen();
     expect(view.getByText('Badboy')).toBeOnTheScreen();
     expect(view.getByText('Badboy007')).toBeOnTheScreen();
     expect(view.queryByText('Server AI')).toBeNull();
@@ -100,14 +97,11 @@ describe('SettingsAiSection', () => {
       />,
     );
 
-    expect(view.getByText('groq')).toBeOnTheScreen();
-    expect(view.getByText('Model not selected')).toBeOnTheScreen();
-    expect(view.getByText('Disabled')).toBeOnTheScreen();
     expect(view.getByText('Badboy')).toBeOnTheScreen();
     expect(view.getByText('Badboy007')).toBeOnTheScreen();
     expect(view.queryByText('openrouter')).toBeNull();
+    expect(view.queryByText('groq')).toBeNull();
     expect(view.queryByText('Model not selected')).toBeNull();
-    expect(view.queryByText('Disabled')).toBeNull();
     expect(view.getByText('Online AI: Disabled')).toBeOnTheScreen();
     expect(view.getByText(/টাস্ক স্ট্যাটাস: PERMISSION_PENDING \(42ms\)/)).toBeOnTheScreen();
     expect(view.getByText('plan ready')).toBeOnTheScreen();
