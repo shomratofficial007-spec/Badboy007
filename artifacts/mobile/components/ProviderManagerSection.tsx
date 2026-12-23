@@ -73,6 +73,7 @@ export function ProviderManagerSection() {
   const [error, setError] = useState('');
   const requestIdRef = useRef(0);
   const routingVersionRef = useRef(0);
+  const storedKeyPresenceVersionRef = useRef(0);
 
   const selectedModel = settings.aiProvider === selectedProvider ? settings.aiModel : '';
   const normalizedCurrentBaseUrl = (() => {
@@ -137,6 +138,25 @@ export function ProviderManagerSection() {
     }
   }, [enabled, settings.aiProvider, settings.localOmniRouteEnabled, updateSettings]);
 
+  // Track whether this provider has any stored credential, even one bound to a
+  // different endpoint, so Remove stays reachable for stale or mismatched keys.
+  useEffect(() => {
+    const version = ++storedKeyPresenceVersionRef.current;
+    if (!enabled) {
+      setHasStoredKey(false);
+      return;
+    }
+    setHasStoredKey(false);
+    void hasStoredProviderApiKey(selectedProvider)
+      .then((hasStored) => {
+        if (storedKeyPresenceVersionRef.current !== version) return;
+        setHasStoredKey((current) => current || hasStored);
+      })
+      .catch(() => {
+        /* keep any key presence already confirmed by a lookup or save */
+      });
+  }, [enabled, selectedProvider]);
+
   // Whenever the picker is open and provider changes, check SecureStore and auto-load models.
   useEffect(() => {
     if (!enabled) return;
@@ -152,27 +172,25 @@ export function ProviderManagerSection() {
     setModels([]);
     setModelsSource(null);
     setError('');
-    setHasStoredKey(false);
+    setKeyConfigured(false);
 
     const requestId = ++requestIdRef.current;
     let active = true;
-    void Promise.all([
-      getProviderApiKey(selectedProvider, nextBaseUrl),
-      hasStoredProviderApiKey(selectedProvider),
-    ])
-      .then(([storedKey, hasStored]) => {
+    void getProviderApiKey(selectedProvider, nextBaseUrl)
+      .then((storedKey) => {
         if (!active || requestIdRef.current !== requestId) return;
         const hasKey = Boolean(storedKey);
         setKeyConfigured(hasKey);
-        setHasStoredKey(hasStored || hasKey);
-        if (storedKey && nextBaseUrl.trim()) {
-          void loadModelsFor(selectedProvider, nextBaseUrl, storedKey);
+        if (storedKey) {
+          setHasStoredKey(true);
+          if (nextBaseUrl.trim()) {
+            void loadModelsFor(selectedProvider, nextBaseUrl, storedKey);
+          }
         }
       })
       .catch(() => {
         if (active && requestIdRef.current === requestId) {
           setKeyConfigured(false);
-          setHasStoredKey(false);
         }
       });
 
@@ -191,11 +209,36 @@ export function ProviderManagerSection() {
     setModelsSource(null);
     setLoadingModels(false);
     setError('');
+    setKeyConfigured(false);
+
+    let normalizedUrl: string;
+    try {
+      normalizedUrl = normalizeProviderBaseUrl(value);
+    } catch {
+      return;
+    }
+    const providerId = selectedProvider;
+    const requestId = requestIdRef.current;
+    void getProviderApiKey(providerId, normalizedUrl)
+      .then((storedKey) => {
+        if (requestIdRef.current !== requestId) return;
+        const hasKey = Boolean(storedKey);
+        setKeyConfigured(hasKey);
+        if (!storedKey) return;
+        setHasStoredKey(true);
+        void loadModelsFor(providerId, normalizedUrl, storedKey);
+      })
+      .catch(() => {
+        if (requestIdRef.current === requestId) {
+          setKeyConfigured(false);
+        }
+      });
   };
 
   const handleToggle = (next: boolean) => {
     requestIdRef.current += 1;
     routingVersionRef.current += 1;
+    storedKeyPresenceVersionRef.current += 1;
     setEnabled(next);
     setKeyDraft('');
     setManualModelId('');
@@ -220,6 +263,8 @@ export function ProviderManagerSection() {
     if (id === selectedProvider) return;
     requestIdRef.current += 1;
     routingVersionRef.current += 1;
+    storedKeyPresenceVersionRef.current += 1;
+    setHasStoredKey(false);
     setSelectedProvider(id);
   };
 
@@ -240,6 +285,7 @@ export function ProviderManagerSection() {
     try {
       await saveProviderApiKey(providerId, cleanKey, normalizedUrl);
       if (routingVersionRef.current !== routingVersion) return;
+      storedKeyPresenceVersionRef.current += 1;
       setKeyConfigured(true);
       setHasStoredKey(true);
       setKeyDraft('');
@@ -257,6 +303,7 @@ export function ProviderManagerSection() {
     routingVersionRef.current += 1;
     try {
       await deleteProviderApiKey(selectedProvider);
+      storedKeyPresenceVersionRef.current += 1;
       setKeyConfigured(false);
       setHasStoredKey(false);
       setKeyDraft('');
@@ -554,14 +601,14 @@ export function ProviderManagerSection() {
             </View>
           </View>
 
-          {keyConfigured || loadingModels || visibleModels.length > 0 ? (
+          {keyConfigured || loadingModels || visibleModels.length > 0 || (hasStoredKey && Boolean(normalizedCurrentBaseUrl)) ? (
             <View style={{ gap: 8 }}>
               <View style={styles.modelsHeader}>
                 <Text style={[styles.label, { color: colors.foreground }]}>Models</Text>
-                {keyConfigured ? (
+                {normalizedCurrentBaseUrl && (keyConfigured || hasStoredKey) ? (
                   <Pressable
                     onPress={() => void handleRefreshModels()}
-                    disabled={loadingModels || !baseUrl.trim()}
+                    disabled={loadingModels || !normalizedCurrentBaseUrl}
                     accessibilityRole="button"
                     accessibilityLabel="Refresh models"
                     style={styles.refreshBtn}

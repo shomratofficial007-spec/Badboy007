@@ -290,8 +290,9 @@ test('legacy raw keys and markers migrate atomically and stale markers cannot ov
   failNextSecureDelete = 'marker cleanup failed';
   await saveProviderApiKey('groq', 'new-proxy-key', 'https://new-proxy.example.com/v1');
   assert.equal(secureValues.has('badboy-ai-provider-base-v1-groq'), true);
-  assert.equal(await getProviderApiKey('groq', 'https://old-proxy.example.com/v1'), null);
+  assert.equal(await getProviderApiKey('groq', 'https://old-proxy.example.com/v1'), 'legacy-proxy-key');
   assert.equal(await getProviderApiKey('groq', 'https://new-proxy.example.com/v1'), 'new-proxy-key');
+  assert.equal(await getProviderApiKey('groq', 'https://other-proxy.example.com/v1'), null);
   assert.equal(await getProviderApiKey('groq'), null);
 
   // A later delete removes the record and then clears the stale marker
@@ -299,6 +300,59 @@ test('legacy raw keys and markers migrate atomically and stale markers cannot ov
   await deleteProviderApiKey('groq');
   assert.equal(await getProviderApiKey('groq', 'https://new-proxy.example.com/v1'), null);
   assert.equal(secureValues.has('badboy-ai-provider-base-v1-groq'), false);
+});
+
+test('saving a key for a new endpoint keeps the active endpoint key available', async () => {
+  const {
+    saveProviderApiKey,
+    getProviderApiKey,
+    hasStoredProviderApiKey,
+    deleteProviderApiKey,
+  } = await providerSettingsPromise;
+  secureStoreAvailable = true;
+  secureValues.clear();
+
+  await saveProviderApiKey('custom', 'proxy-one-key', 'https://proxy-one.example.com/v1');
+  await saveProviderApiKey('custom', 'proxy-two-key', 'https://proxy-two.example.com/v1');
+  assert.equal(await getProviderApiKey('custom', 'https://proxy-one.example.com/v1'), 'proxy-one-key');
+  assert.equal(await getProviderApiKey('custom', 'https://proxy-two.example.com/v1'), 'proxy-two-key');
+  assert.equal(await getProviderApiKey('custom'), null);
+  assert.equal(await hasStoredProviderApiKey('custom'), true);
+
+  // Rotating one endpoint only replaces that endpoint's key.
+  await saveProviderApiKey('custom', 'proxy-two-rotated', 'https://proxy-two.example.com/v1');
+  assert.equal(await getProviderApiKey('custom', 'https://proxy-one.example.com/v1'), 'proxy-one-key');
+  assert.equal(await getProviderApiKey('custom', 'https://proxy-two.example.com/v1'), 'proxy-two-rotated');
+
+  await deleteProviderApiKey('custom');
+  assert.equal(await getProviderApiKey('custom', 'https://proxy-one.example.com/v1'), null);
+  assert.equal(await getProviderApiKey('custom', 'https://proxy-two.example.com/v1'), null);
+});
+
+test('single-record v2 credentials stay readable and are preserved when another endpoint is saved', async () => {
+  const {
+    saveProviderApiKey,
+    getProviderApiKey,
+    hasStoredProviderApiKey,
+    deleteProviderApiKey,
+  } = await providerSettingsPromise;
+  secureStoreAvailable = true;
+  secureValues.clear();
+  secureValues.set(
+    'badboy-ai-provider-key-v1-custom',
+    'bbcred:v2:' + JSON.stringify({
+      apiKey: 'recorded-proxy-key',
+      baseUrl: 'https://proxy-one.example.com/v1',
+    }),
+  );
+  assert.equal(await getProviderApiKey('custom', 'https://proxy-one.example.com/v1'), 'recorded-proxy-key');
+  assert.equal(await getProviderApiKey('custom', 'https://proxy-two.example.com/v1'), null);
+
+  await saveProviderApiKey('custom', 'proxy-two-key', 'https://proxy-two.example.com/v1');
+  assert.equal(await getProviderApiKey('custom', 'https://proxy-one.example.com/v1'), 'recorded-proxy-key');
+  assert.equal(await getProviderApiKey('custom', 'https://proxy-two.example.com/v1'), 'proxy-two-key');
+  assert.equal(await hasStoredProviderApiKey('custom'), true);
+  await deleteProviderApiKey('custom');
 });
 
 test('provider key presence check reports stored credentials independent of endpoint matching', async () => {
@@ -335,6 +389,10 @@ test('malformed credential records and legacy markers fail closed', async () => 
   assert.equal(await getProviderApiKey('groq'), null);
 
   secureValues.set('badboy-ai-provider-key-v1-groq', 'bbcred:v2:{"apiKey":"record-key","baseUrl":"http://insecure.example.com"}');
+  assert.equal(await getProviderApiKey('groq', 'https://api.groq.com/openai/v1'), null);
+  secureValues.set('badboy-ai-provider-key-v1-groq', 'bbcred:v3:{"credentials":[]}');
+  assert.equal(await getProviderApiKey('groq', 'https://api.groq.com/openai/v1'), null);
+  secureValues.set('badboy-ai-provider-key-v1-groq', 'bbcred:v3:{"credentials":[{"apiKey":"record-key","baseUrl":"http://insecure.example.com"}]}');
   assert.equal(await getProviderApiKey('groq', 'https://api.groq.com/openai/v1'), null);
 
   secureValues.set('badboy-ai-provider-key-v1-groq', 'legacy-key');

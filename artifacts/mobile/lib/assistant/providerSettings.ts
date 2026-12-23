@@ -34,7 +34,10 @@ export const AI_PROVIDER_PRESETS: AIProviderPreset[] = [
   { id: 'custom', label: 'Custom / Proxy', baseUrl: '' },
 ];
 
-const PROVIDER_CREDENTIAL_RECORD_PREFIX = 'bbcred:v2:';
+const PROVIDER_CREDENTIAL_RECORD_PREFIX = 'bbcred:v3:';
+const PROVIDER_LEGACY_CREDENTIAL_RECORD_PREFIX = 'bbcred:v2:';
+const PROVIDER_CREDENTIAL_RECORD_MARKER = 'bbcred:';
+const MAX_STORED_PROVIDER_CREDENTIALS = 8;
 const PROVIDER_LEGACY_BASE_KEY_PREFIX = 'badboy-ai-provider-base-v1-';
 const providerLegacyBaseKey = (providerId: AIProviderId) => PROVIDER_LEGACY_BASE_KEY_PREFIX + providerId;
 
@@ -43,22 +46,48 @@ interface StoredProviderCredential {
   baseUrl: string | null;
 }
 
-function serializeProviderCredential(apiKey: string, baseUrl: string | null): string {
-  return PROVIDER_CREDENTIAL_RECORD_PREFIX + JSON.stringify({ apiKey, baseUrl });
-}
-
-function parseStoredProviderCredential(value: string): StoredProviderCredential | null {
-  if (!value.startsWith(PROVIDER_CREDENTIAL_RECORD_PREFIX)) return null;
+function parseCredentialEntry(value: unknown): StoredProviderCredential | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const candidate = value as { apiKey?: unknown; baseUrl?: unknown };
+  if (typeof candidate.apiKey !== 'string' || !candidate.apiKey.trim()) return null;
+  if (candidate.baseUrl !== null && typeof candidate.baseUrl !== 'string') return null;
   try {
-    const parsed = JSON.parse(value.slice(PROVIDER_CREDENTIAL_RECORD_PREFIX.length)) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    const candidate = parsed as { apiKey?: unknown; baseUrl?: unknown };
-    if (typeof candidate.apiKey !== 'string' || !candidate.apiKey.trim()) return null;
-    if (candidate.baseUrl !== null && typeof candidate.baseUrl !== 'string') return null;
     return {
       apiKey: normalizeProviderApiKey(candidate.apiKey),
       baseUrl: candidate.baseUrl === null ? null : normalizeProviderBaseUrl(candidate.baseUrl),
     };
+  } catch {
+    return null;
+  }
+}
+
+function serializeProviderCredentials(credentials: StoredProviderCredential[]): string {
+  return PROVIDER_CREDENTIAL_RECORD_PREFIX + JSON.stringify({ credentials });
+}
+
+function parseStoredCredentialRecord(value: string): StoredProviderCredential[] | null {
+  if (value.startsWith(PROVIDER_LEGACY_CREDENTIAL_RECORD_PREFIX)) {
+    try {
+      const parsed = JSON.parse(value.slice(PROVIDER_LEGACY_CREDENTIAL_RECORD_PREFIX.length)) as unknown;
+      const credential = parseCredentialEntry(parsed);
+      return credential ? [credential] : null;
+    } catch {
+      return null;
+    }
+  }
+  if (!value.startsWith(PROVIDER_CREDENTIAL_RECORD_PREFIX)) return null;
+  try {
+    const parsed = JSON.parse(value.slice(PROVIDER_CREDENTIAL_RECORD_PREFIX.length)) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const list = (parsed as { credentials?: unknown }).credentials;
+    if (!Array.isArray(list) || list.length === 0) return null;
+    const credentials: StoredProviderCredential[] = [];
+    for (const item of list) {
+      const credential = parseCredentialEntry(item);
+      if (!credential) return null;
+      credentials.push(credential);
+    }
+    return credentials;
   } catch {
     return null;
   }
@@ -103,13 +132,48 @@ function credentialMatchesEndpoint(
   return officialProviderBaseUrl(providerId) === normalizedExpectedBaseUrl ? credential.apiKey : null;
 }
 
+async function readLegacyCredential(
+  providerId: AIProviderId,
+  stored: string,
+): Promise<StoredProviderCredential | null> {
+  const marker = await SecureStore.getItemAsync(providerLegacyBaseKey(providerId));
+  let boundBaseUrl: string | null = null;
+  if (marker?.trim()) {
+    try {
+      boundBaseUrl = normalizeProviderBaseUrl(marker);
+    } catch {
+      return null;
+    }
+  }
+  try {
+    return { apiKey: normalizeProviderApiKey(stored), baseUrl: boundBaseUrl };
+  } catch {
+    return null;
+  }
+}
+
+async function readStoredCredentials(providerId: AIProviderId): Promise<StoredProviderCredential[] | null> {
+  const stored = await SecureStore.getItemAsync(providerApiKeyStorageName(providerId));
+  if (!stored) return null;
+  if (stored.startsWith(PROVIDER_CREDENTIAL_RECORD_MARKER)) {
+    return parseStoredCredentialRecord(stored);
+  }
+  // Legacy raw-key layout: the key and the optional endpoint marker were
+  // written as separate SecureStore items. Keep reading it so upgrades do
+  // not lose saved keys, and fail closed if the marker cannot be read.
+  const legacy = await readLegacyCredential(providerId, stored);
+  return legacy ? [legacy] : null;
+}
+
 /**
  * Save a provider key and, when given, the exact HTTPS endpoint the key was
- * entered for. Key and endpoint are stored in one SecureStore record so a
- * failed write can never pair a new key with an old proxy marker. Callers
- * that send the key to a known upstream host pass that host back to
- * getProviderApiKey so a key saved for one endpoint is never forwarded to a
- * different origin.
+ * entered for. Credentials for other endpoints of the same provider are kept
+ * in the same SecureStore record so saving a new proxy URL never removes the
+ * key the active chat route still uses. The whole record is written in one
+ * operation, so a failed write can never pair a new key with an old proxy
+ * marker. Callers that send the key to a known upstream host pass that host
+ * back to getProviderApiKey so a key saved for one endpoint is never
+ * forwarded to a different origin.
  */
 export async function saveProviderApiKey(
   providerId: AIProviderId,
@@ -124,16 +188,27 @@ export async function saveProviderApiKey(
   if (!(await SecureStore.isAvailableAsync())) {
     throw new Error('এই ডিভাইসে Secure Storage পাওয়া যাচ্ছে না; API Key সংরক্ষণ করা হয়নি।');
   }
-  // Single atomic record write: if this fails, the previous key+endpoint pair
-  // (or legacy key and marker) stays untouched and internally consistent.
+  const existing = (await readStoredCredentials(providerId)) ?? [];
+  const officialBaseUrl = normalizedBaseUrl ? officialProviderBaseUrl(providerId) : null;
+  const retained = existing.filter((credential) => {
+    if (credential.baseUrl === normalizedBaseUrl) return false;
+    if (normalizedBaseUrl && officialBaseUrl === normalizedBaseUrl && credential.baseUrl === null) {
+      return false;
+    }
+    return true;
+  });
+  retained.push({ apiKey: cleanApiKey, baseUrl: normalizedBaseUrl });
+  const credentials = retained.slice(-MAX_STORED_PROVIDER_CREDENTIALS);
+  // Single atomic record write: if this fails, the previous credentials (or
+  // legacy key and marker) stay untouched and internally consistent.
   await SecureStore.setItemAsync(
     providerApiKeyStorageName(providerId),
-    serializeProviderCredential(cleanApiKey, normalizedBaseUrl),
+    serializeProviderCredentials(credentials),
   );
   try {
     await SecureStore.deleteItemAsync(providerLegacyBaseKey(providerId));
   } catch {
-    /* record carries its own endpoint; a stale legacy marker is ignored */
+    /* record carries its own endpoints; a stale legacy marker is ignored */
   }
 }
 
@@ -143,29 +218,13 @@ export async function getProviderApiKey(
 ): Promise<string | null> {
   try {
     if (!(await SecureStore.isAvailableAsync())) return null;
-    const stored = await SecureStore.getItemAsync(providerApiKeyStorageName(providerId));
-    if (!stored) return null;
-    let credential: StoredProviderCredential;
-    if (stored.startsWith(PROVIDER_CREDENTIAL_RECORD_PREFIX)) {
-      const parsedRecord = parseStoredProviderCredential(stored);
-      if (!parsedRecord) return null;
-      credential = parsedRecord;
-    } else {
-      // Legacy raw-key layout: the key and the optional endpoint marker were
-      // written as separate SecureStore items. Keep reading it so upgrades do
-      // not lose saved keys, and fail closed if the marker cannot be read.
-      const marker = await SecureStore.getItemAsync(providerLegacyBaseKey(providerId));
-      let boundBaseUrl: string | null = null;
-      if (marker?.trim()) {
-        try {
-          boundBaseUrl = normalizeProviderBaseUrl(marker);
-        } catch {
-          return null;
-        }
-      }
-      credential = { apiKey: normalizeProviderApiKey(stored), baseUrl: boundBaseUrl };
+    const credentials = await readStoredCredentials(providerId);
+    if (!credentials) return null;
+    for (let index = credentials.length - 1; index >= 0; index -= 1) {
+      const apiKey = credentialMatchesEndpoint(providerId, credentials[index], expectedBaseUrl);
+      if (apiKey) return apiKey;
     }
-    return credentialMatchesEndpoint(providerId, credential, expectedBaseUrl);
+    return null;
   } catch {
     return null;
   }

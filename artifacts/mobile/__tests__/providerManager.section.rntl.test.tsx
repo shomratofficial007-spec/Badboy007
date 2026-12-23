@@ -114,6 +114,8 @@ describe('ProviderManagerSection', () => {
     };
     mockGetProviderApiKey.mockResolvedValue(null);
     mockHasStoredProviderApiKey.mockResolvedValue(false);
+    mockSaveProviderApiKey.mockResolvedValue(undefined);
+    mockDeleteProviderApiKey.mockResolvedValue(undefined);
     mockFetchProviderModelEntries.mockResolvedValue([
       { id: 'qwen/qwen3.8-27b', capabilities: ['text', 'tool'] },
       { id: 'llama-3.2-vision', capabilities: ['text', 'vision'] },
@@ -535,5 +537,91 @@ describe('ProviderManagerSection', () => {
 
     expect(mockUpdateSettings).not.toHaveBeenCalled();
     expect(Alert.alert).not.toHaveBeenCalled();
+  });
+
+  it('keeps the active endpoint key and chat route when saving a key for another endpoint', async () => {
+    mockSettings = {
+      ...mockSettings,
+      aiProvider: 'custom',
+      aiBaseUrl: 'https://proxy-one.example.com/v1',
+      aiModel: 'model-a',
+    };
+    const storedKeys = new Map<string, string>([
+      ['https://proxy-one.example.com/v1', 'proxy-one-key'],
+    ]);
+    mockGetProviderApiKey.mockImplementation(async (_providerId: string, expectedBaseUrl?: string) => (
+      expectedBaseUrl ? storedKeys.get(expectedBaseUrl) ?? null : null
+    ));
+    mockHasStoredProviderApiKey.mockResolvedValue(true);
+    mockSaveProviderApiKey.mockImplementation(async (_providerId: string, key: string, baseUrl?: string) => {
+      if (baseUrl) storedKeys.set(baseUrl, key);
+    });
+    mockFetchProviderModelEntries.mockImplementation(async (baseUrl: string) => (
+      baseUrl.includes('proxy-two')
+        ? [{ id: 'model-b', capabilities: ['text'] }]
+        : [{ id: 'model-a', capabilities: ['text'] }]
+    ));
+    const view = await render(<ProviderManagerSection />);
+    await waitFor(() => {
+      expect(view.getByText('model-a')).toBeOnTheScreen();
+    });
+    mockUpdateSettings.mockClear();
+
+    await fireEvent.changeText(
+      view.getByPlaceholderText('https://api.example.com/v1'),
+      'https://proxy-two.example.com/v1',
+    );
+    await fireEvent.changeText(view.getByLabelText('Custom / Proxy API Key'), 'proxy-two-key');
+    await fireEvent.press(view.getByRole('button', { name: 'Save API Key' }));
+    await waitFor(() => {
+      expect(mockSaveProviderApiKey).toHaveBeenCalledWith(
+        'custom',
+        'proxy-two-key',
+        'https://proxy-two.example.com/v1',
+      );
+      expect(view.getByText('model-b')).toBeOnTheScreen();
+    });
+
+    // Saving a key for the new URL must not switch the chat route before a
+    // model is selected, and the active URL's key must remain available.
+    expect(mockUpdateSettings).not.toHaveBeenCalled();
+    expect(storedKeys.get('https://proxy-one.example.com/v1')).toBe('proxy-one-key');
+    expect(storedKeys.get('https://proxy-two.example.com/v1')).toBe('proxy-two-key');
+    expect(await mockGetProviderApiKey('custom', mockSettings.aiBaseUrl)).toBe('proxy-one-key');
+  });
+
+  it('finds the stored key for a typed base URL and keeps refresh available for it', async () => {
+    mockSettings = {
+      ...mockSettings,
+      aiProvider: 'groq',
+      aiBaseUrl: 'https://api.groq.com/openai/v1',
+      aiModel: 'qwen/qwen3.8-27b',
+    };
+    const cfUrl = 'https://api.cloudflare.com/client/v4/accounts/acct-123/ai/v1';
+    mockGetProviderApiKey.mockImplementation(async (providerId: string, expectedBaseUrl?: string) => (
+      providerId === 'cloudflare' && expectedBaseUrl === cfUrl ? 'cf-saved-key' : null
+    ));
+    mockHasStoredProviderApiKey.mockImplementation(async (providerId: string) => providerId === 'cloudflare');
+    mockFetchProviderModelEntries.mockResolvedValue([
+      { id: '@cf/meta/llama-3.1-8b-instruct', capabilities: ['text'] },
+    ]);
+    const view = await render(<ProviderManagerSection />);
+
+    await fireEvent.press(view.getByRole('button', { name: 'Cloudflare Workers AI' }));
+    await waitFor(() => {
+      expect(view.getByRole('button', { name: 'Remove' })).toBeOnTheScreen();
+    });
+    expect(view.queryByRole('button', { name: 'Refresh models' })).toBeNull();
+
+    await fireEvent.changeText(
+      view.getByPlaceholderText('https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/v1'),
+      cfUrl,
+    );
+    await waitFor(() => {
+      expect(mockGetProviderApiKey).toHaveBeenLastCalledWith('cloudflare', cfUrl);
+      expect(view.getByRole('button', { name: 'Refresh models' })).toBeOnTheScreen();
+      expect(view.getByText('@cf/meta/llama-3.1-8b-instruct')).toBeOnTheScreen();
+    });
+    expect(mockFetchProviderModelEntries).toHaveBeenCalledWith(cfUrl, 'cf-saved-key', 'cloudflare');
   });
 });
