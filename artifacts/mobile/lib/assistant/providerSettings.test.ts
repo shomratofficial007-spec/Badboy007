@@ -209,7 +209,7 @@ test('provider API key lookup keeps custom proxy keys scoped to their saved endp
   secureStoreAvailable = true;
   secureValues.clear();
   await saveProviderApiKey('groq', 'proxy-key', 'https://proxy.example.com/v1');
-  assert.equal(await getProviderApiKey('groq'), 'proxy-key');
+  assert.equal(await getProviderApiKey('groq'), null);
   assert.equal(await getProviderApiKey('groq', 'https://proxy.example.com/v1/'), 'proxy-key');
   assert.equal(await getProviderApiKey('groq', 'https://api.groq.com/openai/v1'), null);
 

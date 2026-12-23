@@ -88,14 +88,16 @@ export async function getProviderApiKey(
   expectedBaseUrl?: string,
 ): Promise<string | null> {
   const key = await providerKeyStore.get(providerId);
-  if (!key || !expectedBaseUrl?.trim()) return key;
+  if (!key) return null;
+  const boundBaseUrl = await readProviderBaseUrl(providerId);
+  if (boundBaseUrl && !expectedBaseUrl?.trim()) return null;
+  if (!expectedBaseUrl?.trim()) return key;
   let normalizedExpectedBaseUrl: string;
   try {
     normalizedExpectedBaseUrl = normalizeProviderBaseUrl(expectedBaseUrl);
   } catch {
     return null;
   }
-  const boundBaseUrl = await readProviderBaseUrl(providerId);
   if (boundBaseUrl) {
     return boundBaseUrl === normalizedExpectedBaseUrl ? key : null;
   }

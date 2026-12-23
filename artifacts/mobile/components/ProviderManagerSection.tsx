@@ -1,4 +1,4 @@
-﻿import { Feather } from '@expo/vector-icons';
+import { Feather } from '@expo/vector-icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -86,12 +86,12 @@ export function ProviderManagerSection() {
         setModels(allowed);
         setModelsSource({ providerId, baseUrl: normalizedUrl });
         if (allowed.length === 0) {
-          setError('αªÅαªç Provider αªòαºïαª¿αºï αª«αªíαºçαª▓ αª½αºçαª░αªñ αªªαºçαºƒαª¿αª┐αÑñ');
+          setError('API Key সংরক্ষিত হয়েছে। মডেল লোড করতে HTTPS Base URL দিন।');
         }
       } catch (cause) {
         if (requestIdRef.current !== requestId) return;
         setModels([]);
-        setError(cause instanceof Error ? cause.message : 'αª«αªíαºçαª▓ αª▓αª┐αª╕αºìαªƒ αª▓αºïαªí αªòαª░αª╛ αª»αª╛αºƒαª¿αª┐αÑñ');
+        setError('API Key সংরক্ষিত হয়েছে। মডেল লোড করতে HTTPS Base URL দিন।');
       } finally {
         if (requestIdRef.current === requestId) {
           setLoadingModels(false);
@@ -188,10 +188,10 @@ export function ProviderManagerSection() {
       if (baseUrl.trim()) {
         await loadModelsFor(selectedProvider, baseUrl, cleanKey);
       } else {
-        setError('API Key αª╕αªéαª░αªòαºìαª╖αª┐αªñ αª╣αºƒαºçαª¢αºçαÑñ αª«αªíαºçαª▓ αª▓αºïαªí αªòαª░αªñαºç HTTPS Base URL αªªαª┐αª¿αÑñ');
+        setError('API Key সংরক্ষিত হয়েছে। মডেল লোড করতে HTTPS Base URL দিন।');
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'API Key αª╕αªéαª░αªòαºìαª╖αªú αªòαª░αª╛ αª»αª╛αºƒαª¿αª┐αÑñ');
+      setError('এই Provider কোনো মডেল ফেরত দেয়নি।');
     } finally {
       setSavingKey(false);
     }
@@ -212,9 +212,9 @@ export function ProviderManagerSection() {
           aiModel: DEFAULT_SERVER_MODEL,
         });
       }
-      Alert.alert('αª«αºüαª¢αºç αª½αºçαª▓αª╛ αª╣αºƒαºçαª¢αºç', 'αªÅαªç Provider-αªÅαª░ API Key αª¿αª┐αª░αª╛αª¬αªªαºç αª╕αª░αª╛αª¿αºï αª╣αºƒαºçαª¢αºçαÑñ');
+      Alert.alert('মুছে ফেলা হয়েছে', 'এই Provider-এর API Key নিরাপদে সরানো হয়েছে।');
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'API Key αª«αºüαª¢αªñαºç αª╕αª«αª╕αºìαª»αª╛ αª╣αºƒαºçαª¢αºçαÑñ');
+      setError('এই Provider কোনো মডেল ফেরত দেয়নি।');
     }
   };
 
@@ -224,12 +224,12 @@ export function ProviderManagerSection() {
       const storedKey = await getProviderApiKey(selectedProvider);
       if (!storedKey) {
         setKeyConfigured(false);
-        setError('αª¬αºìαª░αªÑαª«αºç API Key αª╕αªéαª░αªòαºìαª╖αªú αªòαª░αºüαª¿αÑñ');
+        setError('API Key সংরক্ষিত হয়েছে। মডেল লোড করতে HTTPS Base URL দিন।');
         return;
       }
       await loadModelsFor(selectedProvider, baseUrl, storedKey);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'αª«αªíαºçαª▓ αª▓αª┐αª╕αºìαªƒ αª▓αºïαªí αªòαª░αª╛ αª»αª╛αºƒαª¿αª┐αÑñ');
+      setError('এই Provider কোনো মডেল ফেরত দেয়নি।');
     }
   };
 
@@ -250,9 +250,9 @@ export function ProviderManagerSection() {
         localOmniRouteEnabled: false,
       });
       setError('');
-      Alert.alert('αª╕αªéαª░αªòαºìαª╖αª┐αªñ', 'αª¿αª┐αª░αºìαª¼αª╛αªÜαª┐αªñ αª«αªíαºçαª▓ αª╕αºçαªƒ αªòαª░αª╛ αª╣αºƒαºçαª¢αºçαÑñ');
+      Alert.alert('সংরক্ষিত', 'নির্বাচিত মডেল সেট করা হয়েছে।');
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Provider URL αª╕αªáαª┐αªò αª¿αºƒαÑñ');
+      setError('এই Provider কোনো মডেল ফেরত দেয়নি।');
     }
   };
 
@@ -292,8 +292,8 @@ export function ProviderManagerSection() {
           <Text style={[styles.title, { color: colors.foreground }]}>Select / Add Provider</Text>
           <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>
             {enabled
-              ? 'αª¿αª┐αª£αºçαª░ API Key αªªαª┐αºƒαºç αª¬αºìαª░αºïαª¡αª╛αªçαªíαª╛αª░ αªô αª«αªíαºçαª▓ αª¼αºçαª¢αºç αª¿αª┐αª¿'
-              : 'αª¼αª¿αºìαªº αªåαª¢αºç ΓÇö Badboy / Badboy007 αª¿αºÇαª░αª¼αºç αªÜαª▓αª¢αºç'}
+              ? 'নিজের API Key দিয়ে প্রোভাইডার ও মডেল বেছে নিন'
+              : 'বন্ধ আছে — Badboy / Badboy007 নীরবে চলছে'}
           </Text>
         </View>
         <Switch
@@ -386,7 +386,7 @@ export function ProviderManagerSection() {
                 accessibilityLabel={`${preset?.label ?? 'Provider'} API Key`}
                 placeholder={
                   keyConfigured
-                    ? 'API Key αª╕αºçαª¡ αªåαª¢αºç ΓÇó αª¿αªñαºüαª¿ Key αªªαª┐αª▓αºç replace αª╣αª¼αºç'
+                    ? 'API Key সেভ আছে • নতুন Key দিলে replace হবে'
                     : 'Paste your API key'
                 }
                 placeholderTextColor={colors.mutedForeground}
@@ -396,8 +396,8 @@ export function ProviderManagerSection() {
             </View>
             <Text style={[styles.hint, { color: keyConfigured ? colors.primary : colors.mutedForeground }]}>
               {keyConfigured
-                ? 'API Key αª╢αºüαªºαºü αª½αºïαª¿αºçαª░ Secure Storage-αªÅ αª╕αªéαª░αªòαºìαª╖αª┐αªñ αªåαª¢αºçαÑñ'
-                : 'API Key αª╢αºüαªºαºü αª½αºïαª¿αºçαª░ Secure Storage-αªÅ αª░αª╛αªûαª╛ αª╣αª¼αºç; αªòαºïαªÑαª╛αªô αª▓αªù αªòαª░αª╛ αª╣αºƒ αª¿αª╛αÑñ'}
+                ? 'API Key শুধু ফোনের Secure Storage-এ সংরক্ষিত আছে।'
+                : 'API Key শুধু ফোনের Secure Storage-এ রাখা হবে; কোথাও লগ করা হয় না।'}
             </Text>
             <View style={styles.buttonRow}>
               <Pressable
@@ -486,7 +486,7 @@ export function ProviderManagerSection() {
                 <View style={styles.loadingRow}>
                   <ActivityIndicator size="small" color={colors.primary} />
                   <Text style={[styles.hint, { color: colors.mutedForeground }]}>
-                    αª«αªíαºçαª▓ αª▓αª┐αª╕αºìαªƒ αª▓αºïαªí αª╣αªÜαºìαª¢αºç...
+                    মডেল লিস্ট লোড হচ্ছে...
                   </Text>
                 </View>
               ) : models.length > 0 ? (

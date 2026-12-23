@@ -357,7 +357,7 @@ test("onRequestPost - chat reply language honors every selected voice locale", a
   }
 });
 
-test("onRequestPost - transcribe returns 503 if neither GROQ_API_KEY nor GROQ_API_KEY is configured", async () => {
+test("onRequestPost - transcribe returns 503 if neither GROQ_API_KEY nor GEMINI_API_KEY is configured", async () => {
   const context = {
     request: new Request("https://example.com/api/assistant/transcribe", {
       method: "POST",
