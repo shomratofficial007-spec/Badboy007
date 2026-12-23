@@ -65,6 +65,31 @@ function serializeProviderCredentials(credentials: StoredProviderCredential[]): 
   return PROVIDER_CREDENTIAL_RECORD_PREFIX + JSON.stringify({ credentials });
 }
 
+// Every read-modify-write of a provider's credential record must run as one
+// step. Concurrent endpoint deletion, Remove all, and key saves otherwise
+// race between reading the old record and writing it back, which can restore
+// keys the user already removed.
+const providerCredentialOperationQueues = new Map<AIProviderId, Promise<void>>();
+
+function enqueueProviderCredentialOperation<T>(
+  providerId: AIProviderId,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const previous = providerCredentialOperationQueues.get(providerId) ?? Promise.resolve();
+  const result = previous.then(operation, operation);
+  const tail = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  providerCredentialOperationQueues.set(providerId, tail);
+  void tail.then(() => {
+    if (providerCredentialOperationQueues.get(providerId) === tail) {
+      providerCredentialOperationQueues.delete(providerId);
+    }
+  });
+  return result;
+}
+
 function parseStoredCredentialRecord(value: string): StoredProviderCredential[] | null {
   if (value.startsWith(PROVIDER_LEGACY_CREDENTIAL_RECORD_PREFIX)) {
     try {
@@ -180,41 +205,43 @@ export async function saveProviderApiKey(
   apiKey: string,
   baseUrl?: string,
 ): Promise<void> {
-  let normalizedBaseUrl: string | null = null;
-  if (baseUrl?.trim()) {
-    normalizedBaseUrl = normalizeProviderBaseUrl(baseUrl);
-  }
-  const cleanApiKey = normalizeProviderApiKey(apiKey);
-  if (!(await SecureStore.isAvailableAsync())) {
-    throw new Error('এই ডিভাইসে Secure Storage পাওয়া যাচ্ছে না; API Key সংরক্ষণ করা হয়নি।');
-  }
-  const existing = (await readStoredCredentials(providerId)) ?? [];
-  const officialBaseUrl = normalizedBaseUrl ? officialProviderBaseUrl(providerId) : null;
-  const retained = existing.filter((credential) => {
-    if (credential.baseUrl === normalizedBaseUrl) return false;
-    if (normalizedBaseUrl && officialBaseUrl === normalizedBaseUrl && credential.baseUrl === null) {
-      return false;
+  return enqueueProviderCredentialOperation(providerId, async () => {
+    let normalizedBaseUrl: string | null = null;
+    if (baseUrl?.trim()) {
+      normalizedBaseUrl = normalizeProviderBaseUrl(baseUrl);
     }
-    return true;
-  });
-  if (retained.length >= MAX_STORED_PROVIDER_CREDENTIALS) {
-    throw new Error(
-      `এই Provider-এ সর্বোচ্চ ${MAX_STORED_PROVIDER_CREDENTIALS}টি আলাদা এন্ডপয়েন্টের API Key রাখা যায়। নতুন Key সেভ হয়নি; আগের Key অক্ষত আছে।`,
+    const cleanApiKey = normalizeProviderApiKey(apiKey);
+    if (!(await SecureStore.isAvailableAsync())) {
+      throw new Error('এই ডিভাইসে Secure Storage পাওয়া যাচ্ছে না; API Key সংরক্ষণ করা হয়নি।');
+    }
+    const existing = (await readStoredCredentials(providerId)) ?? [];
+    const officialBaseUrl = normalizedBaseUrl ? officialProviderBaseUrl(providerId) : null;
+    const retained = existing.filter((credential) => {
+      if (credential.baseUrl === normalizedBaseUrl) return false;
+      if (normalizedBaseUrl && officialBaseUrl === normalizedBaseUrl && credential.baseUrl === null) {
+        return false;
+      }
+      return true;
+    });
+    if (retained.length >= MAX_STORED_PROVIDER_CREDENTIALS) {
+      throw new Error(
+        `এই Provider-এ সর্বোচ্চ ${MAX_STORED_PROVIDER_CREDENTIALS}টি আলাদা এন্ডপয়েন্টের API Key রাখা যায়। নতুন Key সেভ হয়নি; আগের Key অক্ষত আছে।`,
+      );
+    }
+    retained.push({ apiKey: cleanApiKey, baseUrl: normalizedBaseUrl });
+    const credentials = retained;
+    // Single atomic record write: if this fails, the previous credentials (or
+    // legacy key and marker) stay untouched and internally consistent.
+    await SecureStore.setItemAsync(
+      providerApiKeyStorageName(providerId),
+      serializeProviderCredentials(credentials),
     );
-  }
-  retained.push({ apiKey: cleanApiKey, baseUrl: normalizedBaseUrl });
-  const credentials = retained;
-  // Single atomic record write: if this fails, the previous credentials (or
-  // legacy key and marker) stay untouched and internally consistent.
-  await SecureStore.setItemAsync(
-    providerApiKeyStorageName(providerId),
-    serializeProviderCredentials(credentials),
-  );
-  try {
-    await SecureStore.deleteItemAsync(providerLegacyBaseKey(providerId));
-  } catch {
-    /* record carries its own endpoints; a stale legacy marker is ignored */
-  }
+    try {
+      await SecureStore.deleteItemAsync(providerLegacyBaseKey(providerId));
+    } catch {
+      /* record carries its own endpoints; a stale legacy marker is ignored */
+    }
+  });
 }
 
 export async function getProviderApiKey(
@@ -255,51 +282,53 @@ export async function deleteProviderApiKey(
   providerId: AIProviderId,
   baseUrl?: string,
 ): Promise<void> {
-  if (!(await SecureStore.isAvailableAsync())) {
-    throw new Error('এই ডিভাইসে Secure Storage পাওয়া যাচ্ছে না।');
-  }
-  const storageName = providerApiKeyStorageName(providerId);
-  if (!baseUrl?.trim()) {
-    await SecureStore.deleteItemAsync(storageName);
-    try {
-      await SecureStore.deleteItemAsync(providerLegacyBaseKey(providerId));
-    } catch {
-      /* key removal already succeeded */
+  return enqueueProviderCredentialOperation(providerId, async () => {
+    if (!(await SecureStore.isAvailableAsync())) {
+      throw new Error('এই ডিভাইসে Secure Storage পাওয়া যাচ্ছে না।');
     }
-    return;
-  }
-
-  const normalizedBaseUrl = normalizeProviderBaseUrl(baseUrl);
-  const stored = await SecureStore.getItemAsync(storageName);
-  if (!stored) return;
-  if (stored.startsWith(PROVIDER_CREDENTIAL_RECORD_MARKER)) {
-    const credentials = parseStoredCredentialRecord(stored);
-    if (!credentials) return;
-    const remaining = credentials.filter(
-      (credential) => !credentialMatchesEndpoint(providerId, credential, normalizedBaseUrl),
-    );
-    if (remaining.length === credentials.length) return;
-    if (remaining.length > 0) {
-      await SecureStore.setItemAsync(storageName, serializeProviderCredentials(remaining));
+    const storageName = providerApiKeyStorageName(providerId);
+    if (!baseUrl?.trim()) {
+      await SecureStore.deleteItemAsync(storageName);
+      try {
+        await SecureStore.deleteItemAsync(providerLegacyBaseKey(providerId));
+      } catch {
+        /* key removal already succeeded */
+      }
       return;
     }
+
+    const normalizedBaseUrl = normalizeProviderBaseUrl(baseUrl);
+    const stored = await SecureStore.getItemAsync(storageName);
+    if (!stored) return;
+    if (stored.startsWith(PROVIDER_CREDENTIAL_RECORD_MARKER)) {
+      const credentials = parseStoredCredentialRecord(stored);
+      if (!credentials) return;
+      const remaining = credentials.filter(
+        (credential) => !credentialMatchesEndpoint(providerId, credential, normalizedBaseUrl),
+      );
+      if (remaining.length === credentials.length) return;
+      if (remaining.length > 0) {
+        await SecureStore.setItemAsync(storageName, serializeProviderCredentials(remaining));
+        return;
+      }
+      await SecureStore.deleteItemAsync(storageName);
+      try {
+        await SecureStore.deleteItemAsync(providerLegacyBaseKey(providerId));
+      } catch {
+        /* endpoint key removal already succeeded */
+      }
+      return;
+    }
+
+    const legacy = await readLegacyCredential(providerId, stored);
+    if (!legacy || !credentialMatchesEndpoint(providerId, legacy, normalizedBaseUrl)) return;
     await SecureStore.deleteItemAsync(storageName);
     try {
       await SecureStore.deleteItemAsync(providerLegacyBaseKey(providerId));
     } catch {
       /* endpoint key removal already succeeded */
     }
-    return;
-  }
-
-  const legacy = await readLegacyCredential(providerId, stored);
-  if (!legacy || !credentialMatchesEndpoint(providerId, legacy, normalizedBaseUrl)) return;
-  await SecureStore.deleteItemAsync(storageName);
-  try {
-    await SecureStore.deleteItemAsync(providerLegacyBaseKey(providerId));
-  } catch {
-    /* endpoint key removal already succeeded */
-  }
+  });
 }
 
 const LOCAL_OMNIROUTE_KEY = 'badboy-ai-local-omniroute-key-v1';

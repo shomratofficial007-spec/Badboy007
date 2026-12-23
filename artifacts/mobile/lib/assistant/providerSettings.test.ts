@@ -6,6 +6,16 @@ let secureStoreAvailable = true;
 let failNextSecureSet: string | null = null;
 let failNextSecureDelete: string | null = null;
 const secureValues = new Map<string, string>();
+let pauseSecureReadAfterSnapshot: ((key: string) => Promise<void>) | null = null;
+async function mockGetItemAsync(key: string): Promise<string | null> {
+  const value = secureValues.get(key) ?? null;
+  if (pauseSecureReadAfterSnapshot) {
+    const hook = pauseSecureReadAfterSnapshot;
+    pauseSecureReadAfterSnapshot = null;
+    await hook(key);
+  }
+  return value;
+}
 async function mockSetItemAsync(key: string, value: string) {
   if (!/^[A-Za-z0-9._-]+$/.test(key)) throw new Error('Invalid key provided to SecureStore.');
   if (failNextSecureSet) {
@@ -26,7 +36,7 @@ async function mockDeleteItemAsync(key: string) {
 const keyStore = createProviderKeyStore({
   isAvailableAsync: async () => secureStoreAvailable,
   setItemAsync: mockSetItemAsync,
-  getItemAsync: async (key) => secureValues.get(key) ?? null,
+  getItemAsync: mockGetItemAsync,
   deleteItemAsync: mockDeleteItemAsync,
 });
 
@@ -40,7 +50,7 @@ mock.module('expo-secure-store', {
   namedExports: {
     isAvailableAsync: async () => secureStoreAvailable,
     setItemAsync: mockSetItemAsync,
-    getItemAsync: async (key: string) => secureValues.get(key) ?? null,
+    getItemAsync: mockGetItemAsync,
     deleteItemAsync: mockDeleteItemAsync,
   },
 });
@@ -365,6 +375,48 @@ test('endpoint-scoped deletion removes only the selected endpoint key', async ()
   await deleteProviderApiKey('custom', 'https://old-proxy.example.com/v1');
   assert.equal(await getProviderApiKey('custom', 'https://old-proxy.example.com/v1'), null);
   assert.equal(secureValues.has('badboy-ai-provider-base-v1-custom'), false);
+});
+
+test('serializes endpoint deletion with remove-all so removed keys cannot be restored', async () => {
+  const {
+    saveProviderApiKey,
+    getProviderApiKey,
+    hasStoredProviderApiKey,
+    deleteProviderApiKey,
+  } = await providerSettingsPromise;
+  secureStoreAvailable = true;
+  secureValues.clear();
+
+  await saveProviderApiKey('custom', 'key-a', 'https://proxy-a.example.com/v1');
+  await saveProviderApiKey('custom', 'key-b', 'https://proxy-b.example.com/v1');
+
+  let releaseRead: () => void = () => {};
+  let markReadStarted: () => void = () => {};
+  const readStarted = new Promise<void>((resolve) => {
+    markReadStarted = resolve;
+  });
+  const readGate = new Promise<void>((resolve) => {
+    releaseRead = resolve;
+  });
+  pauseSecureReadAfterSnapshot = async (key) => {
+    if (key !== 'badboy-ai-provider-key-v1-custom') return;
+    markReadStarted();
+    await readGate;
+  };
+
+  const endpointDeletion = deleteProviderApiKey('custom', 'https://proxy-a.example.com/v1');
+  await readStarted;
+  const removeAll = deleteProviderApiKey('custom');
+  // Without a per-provider queue, remove-all overtakes the paused read and
+  // the endpoint deletion later writes the remaining key back.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  releaseRead();
+  await Promise.all([endpointDeletion, removeAll]);
+
+  assert.equal(await getProviderApiKey('custom', 'https://proxy-a.example.com/v1'), null);
+  assert.equal(await getProviderApiKey('custom', 'https://proxy-b.example.com/v1'), null);
+  assert.equal(await hasStoredProviderApiKey('custom'), false);
+  assert.equal(secureValues.size, 0);
 });
 
 test('rejects a ninth endpoint key without touching existing credentials', async () => {
