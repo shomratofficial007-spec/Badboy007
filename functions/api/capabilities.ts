@@ -1481,12 +1481,18 @@ export async function handleCapabilityRequest(
   }
 
   if (pathname === "/api/capabilities/chat/list" && request.method === "GET") {
-    const rawOffset = new URL(request.url).searchParams.get("offset");
+    const params = new URL(request.url).searchParams;
+    const rawOffset = params.get("offset");
     const offset = rawOffset === null || rawOffset === "" ? 0 : Number(rawOffset);
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > CAPABILITY_CHAT_MAX_OFFSET) {
       return json({ code: "INVALID_REQUEST", error: "offset must be a non-negative integer." }, 400);
     }
-    return json(await listCapabilitiesForChatPage(db, ownerId, offset));
+    const rawQuery = params.get("query");
+    const query = rawQuery === null ? "" : rawQuery.trim();
+    if (query.length > CAPABILITY_CHAT_QUERY_MAX_LENGTH) {
+      return json({ code: "INVALID_REQUEST", error: `query must be 1–${CAPABILITY_CHAT_QUERY_MAX_LENGTH} characters.` }, 400);
+    }
+    return json(await listCapabilitiesForChatPage(db, ownerId, offset, CAPABILITY_CHAT_RESULT_LIMIT, query));
   }
 
   if (pathname === "/api/capabilities/chat/run" && request.method === "POST") {
@@ -1581,6 +1587,8 @@ const CAPABILITY_CHAT_ARGS_LIMIT = 16_384;
 
 /** Max serialized size of one `capability_list` tool result (agentic tool limit). */
 export const CAPABILITY_CHAT_RESULT_LIMIT = 4_000;
+/** Max length of an optional server-side capability/operation search query. */
+export const CAPABILITY_CHAT_QUERY_MAX_LENGTH = 120;
 const CAPABILITY_CHAT_MAX_OFFSET = 100_000;
 
 export interface CapabilityChatSummary {
@@ -1667,10 +1675,19 @@ function buildCapabilityChatPage(
   capabilities: CapabilityChatSummary[],
   rawOffset: number,
   limit: number,
+  rawQuery = "",
 ): CapabilityChatListPage {
+  const query = rawQuery.trim().toLowerCase();
   const units: CapabilityChatPageUnit[] = [];
+  let matchedCapabilities = 0;
   for (const capability of capabilities) {
+    const capabilityMatches = !query
+      || capability.id.toLowerCase().includes(query)
+      || capability.name.toLowerCase().includes(query)
+      || capability.tools.some((tool) => tool.toLowerCase().includes(query));
     if (capability.operations.length === 0) {
+      if (!capabilityMatches) continue;
+      matchedCapabilities += 1;
       units.push({
         capabilityId: capability.id,
         capability,
@@ -1680,13 +1697,22 @@ function buildCapabilityChatPage(
       });
       continue;
     }
-    capability.operations.forEach((operation, index) => {
+    const operations = capabilityMatches
+      ? capability.operations
+      : capability.operations.filter((operation) =>
+        operation.id.toLowerCase().includes(query)
+        || operation.label.toLowerCase().includes(query)
+        || operation.target.toLowerCase().includes(query),
+      );
+    if (operations.length === 0) continue;
+    matchedCapabilities += 1;
+    operations.forEach((operation, index) => {
       units.push({
         capabilityId: capability.id,
         capability,
         operation,
         operationIndex: index,
-        operationTotal: capability.operations.length,
+        operationTotal: operations.length,
       });
     });
   }
@@ -1724,7 +1750,7 @@ function buildCapabilityChatPage(
       offset: safeOffset,
       nextOffset: endExclusive < units.length ? endExclusive : null,
       total: units.length,
-      capabilityCount: capabilities.length,
+      capabilityCount: matchedCapabilities,
       untrustedData: wrapUntrusted(JSON.stringify({ capabilities: entries }), "capabilities.metadata"),
     };
   };
@@ -1794,15 +1820,19 @@ export async function listCapabilitiesForChat(
  * mobile bridge. Pages are bounded so the complete serialized tool result
  * (including untrusted framing) always fits the 4,000-character tool result
  * limit; callers pass the returned `nextOffset` as `offset` for the next page.
+ * An optional `query` filters server-side by capability id/name/tool or
+ * operation id/label/target (case-insensitive) so a specific operation can be
+ * fetched with its declared inputs in a single call instead of paging.
  */
 export async function listCapabilitiesForChatPage(
   db: CapabilityDatabase,
   ownerId: string,
   offset = 0,
   limit = CAPABILITY_CHAT_RESULT_LIMIT,
+  query = "",
 ): Promise<CapabilityChatListPage> {
   const capabilities = await listCapabilitiesForChat(db, ownerId);
-  return buildCapabilityChatPage(capabilities, offset, limit);
+  return buildCapabilityChatPage(capabilities, offset, limit, query);
 }
 
 /**

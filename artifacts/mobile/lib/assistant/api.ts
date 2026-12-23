@@ -813,8 +813,10 @@ async function executeLocalAgentTool(
   }
 }
 
-async function getCapabilityChatListPage(offset: number, signal?: AbortSignal): Promise<Record<string, unknown>> {
-  const response = await expoFetch(apiUrl(`/capabilities/chat/list?offset=${offset}`), {
+async function getCapabilityChatListPage(offset: number, query: string | undefined, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  const params = new URLSearchParams({ offset: String(offset) });
+  if (query) params.set('query', query);
+  const response = await expoFetch(apiUrl(`/capabilities/chat/list?${params.toString()}`), {
     method: 'GET',
     headers: { Accept: 'application/json', Authorization: await ownerAuthorizationHeader() },
     signal,
@@ -915,11 +917,18 @@ async function runLocalAgentTool(
       return { ok: true, result: await getCalendarEvents(typeof args.timeMin === 'string' ? args.timeMin : new Date().toISOString(), signal) };
     }
     if (name === 'capability_list') {
-      requireExactKeys(args, ['offset']);
+      requireExactKeys(args, ['offset', 'query']);
       if (args.offset !== undefined && (typeof args.offset !== 'number' || !Number.isSafeInteger(args.offset) || args.offset < 0 || args.offset > 100_000)) {
         throw new Error('capability_list offset must be a non-negative integer.');
       }
-      return { ok: true, result: await getCapabilityChatListPage(typeof args.offset === 'number' ? args.offset : 0, signal) };
+      let query: string | undefined;
+      if (args.query !== undefined) {
+        if (typeof args.query !== 'string' || !args.query.trim() || args.query.trim().length > 120) {
+          throw new Error('capability_list query must contain 1–120 characters.');
+        }
+        query = args.query.trim();
+      }
+      return { ok: true, result: await getCapabilityChatListPage(typeof args.offset === 'number' ? args.offset : 0, query, signal) };
     }
     if (name === 'capability_run') {
       requireExactKeys(args, ['capabilityId', 'operation', 'inputs']);

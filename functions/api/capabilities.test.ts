@@ -834,6 +834,138 @@ test("chat capability list paginates OpenAPI operations inside the 4,000-charact
   assert.equal(beyond.total, expectedOperationIds.length);
 });
 
+test("chat capability list search returns a specific operation with its inputs in one bounded page", async () => {
+  const db = new MemoryDb();
+  const queryParameters = [
+    "page_size",
+    "pagination_cursor",
+    "order_status_filter",
+    "customer_expand",
+    "sort_by_field",
+    "response_fields",
+    "include_archived_orders",
+    "request_locale",
+  ];
+  const operations = Array.from({ length: 20 }, (_, index) => {
+    const number = index + 1;
+    const query = queryParameters.map((name) => `${name}={{${name}}}`).join("&");
+    const target = `https://orders.example.com/organizations/{{organization_id}}/order-items/${number}/{{item_id}}?${query}`;
+    return {
+      id: `get_order_${number}`,
+      label: `Read order item ${number} with paging, filtering and field selection`,
+      method: "GET",
+      target,
+      inputs: [
+        { name: "organization_id", type: "string", required: true },
+        { name: "item_id", type: "string", required: true },
+        ...queryParameters.map((name) => ({ name, type: "string", required: false })),
+      ],
+      steps: [{ tool: "guarded_http_fetch", args: { urlTemplate: target, method: "GET" } }],
+    };
+  });
+  const saved = await saveCapability(db, "owner-a", "Orders adapter", "adapter", {
+    name: "Orders adapter",
+    description: "Orders adapter with 20 operations.",
+    inputs: [],
+    steps: [],
+    operations,
+  });
+
+  let offset = 0;
+  let pages = 0;
+  for (;;) {
+    const page = await listCapabilitiesForChatPage(db, "owner-a", offset);
+    pages += 1;
+    assert.ok(JSON.stringify(page).length <= 4000);
+    if (page.nextOffset === null) break;
+    offset = page.nextOffset;
+    assert.ok(pages < 40);
+  }
+  assert.ok(pages > 4, `20 operations with 10 parameters must require >4 pages (got ${pages})`);
+
+  const parseMetadata = (page: { untrustedData: string }) => {
+    const payloadLine = page.untrustedData.split("\n").find((line) => line.startsWith("{"));
+    assert.ok(payloadLine);
+    return JSON.parse(payloadLine) as {
+      capabilities: Array<{
+        id: string;
+        operations: Array<{ id: string; inputs: Array<{ name: string }> }>;
+      }>;
+    };
+  };
+
+  for (const query of ["get_order_20", "GET_ORDER_20", "Read order item 20"]) {
+    const page = await listCapabilitiesForChatPage(db, "owner-a", 0, 4000, query);
+    assert.ok(JSON.stringify(page).length <= 4000);
+    assert.equal(page.offset, 0);
+    assert.equal(page.nextOffset, null);
+    assert.equal(page.total, 1);
+    assert.equal(page.capabilityCount, 1);
+    const metadata = parseMetadata(page);
+    assert.equal(metadata.capabilities.length, 1);
+    assert.equal(metadata.capabilities[0].id, saved.capability_id);
+    assert.equal(metadata.capabilities[0].operations.length, 1);
+    const operation = metadata.capabilities[0].operations[0];
+    assert.equal(operation.id, "get_order_20");
+    assert.equal(operation.inputs.length, 10);
+    assert.ok(operation.inputs.some((input) => input.name === "organization_id"));
+    assert.ok(operation.inputs.some((input) => input.name === "request_locale"));
+  }
+
+  const capabilityMatch = await listCapabilitiesForChatPage(db, "owner-a", 0, 4000, "orders adapter");
+  assert.equal(capabilityMatch.total, 20);
+  assert.equal(capabilityMatch.capabilityCount, 1);
+  assert.notEqual(capabilityMatch.nextOffset, null);
+
+  const idMatch = await listCapabilitiesForChatPage(db, "owner-a", 0, 4000, saved.capability_id.slice(0, 8));
+  assert.equal(idMatch.total, 20);
+  assert.equal(idMatch.capabilityCount, 1);
+
+  const targetMatch = await listCapabilitiesForChatPage(db, "owner-a", 0, 4000, "order-items/20/");
+  assert.equal(targetMatch.total, 1);
+  assert.equal(targetMatch.capabilityCount, 1);
+
+  await saveCapability(db, "owner-a", "Search MCP", "connected", {
+    endpoint: "https://mcp.example.com/rpc",
+    tools: [{ name: "search_docs" }],
+  });
+  const empty = await listCapabilitiesForChatPage(db, "owner-a", 0, 4000, "does-not-exist");
+  assert.equal(empty.offset, 0);
+  assert.equal(empty.nextOffset, null);
+  assert.equal(empty.total, 0);
+  assert.equal(empty.capabilityCount, 0);
+  assert.deepEqual(parseMetadata(empty).capabilities, []);
+
+  const toolMatch = await listCapabilitiesForChatPage(db, "owner-a", 0, 4000, "search_docs");
+  assert.equal(toolMatch.total, 1);
+  assert.equal(toolMatch.capabilityCount, 1);
+  assert.equal(parseMetadata(toolMatch).capabilities[0].operations.length, 0);
+
+  const unusedFetch = (async () => new Response("unused")) as typeof fetch;
+  const searchResponse = await handleCapabilityRequest(
+    new Request("https://worker.example/api/capabilities/chat/list?offset=0&query=get_order_20"),
+    "/api/capabilities/chat/list",
+    { AGENT_DB: db },
+    "owner-a",
+    unusedFetch,
+  );
+  assert.equal(searchResponse.status, 200);
+  const searchPage = await searchResponse.json() as { nextOffset: number | null; total: number; untrustedData: string };
+  assert.equal(searchPage.total, 1);
+  assert.equal(searchPage.nextOffset, null);
+  assert.match(searchPage.untrustedData, /get_order_20/);
+  assert.equal(parseMetadata(searchPage).capabilities[0].operations.length, 1);
+
+  const longQuery = await handleCapabilityRequest(
+    new Request("https://worker.example/api/capabilities/chat/list?offset=0&query=" + encodeURIComponent("x".repeat(121))),
+    "/api/capabilities/chat/list",
+    { AGENT_DB: db },
+    "owner-a",
+    unusedFetch,
+  );
+  assert.equal(longQuery.status, 400);
+});
+
 test("chat capability list compacts oversized single entries while preserving IDs", async () => {
   const connectedDb = new MemoryDb();
   const connected = await saveCapability(connectedDb, "owner-a", "Huge MCP", "connected", {
