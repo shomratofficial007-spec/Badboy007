@@ -294,11 +294,17 @@ function extractModelCapabilities(item: Record<string, unknown>): ModelCapabilit
   return (["text", "vision", "tool"] as const).filter((tag) => tags.has(tag));
 }
 
+function isCloudflareChatModel(item: Record<string, unknown>): boolean {
+  const task = isRecord(item.task) ? item.task : null;
+  const taskName = typeof task?.name === "string" ? task.name.trim().toLowerCase() : "";
+  return taskName === "text generation";
+}
+
 function providerModelsUrl(providerId: ProviderId, baseUrl: string): string | null {
   if (providerId === "cloudflare") {
     const chatSuffix = "/ai/v1";
     if (!baseUrl.endsWith(chatSuffix)) return null;
-    return baseUrl.slice(0, -chatSuffix.length) + "/ai/models/search";
+    return baseUrl.slice(0, -chatSuffix.length) + "/ai/models/search?task=Text%20Generation";
   }
   return baseUrl + "/models";
 }
@@ -386,6 +392,7 @@ export async function handleProviderModelsProxy(
   const byId = new Map<string, { id: string; capabilities?: ModelCapability[] }>();
   for (const rawItem of rawItems) {
     if (!isRecord(rawItem)) continue;
+    if (providerId === "cloudflare" && !isCloudflareChatModel(rawItem)) continue;
     let id: unknown = rawItem.id;
     if (providerId === "cloudflare") {
       const name = typeof rawItem.name === "string" ? rawItem.name.trim() : "";

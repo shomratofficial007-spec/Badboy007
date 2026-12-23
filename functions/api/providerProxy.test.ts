@@ -117,14 +117,18 @@ test('provider model proxy uses the Cloudflare Workers AI model search endpoint 
         {
           name: "@cf/meta/llama-3.1-8b-instruct",
           id: "uuid-1",
+          task: { id: "task-chat", name: "Text Generation" },
           architecture: { input_modalities: ["text"] },
           supported_parameters: ["tools"],
         },
-        { id: "@cf/fallback/id" },
-        { name: "Display Name Only", id: "@cf/display-fallback" },
-        { name: retiredModel, id: "uuid-banned" },
-        { name: "@cf/meta/llama-3.1-8b-instruct", id: "uuid-duplicate" },
-        { name: "bad model id", id: "bad id" },
+        { id: "@cf/fallback/id", task: { id: "task-chat", name: "text generation" } },
+        { name: "Display Name Only", id: "@cf/display-fallback", task: { name: "Text Generation" } },
+        { name: retiredModel, id: "uuid-banned", task: { name: "Text Generation" } },
+        { name: "@cf/meta/llama-3.1-8b-instruct", id: "uuid-duplicate", task: { name: "Text Generation" } },
+        { name: "bad model id", id: "bad id", task: { name: "Text Generation" } },
+        { name: "@cf/baai/bge-base-en-v1.5", id: "uuid-embedding", task: { name: "Text Embeddings" } },
+        { name: "@cf/stabilityai/stable-diffusion", id: "uuid-image", task: { name: "Text-to-Image" } },
+        { name: "@cf/meta/no-task", id: "uuid-no-task" },
         "not-an-object",
       ],
     });
@@ -144,7 +148,7 @@ test('provider model proxy uses the Cloudflare Workers AI model search endpoint 
     assert.equal(requests.length, 1);
     assert.equal(
       requests[0].url,
-      "https://api.cloudflare.com/client/v4/accounts/test-account/ai/models/search",
+      "https://api.cloudflare.com/client/v4/accounts/test-account/ai/models/search?task=Text%20Generation",
     );
     assert.equal(requests[0].authorization, "Bearer test-provider-key");
     assert.deepEqual(await response.json(), {
@@ -159,8 +163,106 @@ test('provider model proxy uses the Cloudflare Workers AI model search endpoint 
   }
 });
 
+test('provider model proxy keeps only Cloudflare text generation chat models and derives capabilities', async () => {
+  globalThis.fetch = async () => Response.json({
+    result: [
+      {
+        name: "@cf/meta/llama-chat",
+        id: "chat-1",
+        task: { id: "task-chat", name: "Text Generation" },
+        architecture: { modality: "text+image" },
+      },
+      {
+        name: "@cf/meta/vision-chat",
+        id: "chat-2",
+        task: { id: "task-chat", name: "Text Generation" },
+        input_modalities: ["text", "vision"],
+      },
+      {
+        name: "@cf/meta/caps-text",
+        id: "chat-3",
+        task: { id: "task-chat", name: "Text Generation" },
+        capabilities: { text: true },
+      },
+      {
+        name: "@cf/meta/caps-tools",
+        id: "chat-4",
+        task: { id: "task-chat", name: "Text Generation" },
+        capabilities: { tools: true },
+      },
+      {
+        name: "@cf/meta/caps-tool-calling",
+        id: "chat-5",
+        task: { id: "task-chat", name: "Text Generation" },
+        capabilities: { tool_calling: true, image: true },
+      },
+      {
+        name: "@cf/meta/caps-fn",
+        id: "chat-6",
+        task: { id: "task-chat", name: "Text Generation" },
+        capabilities: { function_calling: true, vision: true },
+      },
+      {
+        name: "@cf/meta/supports-bools",
+        id: "chat-7",
+        task: { id: "task-chat", name: "Text Generation" },
+        supports_vision: true,
+        supports_tools: true,
+      },
+      {
+        name: "@cf/meta/no-supports",
+        id: "chat-8",
+        task: { id: "task-chat", name: "Text Generation" },
+        supports_vision: false,
+        supports_tools: false,
+      },
+      {
+        name: "@cf/baai/bge-base-en-v1.5",
+        id: "embed-1",
+        task: { id: "task-embed", name: "Text Embeddings" },
+      },
+      {
+        name: "@cf/stabilityai/stable-diffusion",
+        id: "image-1",
+        task: { id: "task-image", name: "Text-to-Image" },
+      },
+      { name: "@cf/meta/no-task", id: "no-task-1" },
+      { name: "@cf/meta/invalid-task", id: "bad-task-1", task: "Text Generation" },
+    ],
+  });
+  try {
+    const response = await handleProviderModelsProxy(
+      new Request("https://worker.example/api/assistant/provider-models", {
+        method: "POST",
+        headers: { "X-Provider-Key": "test-provider-key" },
+      }),
+      {
+        providerId: "cloudflare",
+        baseUrl: "https://api.cloudflare.com/client/v4/accounts/test-account/ai/v1",
+      },
+    );
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      data: [
+        { id: "@cf/meta/caps-fn", capabilities: ["vision", "tool"] },
+        { id: "@cf/meta/caps-text", capabilities: ["text"] },
+        { id: "@cf/meta/caps-tool-calling", capabilities: ["vision", "tool"] },
+        { id: "@cf/meta/caps-tools", capabilities: ["tool"] },
+        { id: "@cf/meta/llama-chat", capabilities: ["text", "vision"] },
+        { id: "@cf/meta/no-supports", capabilities: ["text"] },
+        { id: "@cf/meta/supports-bools", capabilities: ["vision", "tool"] },
+        { id: "@cf/meta/vision-chat", capabilities: ["text", "vision"] },
+      ],
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('provider model proxy accepts Cloudflare data-array envelopes and rejects malformed catalogs', async () => {
-  globalThis.fetch = async () => Response.json({ data: [{ id: "@cf/data-format/model" }] });
+  globalThis.fetch = async () => Response.json({
+    data: [{ id: "@cf/data-format/model", task: { name: "Text Generation" } }],
+  });
   try {
     const response = await handleProviderModelsProxy(
       new Request("https://worker.example/api/assistant/provider-models", {

@@ -269,7 +269,15 @@ export function ProviderManagerSection() {
     }
   };
 
-  const handleSelectModel = (modelId: string) => {
+  const requireStoredProviderKey = async () => {
+    const storedKey = await getProviderApiKey(selectedProvider);
+    if (!storedKey) {
+      setKeyConfigured(false);
+      throw new Error('প্রথমে API Key সংরক্ষণ করুন।');
+    }
+  };
+
+  const handleSelectModel = async (modelId: string) => {
     try {
       const normalizedUrl = normalizeProviderBaseUrl(baseUrl);
       if (!modelsSource ||
@@ -280,6 +288,7 @@ export function ProviderManagerSection() {
       if (!isValidProviderModelId(modelId)) {
         throw new Error('এই মডেলটি অনুমোদিত নয়; বৈধ Model ID বেছে নিন।');
       }
+      await requireStoredProviderKey();
       updateSettings({
         aiProvider: selectedProvider,
         aiBaseUrl: normalizedUrl,
@@ -293,7 +302,7 @@ export function ProviderManagerSection() {
     }
   };
 
-  const handleSaveManualModel = () => {
+  const handleSaveManualModel = async () => {
     try {
       const normalizedUrl = normalizeProviderBaseUrl(baseUrl);
       const cleanModel = manualModelId.trim();
@@ -304,6 +313,7 @@ export function ProviderManagerSection() {
       if (!isValidProviderModelId(cleanModel)) {
         throw new Error('Model ID-এর ফরম্যাট সঠিক নয় (1–200 অনুমোদিত অক্ষর)।');
       }
+      await requireStoredProviderKey();
       updateSettings({
         aiProvider: selectedProvider,
         aiBaseUrl: normalizedUrl,
@@ -484,7 +494,7 @@ export function ProviderManagerSection() {
                 ]}
               />
               <Pressable
-                onPress={handleSaveManualModel}
+                onPress={() => void handleSaveManualModel()}
                 disabled={!manualModelId.trim() || !baseUrl.trim()}
                 accessibilityRole="button"
                 accessibilityLabel="Save Model ID"
@@ -541,7 +551,7 @@ export function ProviderManagerSection() {
                     return (
                       <Pressable
                         key={entry.id}
-                        onPress={() => handleSelectModel(entry.id)}
+                        onPress={() => void handleSelectModel(entry.id)}
                         accessibilityRole="button"
                         accessibilityState={{ selected: isSelected }}
                         style={[

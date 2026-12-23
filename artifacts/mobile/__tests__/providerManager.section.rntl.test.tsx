@@ -168,6 +168,7 @@ describe('ProviderManagerSection', () => {
     expect(view.getByText('Vision')).toBeOnTheScreen();
     expect(view.getByText('Tool')).toBeOnTheScreen();
 
+    mockGetProviderApiKey.mockResolvedValue('gsk-test-secret');
     await fireEvent.press(view.getByRole('button', { name: /llama-3.2-vision/ }));
     expect(mockUpdateSettings).toHaveBeenCalledWith({
       aiProvider: 'groq',
@@ -331,5 +332,29 @@ describe('ProviderManagerSection', () => {
       localOmniRouteEnabled: false,
     });
     expect(Alert.alert).toHaveBeenCalledWith('সংরক্ষিত', 'ম্যানুয়াল মডেল সেট করা হয়েছে।');
+  });
+
+  it('keeps the current route when manual model save has no stored API key', async () => {
+    mockGetProviderApiKey.mockResolvedValue(null);
+    const view = await render(<ProviderManagerSection />);
+
+    await fireEvent(view.getByLabelText('Select / Add Provider'), 'valueChange', true);
+    await fireEvent.press(view.getByRole('button', { name: 'Custom / Proxy' }));
+    await fireEvent.changeText(
+      view.getByPlaceholderText('https://api.example.com/v1'),
+      'https://proxy.example.com/v1',
+    );
+    await fireEvent.changeText(view.getByLabelText('Manual Model ID'), 'my-local-model');
+    mockUpdateSettings.mockClear();
+    (Alert.alert as jest.Mock).mockClear();
+
+    await fireEvent.press(view.getByRole('button', { name: 'Save Model ID' }));
+
+    await waitFor(() => {
+      expect(view.getByText('প্রথমে API Key সংরক্ষণ করুন।')).toBeOnTheScreen();
+    });
+    expect(mockGetProviderApiKey).toHaveBeenCalledWith('custom');
+    expect(mockUpdateSettings).not.toHaveBeenCalled();
+    expect(Alert.alert).not.toHaveBeenCalled();
   });
 });
