@@ -197,8 +197,13 @@ export async function saveProviderApiKey(
     }
     return true;
   });
+  if (retained.length >= MAX_STORED_PROVIDER_CREDENTIALS) {
+    throw new Error(
+      `এই Provider-এ সর্বোচ্চ ${MAX_STORED_PROVIDER_CREDENTIALS}টি আলাদা এন্ডপয়েন্টের API Key রাখা যায়। নতুন Key সেভ হয়নি; আগের Key অক্ষত আছে।`,
+    );
+  }
   retained.push({ apiKey: cleanApiKey, baseUrl: normalizedBaseUrl });
-  const credentials = retained.slice(-MAX_STORED_PROVIDER_CREDENTIALS);
+  const credentials = retained;
   // Single atomic record write: if this fails, the previous credentials (or
   // legacy key and marker) stay untouched and internally consistent.
   await SecureStore.setItemAsync(
@@ -241,15 +246,59 @@ export async function hasStoredProviderApiKey(providerId: AIProviderId): Promise
   }
 }
 
-export async function deleteProviderApiKey(providerId: AIProviderId): Promise<void> {
+/**
+ * Delete stored credentials for a provider. When baseUrl is given, only the
+ * key bound to that exact HTTPS endpoint is removed and other endpoint keys
+ * are preserved; without baseUrl the whole provider record is removed.
+ */
+export async function deleteProviderApiKey(
+  providerId: AIProviderId,
+  baseUrl?: string,
+): Promise<void> {
   if (!(await SecureStore.isAvailableAsync())) {
     throw new Error('এই ডিভাইসে Secure Storage পাওয়া যাচ্ছে না।');
   }
-  await SecureStore.deleteItemAsync(providerApiKeyStorageName(providerId));
+  const storageName = providerApiKeyStorageName(providerId);
+  if (!baseUrl?.trim()) {
+    await SecureStore.deleteItemAsync(storageName);
+    try {
+      await SecureStore.deleteItemAsync(providerLegacyBaseKey(providerId));
+    } catch {
+      /* key removal already succeeded */
+    }
+    return;
+  }
+
+  const normalizedBaseUrl = normalizeProviderBaseUrl(baseUrl);
+  const stored = await SecureStore.getItemAsync(storageName);
+  if (!stored) return;
+  if (stored.startsWith(PROVIDER_CREDENTIAL_RECORD_MARKER)) {
+    const credentials = parseStoredCredentialRecord(stored);
+    if (!credentials) return;
+    const remaining = credentials.filter(
+      (credential) => !credentialMatchesEndpoint(providerId, credential, normalizedBaseUrl),
+    );
+    if (remaining.length === credentials.length) return;
+    if (remaining.length > 0) {
+      await SecureStore.setItemAsync(storageName, serializeProviderCredentials(remaining));
+      return;
+    }
+    await SecureStore.deleteItemAsync(storageName);
+    try {
+      await SecureStore.deleteItemAsync(providerLegacyBaseKey(providerId));
+    } catch {
+      /* endpoint key removal already succeeded */
+    }
+    return;
+  }
+
+  const legacy = await readLegacyCredential(providerId, stored);
+  if (!legacy || !credentialMatchesEndpoint(providerId, legacy, normalizedBaseUrl)) return;
+  await SecureStore.deleteItemAsync(storageName);
   try {
     await SecureStore.deleteItemAsync(providerLegacyBaseKey(providerId));
   } catch {
-    /* key removal already succeeded */
+    /* endpoint key removal already succeeded */
   }
 }
 

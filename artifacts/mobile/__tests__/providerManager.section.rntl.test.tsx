@@ -11,7 +11,7 @@ let mockSettings: AssistantSettings = { ...DEFAULT_SETTINGS };
 const mockGetProviderApiKey = jest.fn(async (_providerId: string, _expectedBaseUrl?: string): Promise<string | null> => null);
 const mockHasStoredProviderApiKey = jest.fn(async (_providerId: string): Promise<boolean> => false);
 const mockSaveProviderApiKey = jest.fn(async (_providerId: string, _key: string, _baseUrl?: string) => {});
-const mockDeleteProviderApiKey = jest.fn(async (_providerId: string) => {});
+const mockDeleteProviderApiKey = jest.fn(async (_providerId: string, _baseUrl?: string) => {});
 const mockFetchProviderModelEntries = jest.fn(async (
   _baseUrl: string,
   _apiKey: string,
@@ -52,7 +52,11 @@ jest.mock('@/lib/assistant/providerSettings', () => {
     getProviderApiKey: (providerId: string, expectedBaseUrl?: string) => mockGetProviderApiKey(providerId, expectedBaseUrl),
     hasStoredProviderApiKey: (providerId: string) => mockHasStoredProviderApiKey(providerId),
     saveProviderApiKey: (providerId: string, key: string, baseUrl?: string) => mockSaveProviderApiKey(providerId, key, baseUrl),
-    deleteProviderApiKey: (providerId: string) => mockDeleteProviderApiKey(providerId),
+    deleteProviderApiKey: (providerId: string, baseUrl?: string) => (
+      baseUrl === undefined
+        ? mockDeleteProviderApiKey(providerId)
+        : mockDeleteProviderApiKey(providerId, baseUrl)
+    ),
     fetchProviderModelEntries: (baseUrl: string, apiKey: string, providerId: string) => mockFetchProviderModelEntries(baseUrl, apiKey, providerId),
   };
 });
@@ -471,7 +475,7 @@ describe('ProviderManagerSection', () => {
     expect(Alert.alert).not.toHaveBeenCalled();
   });
 
-  it('shows Remove for a stored legacy key that does not match the current endpoint', async () => {
+  it('offers a clearly labelled Remove all keys action for a stored legacy key that does not match the current endpoint', async () => {
     mockSettings = {
       ...mockSettings,
       aiProvider: 'custom',
@@ -484,14 +488,15 @@ describe('ProviderManagerSection', () => {
     const view = await render(<ProviderManagerSection />);
     await waitFor(() => {
       expect(mockHasStoredProviderApiKey).toHaveBeenCalledWith('custom');
-      expect(view.getByRole('button', { name: 'Remove' })).toBeOnTheScreen();
+      expect(view.getByRole('button', { name: 'Remove all keys' })).toBeOnTheScreen();
     });
+    expect(view.queryByRole('button', { name: 'Remove' })).toBeNull();
     expect(mockFetchProviderModelEntries).not.toHaveBeenCalled();
 
-    await fireEvent.press(view.getByRole('button', { name: 'Remove' }));
+    await fireEvent.press(view.getByRole('button', { name: 'Remove all keys' }));
     await waitFor(() => {
       expect(mockDeleteProviderApiKey).toHaveBeenCalledWith('custom');
-      expect(view.queryByRole('button', { name: 'Remove' })).toBeNull();
+      expect(view.queryByRole('button', { name: 'Remove all keys' })).toBeNull();
     });
     expect(mockUpdateSettings).toHaveBeenCalledWith({
       aiProvider: 'server',
@@ -609,8 +614,9 @@ describe('ProviderManagerSection', () => {
 
     await fireEvent.press(view.getByRole('button', { name: 'Cloudflare Workers AI' }));
     await waitFor(() => {
-      expect(view.getByRole('button', { name: 'Remove' })).toBeOnTheScreen();
+      expect(view.getByRole('button', { name: 'Remove all keys' })).toBeOnTheScreen();
     });
+    expect(view.queryByRole('button', { name: 'Remove' })).toBeNull();
     expect(view.queryByRole('button', { name: 'Refresh models' })).toBeNull();
 
     await fireEvent.changeText(
@@ -619,9 +625,109 @@ describe('ProviderManagerSection', () => {
     );
     await waitFor(() => {
       expect(mockGetProviderApiKey).toHaveBeenLastCalledWith('cloudflare', cfUrl);
+      expect(view.getByRole('button', { name: 'Remove' })).toBeOnTheScreen();
       expect(view.getByRole('button', { name: 'Refresh models' })).toBeOnTheScreen();
       expect(view.getByText('@cf/meta/llama-3.1-8b-instruct')).toBeOnTheScreen();
     });
     expect(mockFetchProviderModelEntries).toHaveBeenCalledWith(cfUrl, 'cf-saved-key', 'cloudflare');
+  });
+
+  it('removes only the shown endpoint key and keeps the active chat route working', async () => {
+    mockSettings = {
+      ...mockSettings,
+      aiProvider: 'custom',
+      aiBaseUrl: 'https://proxy-one.example.com/v1',
+      aiModel: 'model-a',
+    };
+    const storedKeys = new Map<string, string>([
+      ['https://proxy-one.example.com/v1', 'proxy-one-key'],
+      ['https://proxy-two.example.com/v1', 'proxy-two-key'],
+    ]);
+    mockGetProviderApiKey.mockImplementation(async (_providerId: string, expectedBaseUrl?: string) => (
+      expectedBaseUrl ? storedKeys.get(expectedBaseUrl) ?? null : null
+    ));
+    mockHasStoredProviderApiKey.mockImplementation(async () => storedKeys.size > 0);
+    mockDeleteProviderApiKey.mockImplementation(async (_providerId: string, baseUrl?: string) => {
+      if (baseUrl) storedKeys.delete(baseUrl);
+      else storedKeys.clear();
+    });
+    mockFetchProviderModelEntries.mockImplementation(async (baseUrl: string) => (
+      baseUrl.includes('proxy-two')
+        ? [{ id: 'model-b', capabilities: ['text'] }]
+        : [{ id: 'model-a', capabilities: ['text'] }]
+    ));
+    const view = await render(<ProviderManagerSection />);
+    await waitFor(() => {
+      expect(view.getByText('model-a')).toBeOnTheScreen();
+    });
+    await fireEvent.changeText(
+      view.getByPlaceholderText('https://api.example.com/v1'),
+      'https://proxy-two.example.com/v1',
+    );
+    await waitFor(() => {
+      expect(view.getByText('model-b')).toBeOnTheScreen();
+      expect(view.getByRole('button', { name: 'Remove' })).toBeOnTheScreen();
+    });
+    mockUpdateSettings.mockClear();
+
+    await fireEvent.press(view.getByRole('button', { name: 'Remove' }));
+    await waitFor(() => {
+      expect(mockDeleteProviderApiKey).toHaveBeenCalledWith(
+        'custom',
+        'https://proxy-two.example.com/v1',
+      );
+      expect(view.queryByRole('button', { name: 'Remove' })).toBeNull();
+    });
+
+    // Removing proxy-two must not delete proxy-one or reset the active route.
+    expect(mockUpdateSettings).not.toHaveBeenCalled();
+    expect(storedKeys.get('https://proxy-one.example.com/v1')).toBe('proxy-one-key');
+    expect(storedKeys.has('https://proxy-two.example.com/v1')).toBe(false);
+    expect(view.getByRole('button', { name: 'Remove all keys' })).toBeOnTheScreen();
+  });
+
+  it('resets the chat route only when removing the active endpoint key', async () => {
+    mockSettings = {
+      ...mockSettings,
+      aiProvider: 'custom',
+      aiBaseUrl: 'https://proxy-one.example.com/v1',
+      aiModel: 'model-a',
+    };
+    const storedKeys = new Map<string, string>([
+      ['https://proxy-one.example.com/v1', 'proxy-one-key'],
+    ]);
+    mockGetProviderApiKey.mockImplementation(async (_providerId: string, expectedBaseUrl?: string) => (
+      expectedBaseUrl ? storedKeys.get(expectedBaseUrl) ?? null : null
+    ));
+    mockHasStoredProviderApiKey.mockImplementation(async () => storedKeys.size > 0);
+    mockDeleteProviderApiKey.mockImplementation(async (_providerId: string, baseUrl?: string) => {
+      if (baseUrl) storedKeys.delete(baseUrl);
+      else storedKeys.clear();
+    });
+    mockFetchProviderModelEntries.mockResolvedValue([
+      { id: 'model-a', capabilities: ['text'] },
+    ]);
+    const view = await render(<ProviderManagerSection />);
+    await waitFor(() => {
+      expect(view.getByText('model-a')).toBeOnTheScreen();
+      expect(view.getByRole('button', { name: 'Remove' })).toBeOnTheScreen();
+    });
+    mockUpdateSettings.mockClear();
+
+    await fireEvent.press(view.getByRole('button', { name: 'Remove' }));
+    await waitFor(() => {
+      expect(mockDeleteProviderApiKey).toHaveBeenCalledWith(
+        'custom',
+        'https://proxy-one.example.com/v1',
+      );
+      expect(mockUpdateSettings).toHaveBeenCalledWith({
+        aiProvider: 'server',
+        aiBaseUrl: '',
+        aiModel: 'qwen/qwen3.8-27b',
+        localOmniRouteEnabled: false,
+      });
+    });
+    expect(storedKeys.size).toBe(0);
+    expect(view.queryByRole('button', { name: 'Remove all keys' })).toBeNull();
   });
 });

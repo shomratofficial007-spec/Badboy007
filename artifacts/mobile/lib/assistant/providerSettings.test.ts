@@ -329,6 +329,83 @@ test('saving a key for a new endpoint keeps the active endpoint key available', 
   assert.equal(await getProviderApiKey('custom', 'https://proxy-two.example.com/v1'), null);
 });
 
+test('endpoint-scoped deletion removes only the selected endpoint key', async () => {
+  const {
+    saveProviderApiKey,
+    getProviderApiKey,
+    hasStoredProviderApiKey,
+    deleteProviderApiKey,
+  } = await providerSettingsPromise;
+  secureStoreAvailable = true;
+  secureValues.clear();
+
+  await saveProviderApiKey('custom', 'key-a', 'https://proxy-a.example.com/v1');
+  await saveProviderApiKey('custom', 'key-b', 'https://proxy-b.example.com/v1');
+  await assert.rejects(
+    () => deleteProviderApiKey('custom', 'http://insecure.example.com/v1'),
+    /HTTPS/,
+  );
+  assert.equal(await getProviderApiKey('custom', 'https://proxy-a.example.com/v1'), 'key-a');
+  assert.equal(await getProviderApiKey('custom', 'https://proxy-b.example.com/v1'), 'key-b');
+
+  await deleteProviderApiKey('custom', 'https://proxy-a.example.com/v1');
+  assert.equal(await getProviderApiKey('custom', 'https://proxy-a.example.com/v1'), null);
+  assert.equal(await getProviderApiKey('custom', 'https://proxy-b.example.com/v1'), 'key-b');
+  assert.equal(await hasStoredProviderApiKey('custom'), true);
+
+  await deleteProviderApiKey('custom', 'https://proxy-b.example.com/v1');
+  assert.equal(await getProviderApiKey('custom', 'https://proxy-b.example.com/v1'), null);
+  assert.equal(await hasStoredProviderApiKey('custom'), false);
+
+  // Legacy raw key + marker is endpoint-scoped too.
+  secureValues.set('badboy-ai-provider-key-v1-custom', 'legacy-proxy-key');
+  secureValues.set('badboy-ai-provider-base-v1-custom', 'https://old-proxy.example.com/v1');
+  await deleteProviderApiKey('custom', 'https://other-proxy.example.com/v1');
+  assert.equal(await getProviderApiKey('custom', 'https://old-proxy.example.com/v1'), 'legacy-proxy-key');
+  await deleteProviderApiKey('custom', 'https://old-proxy.example.com/v1');
+  assert.equal(await getProviderApiKey('custom', 'https://old-proxy.example.com/v1'), null);
+  assert.equal(secureValues.has('badboy-ai-provider-base-v1-custom'), false);
+});
+
+test('rejects a ninth endpoint key without touching existing credentials', async () => {
+  const {
+    saveProviderApiKey,
+    getProviderApiKey,
+    deleteProviderApiKey,
+  } = await providerSettingsPromise;
+  secureStoreAvailable = true;
+  secureValues.clear();
+  const urls = Array.from({ length: 8 }, (_, index) => `https://proxy-${index + 1}.example.com/v1`);
+  for (let index = 0; index < urls.length; index += 1) {
+    await saveProviderApiKey('custom', `key-${index + 1}`, urls[index]);
+  }
+
+  // Updating an already stored endpoint still works at the limit.
+  await saveProviderApiKey('custom', 'key-1-rotated', urls[0]);
+  assert.equal(await getProviderApiKey('custom', urls[0]), 'key-1-rotated');
+
+  // A new endpoint is rejected and the previous record stays intact.
+  await assert.rejects(
+    () => saveProviderApiKey('custom', 'key-9', 'https://proxy-9.example.com/v1'),
+    /Provider/,
+  );
+  assert.equal(await getProviderApiKey('custom', 'https://proxy-9.example.com/v1'), null);
+  for (let index = 0; index < urls.length; index += 1) {
+    assert.equal(
+      await getProviderApiKey('custom', urls[index]),
+      index === 0 ? 'key-1-rotated' : `key-${index + 1}`,
+    );
+  }
+
+  // Deleting an endpoint frees a slot for a new endpoint.
+  await deleteProviderApiKey('custom', urls[0]);
+  await saveProviderApiKey('custom', 'key-9', 'https://proxy-9.example.com/v1');
+  assert.equal(await getProviderApiKey('custom', 'https://proxy-9.example.com/v1'), 'key-9');
+  for (let index = 1; index < urls.length; index += 1) {
+    assert.equal(await getProviderApiKey('custom', urls[index]), `key-${index + 1}`);
+  }
+});
+
 test('single-record v2 credentials stay readable and are preserved when another endpoint is saved', async () => {
   const {
     saveProviderApiKey,
