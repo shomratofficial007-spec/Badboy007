@@ -37,7 +37,7 @@ describe('SettingsAiSection', () => {
     jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   });
 
-  it('renders provider details, agent prompt and forwards the task run', async () => {
+  it('renders Badboy branding, agent prompt and forwards the task run', async () => {
     const onChangeAgentPrompt = jest.fn();
     const onRunAgentTask = jest.fn();
     const view = await render(
@@ -58,9 +58,12 @@ describe('SettingsAiSection', () => {
       />,
     );
 
-    expect(view.getByText('Server AI')).toBeOnTheScreen();
-    expect(view.getByText('badboy-fast')).toBeOnTheScreen();
-    expect(view.getByText('openrouter · fallback-model')).toBeOnTheScreen();
+    expect(view.getByText('Badboy')).toBeOnTheScreen();
+    expect(view.getByText('Badboy007')).toBeOnTheScreen();
+    expect(view.queryByText('Server AI')).toBeNull();
+    expect(view.queryByText('badboy-fast')).toBeNull();
+    expect(view.queryByText(/Multi-AI Fallback/)).toBeNull();
+    expect(view.queryByText(/openrouter/)).toBeNull();
     expect(view.getByText('Online AI: Enabled')).toBeOnTheScreen();
 
     await fireEvent.press(view.getByText('Features Control'));
@@ -76,7 +79,7 @@ describe('SettingsAiSection', () => {
     expect(onRunAgentTask).toHaveBeenCalledTimes(1);
   });
 
-  it('renders fallback disabled state and pending confirmation results', async () => {
+  it('hides internal provider details and renders pending confirmation results', async () => {
     const onRunAgentTask = jest.fn();
     const view = await render(
       <SettingsAiSection
@@ -94,9 +97,11 @@ describe('SettingsAiSection', () => {
       />,
     );
 
-    expect(view.getByText('openrouter')).toBeOnTheScreen();
-    expect(view.getByText('Model not selected')).toBeOnTheScreen();
-    expect(view.getByText('Disabled')).toBeOnTheScreen();
+    expect(view.getByText('Badboy')).toBeOnTheScreen();
+    expect(view.getByText('Badboy007')).toBeOnTheScreen();
+    expect(view.queryByText('openrouter')).toBeNull();
+    expect(view.queryByText('Model not selected')).toBeNull();
+    expect(view.queryByText('Disabled')).toBeNull();
     expect(view.getByText('Online AI: Disabled')).toBeOnTheScreen();
     expect(view.getByText(/টাস্ক স্ট্যাটাস: PERMISSION_PENDING \(42ms\)/)).toBeOnTheScreen();
     expect(view.getByText('plan ready')).toBeOnTheScreen();

@@ -5,11 +5,17 @@ import { getOwnerToken } from './ownerAuth';
 import {
   createProviderKeyStore,
   normalizeProviderBaseUrl,
-  parseProviderModelIds,
+  parseProviderModels,
+  type ModelCapability,
+  type ProviderModelEntry,
 } from './providerSettingsCore';
 
 export {
+  isBannedProviderModelId,
+  isValidProviderModelId,
   normalizeProviderBaseUrl,
+  type ModelCapability,
+  type ProviderModelEntry,
 } from './providerSettingsCore';
 
 export type AIProviderId = 'server' | 'openrouter' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia' | 'custom';
@@ -63,11 +69,11 @@ export async function deleteLocalOmniRouteApiKey(): Promise<void> {
  * Fetch provider models via the authenticated Worker. Provider keys are sent
  * only for the request and are not stored by the Worker.
  */
-export async function fetchProviderModels(
+export async function fetchProviderModelEntries(
   baseUrl: string,
   apiKey: string,
   providerId: Exclude<AIProviderId, 'server'>,
-): Promise<string[]> {
+): Promise<ProviderModelEntry[]> {
   const normalizedBaseUrl = normalizeProviderBaseUrl(baseUrl);
   const cleanApiKey = apiKey.trim();
   if (!cleanApiKey) throw new Error('প্রথমে API Key সংরক্ষণ করুন।');
@@ -94,5 +100,14 @@ export async function fetchProviderModels(
   if (!response.ok) {
     throw new Error(payload.error ?? 'Provider model list failed (HTTP ' + response.status + ').');
   }
-  return parseProviderModelIds(payload);
+  return parseProviderModels(payload);
+}
+
+export async function fetchProviderModels(
+  baseUrl: string,
+  apiKey: string,
+  providerId: Exclude<AIProviderId, 'server'>,
+): Promise<string[]> {
+  const entries = await fetchProviderModelEntries(baseUrl, apiKey, providerId);
+  return entries.map((entry) => entry.id);
 }
