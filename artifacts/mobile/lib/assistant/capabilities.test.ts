@@ -180,3 +180,35 @@ test("adapter approval and typed inputs follow the selected OpenAPI operation on
   assert.equal(capabilityRequiresApproval(legacy), false);
   assert.deepEqual(buildCapabilityInputs(legacy, { verbose: "true" }), { verbose: true });
 });
+
+test("int64 inputs reject unsafe whole numbers instead of silently rounding them", () => {
+  const capability: CapabilityRecord = {
+    id: "a2", name: "Ledger", sourceType: "adapter", label: "Adapter", status: "active",
+    createdAt: "", lastUsedAt: null,
+    spec: {
+      inputs: [],
+      steps: [],
+      operations: [
+        {
+          id: "post_entries", label: "POST /entries", method: "POST", target: "https://api.example.com/entries",
+          inputs: [
+            { name: "item_id", type: "number", required: true, format: "int64" },
+            { name: "quantity", type: "number", required: true, format: "int32" },
+          ],
+          steps: [{ tool: "guarded_http_fetch", args: { urlTemplate: "https://api.example.com/entries", method: "POST" } }],
+        },
+      ],
+    },
+  };
+  assert.deepEqual(buildCapabilityInputs(capability, { item_id: "9007199254740991", quantity: "3" }, "post_entries"), {
+    item_id: 9007199254740991, quantity: 3,
+  });
+  assert.throws(
+    () => buildCapabilityInputs(capability, { item_id: "9007199254740993", quantity: "3" }, "post_entries"),
+    /item_id নিরাপদ পূর্ণসংখ্যা/,
+  );
+  assert.throws(
+    () => buildCapabilityInputs(capability, { item_id: "1.5", quantity: "3" }, "post_entries"),
+    /item_id নিরাপদ পূর্ণসংখ্যা/,
+  );
+});

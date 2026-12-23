@@ -21,6 +21,8 @@ export interface CapabilityInputSpec {
   name: string;
   type: "string" | "number" | "boolean";
   required: boolean;
+  /** Preserved OpenAPI numeric format (e.g. int32 / int64) for precision checks. */
+  format?: string;
 }
 
 export interface CapabilityToolInfo {
@@ -187,6 +189,10 @@ export function capabilityInputsFor(capability: CapabilityRecord, operationId?: 
   return capability.spec?.inputs ?? [];
 }
 
+function isIntegerInputFormat(format: string | undefined): boolean {
+  return typeof format === "string" && /^u?int(8|16|32|64)$/.test(format.toLowerCase());
+}
+
 /**
  * Convert the text entered in the run form into typed inputs matching the
  * selected operation's (or legacy spec's) declared input list. Optional
@@ -212,6 +218,11 @@ export function buildCapabilityInputs(
     if (input.type === "number") {
       const parsed = Number(raw);
       if (!Number.isFinite(parsed)) throw new Error(`${input.name} একটি সংখ্যা হতে হবে।`);
+      // Never round an integer (e.g. int64) before sending: reject values that
+      // JavaScript cannot represent exactly instead of silently changing them.
+      if (isIntegerInputFormat(input.format) && (!/^-?\d+$/.test(raw) || !Number.isSafeInteger(parsed))) {
+        throw new Error(`${input.name} নিরাপদ পূর্ণসংখ্যা হতে হবে।`);
+      }
       out[input.name] = parsed;
     } else if (input.type === "boolean") {
       const lowered = raw.toLowerCase();

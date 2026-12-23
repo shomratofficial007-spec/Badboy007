@@ -989,3 +989,505 @@ test("MCP listTools follows nextCursor pagination and bounds hostile pagination"
   await huge.initialize();
   await assert.rejects(huge.listTools(), /200-tool limit/);
 });
+
+/* ---------- Devin PR #243 follow-up review regressions (2026-12-21) ---------- */
+
+test("OpenAPI integer formats are preserved and unsafe int64 values are rejected before JSON rounding", async () => {
+  const doc = {
+    openapi: "3.0.0",
+    info: { title: "Ledger API" },
+    servers: [{ url: "https://ledger.example.com" }],
+    paths: {
+      "/entries": {
+        post: {
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["item_id", "quantity"],
+                  properties: {
+                    item_id: { type: "integer", format: "int64" },
+                    quantity: { type: "integer" },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  const spec = adapterSpecFromOpenApi(doc, "https://ledger.example.com/openapi.json");
+  const operation = spec.operations?.[0];
+  assert.ok(operation);
+  assert.deepEqual(operation.inputs, [
+    { name: "item_id", type: "number", required: true, format: "int64" },
+    { name: "quantity", type: "number", required: true, format: "int32" },
+  ]);
+
+  // Persisted spec keeps the format metadata through validation.
+  const db = new MemoryDb();
+  const saved = await saveCapability(db, "owner-a", spec.name, "adapter", spec);
+  const stored = JSON.parse(db.rows[0].spec) as { operations: { inputs: unknown[] }[] };
+  assert.deepEqual(stored.operations[0].inputs[0], { name: "item_id", type: "number", required: true, format: "int64" });
+
+  const calls: { url: string; body: unknown }[] = [];
+  const fetcher = (async (input: unknown, init?: RequestInit) => {
+    calls.push({ url: String(input), body: JSON.parse(String(init?.body ?? "null")) });
+    return new Response("{}", { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  const path = `/api/capabilities/${saved.capability_id}/run`;
+  const post = (inputs: unknown) => new Request(`https://worker.example${path}`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ operation: "post_entries", approved: true, inputs }),
+  });
+
+  // A value beyond Number.MAX_SAFE_INTEGER cannot be represented exactly;
+  // reject it before any outbound request instead of silently rounding it.
+  const unsafe = await handleCapabilityRequest(
+    post({ item_id: 9007199254740992, quantity: 1 }), path, { AGENT_DB: db }, "owner-a", fetcher,
+  );
+  assert.equal(unsafe.status, 400);
+  assert.match(((await unsafe.json()) as { error: string }).error, /item_id must be a safe integer/);
+  assert.equal(calls.length, 0);
+
+  // A safe int64 value still goes out as an exact JSON number.
+  const ok = await handleCapabilityRequest(
+    post({ item_id: 9007199254740991, quantity: 3 }), path, { AGENT_DB: db }, "owner-a", fetcher,
+  );
+  assert.equal(ok.status, 200);
+  assert.deepEqual(calls[0]?.body, { item_id: 9007199254740991, quantity: 3 });
+});
+
+test("OpenAPI adapter gives colliding body inputs distinct names from path/query inputs", async () => {
+  const doc = {
+    openapi: "3.0.0",
+    info: { title: "Projects API" },
+    servers: [{ url: "https://projects.example.com" }],
+    paths: {
+      "/projects/{slug}": {
+        put: {
+          parameters: [{ name: "slug", in: "path", required: true }],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["slug"],
+                  properties: { slug: { type: "string" }, title: { type: "string" } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  const spec = adapterSpecFromOpenApi(doc, "https://projects.example.com/openapi.json");
+  const operation = spec.operations?.[0];
+  assert.ok(operation);
+  assert.equal(operation.target, "https://projects.example.com/projects/{{slug}}");
+  assert.deepEqual(operation.inputs, [
+    { name: "slug", type: "string", required: true },
+    { name: "slug_2", type: "string", required: true },
+    { name: "title", type: "string", required: false },
+  ]);
+
+  const bodies: unknown[] = [];
+  const urls: string[] = [];
+  const fetcher = (async (input: unknown, init?: RequestInit) => {
+    urls.push(String(input));
+    bodies.push(JSON.parse(String(init?.body ?? "null")));
+    return new Response("{}", { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  await runDeclarativeSkill(spec, { slug: "old-project", slug_2: "new-project" }, {
+    fetcher, approved: true, operation: operation.id,
+  });
+  assert.equal(urls[0], "https://projects.example.com/projects/old-project");
+  assert.deepEqual(bodies[0], { slug: "new-project" });
+});
+
+test("OpenAPI adapter skips operations whose JSON body needs unsupported object/array inputs", async () => {
+  const doc = {
+    openapi: "3.0.0",
+    info: { title: "Mixed API" },
+    servers: [{ url: "https://mixed.example.com" }],
+    components: {
+      schemas: {
+        Meta: { type: "object", properties: { owner: { type: "string" } } },
+      },
+    },
+    paths: {
+      "/items": {
+        post: {
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["tags", "meta"],
+                  properties: {
+                    name: { type: "string" },
+                    tags: { type: "array", items: { type: "string" } },
+                    meta: { $ref: "#/components/schemas/Meta" },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      "/health": { get: {} },
+    },
+  };
+  const spec = adapterSpecFromOpenApi(doc, "https://mixed.example.com/openapi.json");
+  assert.deepEqual(spec.operations?.map((op) => op.id), ["get_health"]);
+
+  // A document whose only operation requires an array/object body is not
+  // imported as a broken empty-body adapter.
+  assert.throws(() => adapterSpecFromOpenApi({
+    openapi: "3.0.0",
+    info: { title: "Arrays only" },
+    paths: { "/items": doc.paths["/items"] },
+  }, "https://mixed.example.com/openapi.json"), /no usable operations/);
+});
+
+test("OpenAPI adapter omits unsupported optional body fields but rejects unsupported required fields", async () => {
+  const doc = {
+    openapi: "3.0.0",
+    info: { title: "Optional Fields API" },
+    servers: [{ url: "https://items.example.com" }],
+    paths: {
+      "/items": {
+        post: {
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  minProperties: 1,
+                  required: ["title"],
+                  properties: {
+                    title: { type: "string" },
+                    tags: { type: "array", items: { type: "string" } },
+                    metadata: { type: "object", properties: { source: { type: "string" } } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  const spec = adapterSpecFromOpenApi(doc, "https://items.example.com/openapi.json");
+  const operation = spec.operations?.[0];
+  assert.ok(operation);
+  assert.deepEqual(operation.inputs, [{ name: "title", type: "string", required: true }]);
+
+  const bodies: unknown[] = [];
+  const fetcher = (async (_input: unknown, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body ?? "null")));
+    return new Response("{}", { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  await runDeclarativeSkill(spec, { title: "Widget" }, { fetcher, approved: true, operation: operation.id });
+  assert.deepEqual(bodies[0], { title: "Widget" });
+
+  const requiredUnsupported = structuredClone(doc);
+  requiredUnsupported.paths["/items"].post.requestBody.content["application/json"].schema.required.push("tags");
+  assert.throws(() => adapterSpecFromOpenApi(requiredUnsupported, "https://items.example.com/openapi.json"), /no usable operations/);
+});
+
+test("OpenAPI adapter skips unsupported-only bodies that cannot meet minProperties", () => {
+  const doc = {
+    openapi: "3.0.0",
+    info: { title: "Array Patch API" },
+    paths: {
+      "/items": {
+        patch: {
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  minProperties: 1,
+                  properties: {
+                    tags: { type: "array", items: { type: "string" } },
+                    labels: { type: "array", items: { type: "string" } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  assert.throws(() => adapterSpecFromOpenApi(doc, "https://items.example.com/openapi.json"), /no usable operations/);
+});
+
+test("OpenAPI adapter keeps optional body operations and omits unsatisfiable request bodies", async () => {
+  const doc = {
+    openapi: "3.0.0",
+    info: { title: "Refresh API" },
+    servers: [{ url: "https://items.example.com" }],
+    paths: {
+      "/refresh": {
+        post: {
+          parameters: [{ name: "mode", in: "query", required: true }],
+          requestBody: {
+            required: false,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  minProperties: 1,
+                  properties: { tags: { type: "array", items: { type: "string" } } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  const spec = adapterSpecFromOpenApi(doc, "https://items.example.com/openapi.json");
+  const operation = spec.operations?.[0];
+  assert.ok(operation);
+  assert.deepEqual(operation.inputs, [{ name: "mode", type: "string", required: true }]);
+
+  const calls: { url: string; body: BodyInit | null | undefined }[] = [];
+  const fetcher = (async (input: unknown, init?: RequestInit) => {
+    calls.push({ url: String(input), body: init?.body });
+    return new Response("{}", { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  await runDeclarativeSkill(spec, { mode: "fast" }, { fetcher, approved: true, operation: operation.id });
+  assert.deepEqual(calls, [{ url: "https://items.example.com/refresh?mode=fast", body: undefined }]);
+});
+
+test("OpenAPI 3.1 readOnly ref siblings are excluded from request bodies", async () => {
+  const doc = {
+    openapi: "3.1.0",
+    info: { title: "Items API" },
+    servers: [{ url: "https://items.example.com" }],
+    components: { schemas: { Metadata: { type: "object", properties: { source: { type: "string" } } } } },
+    paths: {
+      "/items": {
+        post: {
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["title", "metadata"],
+                  properties: {
+                    title: { type: "string" },
+                    metadata: { $ref: "#/components/schemas/Metadata", readOnly: true },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  const spec = adapterSpecFromOpenApi(doc, "https://items.example.com/openapi.json");
+  const operation = spec.operations?.[0];
+  assert.ok(operation);
+  assert.deepEqual(operation.inputs, [{ name: "title", type: "string", required: true }]);
+
+  const bodies: unknown[] = [];
+  const fetcher = (async (_input: unknown, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body ?? "null")));
+    return new Response("{}", { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  await runDeclarativeSkill(spec, { title: "Widget" }, { fetcher, approved: true, operation: operation.id });
+  assert.deepEqual(bodies[0], { title: "Widget" });
+});
+
+test("OpenAPI 3.0 ignores readOnly beside a reference object", async () => {
+  const doc = {
+    openapi: "3.0.0",
+    info: { title: "Items API" },
+    servers: [{ url: "https://items.example.com" }],
+    components: { schemas: { Title: { type: "string" } } },
+    paths: {
+      "/items": {
+        post: {
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["title"],
+                  properties: {
+                    title: { $ref: "#/components/schemas/Title", readOnly: true },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  const spec = adapterSpecFromOpenApi(doc, "https://items.example.com/openapi.json");
+  const operation = spec.operations?.[0];
+  assert.ok(operation);
+  assert.deepEqual(operation.inputs, [{ name: "title", type: "string", required: true }]);
+
+  const bodies: unknown[] = [];
+  const fetcher = (async (_input: unknown, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body ?? "null")));
+    return new Response("{}", { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  await runDeclarativeSkill(spec, { title: "Widget" }, { fetcher, approved: true, operation: operation.id });
+  assert.deepEqual(bodies[0], { title: "Widget" });
+});
+
+test("OpenAPI adapter accepts scalar-compatible allOf while rejecting ambiguous compositions", () => {
+  const doc = {
+    openapi: "3.0.0",
+    info: { title: "Scalar Composition API" },
+    paths: {
+      "/items": {
+        post: {
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["name"],
+                  properties: {
+                    name: { type: "string", allOf: [{ minLength: 1 }, { maxLength: 80 }] },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  const spec = adapterSpecFromOpenApi(doc, "https://items.example.com/openapi.json");
+  assert.deepEqual(spec.operations?.[0]?.inputs, [{ name: "name", type: "string", required: true }]);
+
+  const incompatible = {
+    openapi: "3.0.0",
+    info: { title: "Incompatible Composition API" },
+    paths: {
+      "/items": {
+        post: {
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["name"],
+                  properties: { name: { type: "string", allOf: [{ type: "object" }] } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  assert.throws(() => adapterSpecFromOpenApi(incompatible, "https://items.example.com/openapi.json"), /no usable operations/);
+});
+
+test("OpenAPI adapter omits required fields marked readOnly in scalar allOf branches", async () => {
+  const doc = {
+    openapi: "3.0.0",
+    info: { title: "Shared Items API" },
+    servers: [{ url: "https://items.example.com" }],
+    paths: {
+      "/items": {
+        post: {
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["id", "title"],
+                  properties: {
+                    id: { type: "string", allOf: [{ readOnly: true }] },
+                    title: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  const spec = adapterSpecFromOpenApi(doc, "https://items.example.com/openapi.json");
+  const operation = spec.operations?.[0];
+  assert.ok(operation);
+  assert.deepEqual(operation.inputs, [{ name: "title", type: "string", required: true }]);
+
+  const bodies: unknown[] = [];
+  const fetcher = (async (_input: unknown, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body ?? "null")));
+    return new Response("{}", { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  await runDeclarativeSkill(spec, { title: "Widget" }, { fetcher, approved: true, operation: operation.id });
+  assert.deepEqual(bodies[0], { title: "Widget" });
+});
+
+test("OpenAPI adapter excludes readOnly fields from request inputs and body templates", async () => {
+  const doc = {
+    openapi: "3.0.0",
+    info: { title: "Items API" },
+    servers: [{ url: "https://items.example.com" }],
+    components: {
+      schemas: {
+        Item: {
+          type: "object",
+          required: ["id", "name", "serverTag"],
+          properties: {
+            id: { type: "string", readOnly: true },
+            name: { type: "string" },
+            serverTag: { $ref: "#/components/schemas/ReadOnlyTag" },
+          },
+        },
+        ReadOnlyTag: { type: "string", readOnly: true },
+      },
+    },
+    paths: {
+      "/items": {
+        post: {
+          requestBody: {
+            required: true,
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Item" } } },
+          },
+        },
+      },
+    },
+  };
+  const spec = adapterSpecFromOpenApi(doc, "https://items.example.com/openapi.json");
+  const operation = spec.operations?.[0];
+  assert.ok(operation);
+  assert.deepEqual(operation.inputs, [{ name: "name", type: "string", required: true }]);
+
+  const bodies: unknown[] = [];
+  const fetcher = (async (_input: unknown, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body ?? "null")));
+    return new Response("{}", { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  await runDeclarativeSkill(spec, { name: "Widget" }, { fetcher, approved: true, operation: operation.id });
+  assert.deepEqual(bodies[0], { name: "Widget" });
+});
