@@ -70,6 +70,7 @@ export function ProviderManagerSection() {
   const [savingKey, setSavingKey] = useState(false);
   const [error, setError] = useState('');
   const requestIdRef = useRef(0);
+  const routingVersionRef = useRef(0);
 
   const selectedModel = settings.aiProvider === selectedProvider ? settings.aiModel : '';
   const normalizedCurrentBaseUrl = (() => {
@@ -120,6 +121,7 @@ export function ProviderManagerSection() {
   // Sync toggle & provider selection if settings change externally.
   useEffect(() => {
     if (settings.aiProvider !== 'server') {
+      routingVersionRef.current += 1;
       setEnabled(true);
       setSelectedProvider(settings.aiProvider);
     }
@@ -174,6 +176,7 @@ export function ProviderManagerSection() {
 
   const handleBaseUrlChange = (value: string) => {
     requestIdRef.current += 1;
+    routingVersionRef.current += 1;
     setBaseUrl(value);
     setManualModelId('');
     setModels([]);
@@ -184,6 +187,7 @@ export function ProviderManagerSection() {
 
   const handleToggle = (next: boolean) => {
     requestIdRef.current += 1;
+    routingVersionRef.current += 1;
     setEnabled(next);
     setKeyDraft('');
     setManualModelId('');
@@ -206,6 +210,7 @@ export function ProviderManagerSection() {
   const handleSelectProvider = (id: ExternalProviderId) => {
     if (id === selectedProvider) return;
     requestIdRef.current += 1;
+    routingVersionRef.current += 1;
     setSelectedProvider(id);
   };
 
@@ -232,6 +237,7 @@ export function ProviderManagerSection() {
 
   const handleRemoveKey = async () => {
     requestIdRef.current += 1;
+    routingVersionRef.current += 1;
     try {
       await deleteProviderApiKey(selectedProvider);
       setKeyConfigured(false);
@@ -269,28 +275,35 @@ export function ProviderManagerSection() {
     }
   };
 
-  const requireStoredProviderKey = async () => {
-    const storedKey = await getProviderApiKey(selectedProvider);
+  const requireStoredProviderKey = async (
+    providerId: ExternalProviderId,
+    routingVersion: number,
+  ) => {
+    const storedKey = await getProviderApiKey(providerId);
+    if (routingVersionRef.current !== routingVersion) return false;
     if (!storedKey) {
       setKeyConfigured(false);
       throw new Error('প্রথমে API Key সংরক্ষণ করুন।');
     }
+    return true;
   };
 
   const handleSelectModel = async (modelId: string) => {
     try {
+      const routingVersion = routingVersionRef.current;
+      const providerId = selectedProvider;
       const normalizedUrl = normalizeProviderBaseUrl(baseUrl);
       if (!modelsSource ||
-        modelsSource.providerId !== selectedProvider ||
+        modelsSource.providerId !== providerId ||
         modelsSource.baseUrl !== normalizedUrl) {
         throw new Error('URL বদলেছে—নতুন URL-এর মডেল লিস্ট লোড করে তারপর মডেল বাছুন।');
       }
       if (!isValidProviderModelId(modelId)) {
         throw new Error('এই মডেলটি অনুমোদিত নয়; বৈধ Model ID বেছে নিন।');
       }
-      await requireStoredProviderKey();
+      if (!(await requireStoredProviderKey(providerId, routingVersion))) return;
       updateSettings({
-        aiProvider: selectedProvider,
+        aiProvider: providerId,
         aiBaseUrl: normalizedUrl,
         aiModel: modelId,
         localOmniRouteEnabled: false,
@@ -304,6 +317,8 @@ export function ProviderManagerSection() {
 
   const handleSaveManualModel = async () => {
     try {
+      const routingVersion = routingVersionRef.current;
+      const providerId = selectedProvider;
       const normalizedUrl = normalizeProviderBaseUrl(baseUrl);
       const cleanModel = manualModelId.trim();
       if (!cleanModel) throw new Error('Manual Model ID দিন।');
@@ -313,9 +328,9 @@ export function ProviderManagerSection() {
       if (!isValidProviderModelId(cleanModel)) {
         throw new Error('Model ID-এর ফরম্যাট সঠিক নয় (1–200 অনুমোদিত অক্ষর)।');
       }
-      await requireStoredProviderKey();
+      if (!(await requireStoredProviderKey(providerId, routingVersion))) return;
       updateSettings({
-        aiProvider: selectedProvider,
+        aiProvider: providerId,
         aiBaseUrl: normalizedUrl,
         aiModel: cleanModel,
         localOmniRouteEnabled: false,

@@ -1,4 +1,4 @@
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import React from 'react';
 import { Alert } from 'react-native';
 
@@ -354,6 +354,86 @@ describe('ProviderManagerSection', () => {
       expect(view.getByText('প্রথমে API Key সংরক্ষণ করুন।')).toBeOnTheScreen();
     });
     expect(mockGetProviderApiKey).toHaveBeenCalledWith('custom');
+    expect(mockUpdateSettings).not.toHaveBeenCalled();
+    expect(Alert.alert).not.toHaveBeenCalled();
+  });
+
+  it('does not reactivate a provider when toggled OFF during model selection key lookup', async () => {
+    mockSettings = {
+      ...mockSettings,
+      aiProvider: 'custom',
+      aiBaseUrl: 'https://proxy-one.example.com/v1',
+      aiModel: 'model-a',
+    };
+    mockGetProviderApiKey.mockResolvedValue('proxy-saved-key');
+    mockFetchProviderModelEntries.mockResolvedValue([
+      { id: 'model-a', capabilities: ['text'] },
+    ]);
+    const view = await render(<ProviderManagerSection />);
+    await waitFor(() => {
+      expect(view.getByText('model-a')).toBeOnTheScreen();
+    });
+
+    let resolveKey: (value: string | null) => void = () => {};
+    mockGetProviderApiKey.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveKey = resolve;
+    }));
+    mockUpdateSettings.mockClear();
+    (Alert.alert as jest.Mock).mockClear();
+
+    await fireEvent.press(view.getByRole('button', { name: /model-a/ }));
+    await fireEvent(view.getByLabelText('Select / Add Provider'), 'valueChange', false);
+    expect(mockUpdateSettings).toHaveBeenCalledWith({
+      aiProvider: 'server',
+      aiBaseUrl: '',
+      aiModel: 'qwen/qwen3.8-27b',
+      localOmniRouteEnabled: false,
+    });
+
+    mockUpdateSettings.mockClear();
+    await act(async () => {
+      resolveKey('proxy-saved-key');
+      await Promise.resolve();
+    });
+
+    expect(mockUpdateSettings).not.toHaveBeenCalled();
+    expect(Alert.alert).not.toHaveBeenCalled();
+  });
+
+  it('does not save a manual model from a URL changed during key lookup', async () => {
+    mockSettings = {
+      ...mockSettings,
+      aiProvider: 'custom',
+      aiBaseUrl: 'https://proxy-one.example.com/v1',
+      aiModel: 'model-a',
+    };
+    mockGetProviderApiKey.mockResolvedValue('proxy-saved-key');
+    mockFetchProviderModelEntries.mockResolvedValue([
+      { id: 'model-a', capabilities: ['text'] },
+    ]);
+    const view = await render(<ProviderManagerSection />);
+    await waitFor(() => {
+      expect(view.getByText('model-a')).toBeOnTheScreen();
+    });
+
+    let resolveKey: (value: string | null) => void = () => {};
+    mockGetProviderApiKey.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveKey = resolve;
+    }));
+    await fireEvent.changeText(view.getByLabelText('Manual Model ID'), 'model-b');
+    mockUpdateSettings.mockClear();
+    (Alert.alert as jest.Mock).mockClear();
+
+    await fireEvent.press(view.getByRole('button', { name: 'Save Model ID' }));
+    await fireEvent.changeText(
+      view.getByPlaceholderText('https://api.example.com/v1'),
+      'https://proxy-two.example.com/v1',
+    );
+    await act(async () => {
+      resolveKey('proxy-saved-key');
+      await Promise.resolve();
+    });
+
     expect(mockUpdateSettings).not.toHaveBeenCalled();
     expect(Alert.alert).not.toHaveBeenCalled();
   });
