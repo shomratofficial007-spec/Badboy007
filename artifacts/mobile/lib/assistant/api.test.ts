@@ -1034,6 +1034,37 @@ test('Local OmniRoute bounds a large capability_run result before serialization 
   assert.equal((output.match(/<<<END_UNTRUSTED_DATA>>>/g) ?? []).length, 1);
 });
 
+test('serializeLocalToolResult keeps more than 20 complete Home Assistant states within budget', async () => {
+  const { serializeLocalToolResult } = await import('./localOmniRouteCore');
+  const states = Array.from({ length: 65 }, (_, index) => ({
+    entityId: `sensor.room_${index + 1}`,
+    state: index % 2 === 0 ? 'off' : 'on',
+    friendlyName: `Room ${index + 1}`,
+  }));
+  const result = { ok: true, result: states };
+  const full = JSON.stringify(result);
+  assert.ok(full.length > 4000, `expected a full result over 4,000 characters, got ${full.length}`);
+
+  const output = serializeLocalToolResult(result);
+  assert.ok(output.length <= 4000);
+  const parsed = JSON.parse(output) as {
+    ok?: boolean;
+    truncated?: boolean;
+    result?: Array<Record<string, unknown> | string>;
+  };
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.truncated, true);
+  assert.ok(Array.isArray(parsed.result));
+  const entries = parsed.result ?? [];
+  const marker = entries.at(-1);
+  assert.equal(typeof marker, 'string');
+  const completeStates = entries.slice(0, -1);
+  assert.ok(completeStates.length > 20, `expected more than 20 complete states, got ${completeStates.length}`);
+  assert.deepEqual(completeStates[30], states[30], 'the 31st room state must survive complete');
+  assert.equal(marker, `[truncated ${states.length - completeStates.length} items]`);
+  assert.deepEqual(completeStates[0], states[0]);
+});
+
 test('serializeLocalToolResult shrinks complex local results to bounded complete JSON', async () => {
   const { serializeLocalToolResult } = await import('./localOmniRouteCore');
   assert.equal(serializeLocalToolResult({ ok: true }), '{"ok":true}');

@@ -368,16 +368,16 @@ export function serializeLocalToolResult(result: unknown, maxChars = MAX_TOOL_RE
   const wrapped: Record<string, unknown> = rootObject
     ? Object.fromEntries(Object.entries(normalized as Record<string, unknown>))
     : { result: normalized };
-  const configs: Array<Omit<BoundedCloneLimits, 'stringLimit'>> = [
-    { arrayLimit: 20, objectKeyLimit: 32, depthLimit: 6 },
-    { arrayLimit: 8, objectKeyLimit: 16, depthLimit: 5 },
-    { arrayLimit: 3, objectKeyLimit: 8, depthLimit: 4 },
-    { arrayLimit: 1, objectKeyLimit: 4, depthLimit: 3 },
+  const configs: Array<Omit<BoundedCloneLimits, 'stringLimit' | 'arrayLimit'>> = [
+    { objectKeyLimit: 32, depthLimit: 6 },
+    { objectKeyLimit: 16, depthLimit: 5 },
+    { objectKeyLimit: 8, depthLimit: 4 },
+    { objectKeyLimit: 4, depthLimit: 3 },
   ];
   for (const config of configs) {
-    const build = (stringLimit: number): string | null => {
+    const build = (stringLimit: number, arrayLimit: number): string | null => {
       try {
-        const cloned = cloneBoundedValue(wrapped, { ...config, stringLimit });
+        const cloned = cloneBoundedValue(wrapped, { ...config, stringLimit, arrayLimit });
         const record = cloned !== null && typeof cloned === 'object' && !Array.isArray(cloned)
           ? cloned as Record<string, unknown>
           : { result: cloned };
@@ -386,14 +386,27 @@ export function serializeLocalToolResult(result: unknown, maxChars = MAX_TOOL_RE
         return null;
       }
     };
-    const base = build(0);
+    const base = build(0, 1);
     if (base === null || base.length > maxChars) continue;
     let low = 0;
     let high = maxChars;
-    let best = base;
+    let bestStringLimit = 0;
     while (low <= high) {
       const mid = Math.floor((low + high) / 2);
-      const candidate = build(mid);
+      const candidate = build(mid, 1);
+      if (candidate !== null && candidate.length <= maxChars) {
+        bestStringLimit = mid;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    let best = build(bestStringLimit, 1) ?? base;
+    low = 1;
+    high = maxChars;
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      const candidate = build(bestStringLimit, mid);
       if (candidate !== null && candidate.length <= maxChars) {
         best = candidate;
         low = mid + 1;
