@@ -3,12 +3,31 @@ import { mock, test } from 'node:test';
 import { createProviderKeyStore } from './providerSettingsCore';
 
 let secureStoreAvailable = true;
+let failNextSecureSet: string | null = null;
+let failNextSecureDelete: string | null = null;
 const secureValues = new Map<string, string>();
+async function mockSetItemAsync(key: string, value: string) {
+  if (!/^[A-Za-z0-9._-]+$/.test(key)) throw new Error('Invalid key provided to SecureStore.');
+  if (failNextSecureSet) {
+    const message = failNextSecureSet;
+    failNextSecureSet = null;
+    throw new Error(message);
+  }
+  secureValues.set(key, value);
+}
+async function mockDeleteItemAsync(key: string) {
+  if (failNextSecureDelete) {
+    const message = failNextSecureDelete;
+    failNextSecureDelete = null;
+    throw new Error(message);
+  }
+  secureValues.delete(key);
+}
 const keyStore = createProviderKeyStore({
   isAvailableAsync: async () => secureStoreAvailable,
-  setItemAsync: async (key, value) => { if (!/^[A-Za-z0-9._-]+$/.test(key)) throw new Error('Invalid key provided to SecureStore.'); secureValues.set(key, value); },
+  setItemAsync: mockSetItemAsync,
   getItemAsync: async (key) => secureValues.get(key) ?? null,
-  deleteItemAsync: async (key) => { secureValues.delete(key); },
+  deleteItemAsync: mockDeleteItemAsync,
 });
 
 let ownerToken: string | null = 'owner-token-test';
@@ -20,9 +39,9 @@ let providerRequest: { url: string; init?: RequestInit } | null = null;
 mock.module('expo-secure-store', {
   namedExports: {
     isAvailableAsync: async () => secureStoreAvailable,
-    setItemAsync: async (key: string, value: string) => { if (!/^[A-Za-z0-9._-]+$/.test(key)) throw new Error('Invalid key provided to SecureStore.'); secureValues.set(key, value); },
+    setItemAsync: mockSetItemAsync,
     getItemAsync: async (key: string) => secureValues.get(key) ?? null,
-    deleteItemAsync: async (key: string) => { secureValues.delete(key); },
+    deleteItemAsync: mockDeleteItemAsync,
   },
 });
 mock.module('expo/fetch', {
@@ -97,7 +116,7 @@ test('fetchProviderModelEntries parses real capabilities and defaults missing me
     ],
   }), { status: 200, headers: { 'Content-Type': 'application/json' } });
 
-  const entries = await fetchProviderModelEntries('https://openrouter.ai/api/v1', 'provider-key', 'openrouter');
+  const entries = await fetchProviderModelEntries('https://api.groq.com/openai/v1', 'provider-key', 'groq');
   assert.deepEqual(entries, [
     { id: 'model-a', capabilities: ['text'] },
     { id: 'model-b', capabilities: ['text', 'vision', 'tool'] },
@@ -232,6 +251,103 @@ test('provider API key lookup keeps custom proxy keys scoped to their saved endp
   assert.equal(secureValues.has('badboy-ai-provider-base-v1-groq'), false);
 });
 
+
+test('failed provider key save leaves the previous key and endpoint pair untouched', async () => {
+  const { saveProviderApiKey, getProviderApiKey, deleteProviderApiKey } = await providerSettingsPromise;
+  secureStoreAvailable = true;
+  secureValues.clear();
+  await saveProviderApiKey('groq', 'old-proxy-key', 'https://old-proxy.example.com/v1');
+  assert.equal(await getProviderApiKey('groq', 'https://old-proxy.example.com/v1'), 'old-proxy-key');
+
+  failNextSecureSet = 'SecureStore write failed';
+  await assert.rejects(
+    () => saveProviderApiKey('groq', 'new-proxy-key', 'https://new-proxy.example.com/v1'),
+    /SecureStore write failed/,
+  );
+
+  // The whole credential write failed, so the old key still belongs only to
+  // the old proxy and the new key was never stored anywhere.
+  assert.equal(await getProviderApiKey('groq', 'https://old-proxy.example.com/v1'), 'old-proxy-key');
+  assert.equal(await getProviderApiKey('groq', 'https://new-proxy.example.com/v1'), null);
+  assert.equal(await getProviderApiKey('groq'), null);
+  assert.ok([...secureValues.values()].every((value) => !value.includes('new-proxy-key')));
+  await deleteProviderApiKey('groq');
+});
+
+test('legacy raw keys and markers migrate atomically and stale markers cannot override a new credential', async () => {
+  const { saveProviderApiKey, getProviderApiKey, deleteProviderApiKey } = await providerSettingsPromise;
+  secureStoreAvailable = true;
+  secureValues.clear();
+  secureValues.set('badboy-ai-provider-key-v1-groq', 'legacy-proxy-key');
+  secureValues.set('badboy-ai-provider-base-v1-groq', 'https://old-proxy.example.com/v1');
+
+  assert.equal(await getProviderApiKey('groq'), null);
+  assert.equal(await getProviderApiKey('groq', 'https://old-proxy.example.com/v1'), 'legacy-proxy-key');
+  assert.equal(await getProviderApiKey('groq', 'https://new-proxy.example.com/v1'), null);
+
+  // Fail the best-effort legacy marker cleanup: the single record already
+  // carries the new endpoint, so the leftover marker is ignored.
+  failNextSecureDelete = 'marker cleanup failed';
+  await saveProviderApiKey('groq', 'new-proxy-key', 'https://new-proxy.example.com/v1');
+  assert.equal(secureValues.has('badboy-ai-provider-base-v1-groq'), true);
+  assert.equal(await getProviderApiKey('groq', 'https://old-proxy.example.com/v1'), null);
+  assert.equal(await getProviderApiKey('groq', 'https://new-proxy.example.com/v1'), 'new-proxy-key');
+  assert.equal(await getProviderApiKey('groq'), null);
+
+  // A later delete removes the record and then clears the stale marker
+  // without letting marker cleanup failures break deletion.
+  await deleteProviderApiKey('groq');
+  assert.equal(await getProviderApiKey('groq', 'https://new-proxy.example.com/v1'), null);
+  assert.equal(secureValues.has('badboy-ai-provider-base-v1-groq'), false);
+});
+
+test('provider key presence check reports stored credentials independent of endpoint matching', async () => {
+  const {
+    saveProviderApiKey,
+    getProviderApiKey,
+    hasStoredProviderApiKey,
+    deleteProviderApiKey,
+  } = await providerSettingsPromise;
+  secureStoreAvailable = true;
+  secureValues.clear();
+  assert.equal(await hasStoredProviderApiKey('custom'), false);
+
+  secureValues.set('badboy-ai-provider-key-v1-custom', 'legacy-unbound-key');
+  assert.equal(await getProviderApiKey('custom', 'https://proxy.example.com/v1'), null);
+  assert.equal(await hasStoredProviderApiKey('custom'), true);
+
+  await saveProviderApiKey('custom', 'bound-key', 'https://proxy.example.com/v1');
+  assert.equal(await hasStoredProviderApiKey('custom'), true);
+  await deleteProviderApiKey('custom');
+  assert.equal(await hasStoredProviderApiKey('custom'), false);
+
+  secureStoreAvailable = false;
+  assert.equal(await hasStoredProviderApiKey('custom'), false);
+  secureStoreAvailable = true;
+});
+
+test('malformed credential records and legacy markers fail closed', async () => {
+  const { getProviderApiKey } = await providerSettingsPromise;
+  secureStoreAvailable = true;
+  secureValues.clear();
+  secureValues.set('badboy-ai-provider-key-v1-groq', 'bbcred:v2:{not-json');
+  assert.equal(await getProviderApiKey('groq', 'https://api.groq.com/openai/v1'), null);
+  assert.equal(await getProviderApiKey('groq'), null);
+
+  secureValues.set('badboy-ai-provider-key-v1-groq', 'bbcred:v2:{"apiKey":"record-key","baseUrl":"http://insecure.example.com"}');
+  assert.equal(await getProviderApiKey('groq', 'https://api.groq.com/openai/v1'), null);
+
+  secureValues.set('badboy-ai-provider-key-v1-groq', 'legacy-key');
+  secureValues.set('badboy-ai-provider-base-v1-groq', 'not a url');
+  assert.equal(await getProviderApiKey('groq', 'https://api.groq.com/openai/v1'), null);
+  assert.equal(await getProviderApiKey('groq'), null);
+
+  secureValues.delete('badboy-ai-provider-base-v1-groq');
+  secureValues.set('badboy-ai-provider-key-v1-groq', '   ');
+  assert.equal(await getProviderApiKey('groq', 'https://api.groq.com/openai/v1'), null);
+  secureValues.set('badboy-ai-provider-key-v1-groq', 'legacy\ninjected-key');
+  assert.equal(await getProviderApiKey('groq', 'https://api.groq.com/openai/v1'), null);
+});
 
 test('provider presets include the additional Groq-compatible providers from PR #113', async () => {
   const { AI_PROVIDER_PRESETS } = await providerSettingsPromise;

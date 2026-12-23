@@ -8,8 +8,9 @@ import { DEFAULT_SETTINGS, type AssistantSettings } from '@/lib/assistant/types'
 
 const mockUpdateSettings = jest.fn();
 let mockSettings: AssistantSettings = { ...DEFAULT_SETTINGS };
-const mockGetProviderApiKey = jest.fn(async (_providerId: string): Promise<string | null> => null);
-const mockSaveProviderApiKey = jest.fn(async (_providerId: string, _key: string) => {});
+const mockGetProviderApiKey = jest.fn(async (_providerId: string, _expectedBaseUrl?: string): Promise<string | null> => null);
+const mockHasStoredProviderApiKey = jest.fn(async (_providerId: string): Promise<boolean> => false);
+const mockSaveProviderApiKey = jest.fn(async (_providerId: string, _key: string, _baseUrl?: string) => {});
 const mockDeleteProviderApiKey = jest.fn(async (_providerId: string) => {});
 const mockFetchProviderModelEntries = jest.fn(async (
   _baseUrl: string,
@@ -48,8 +49,9 @@ jest.mock('@/lib/assistant/providerSettings', () => {
   const actual = jest.requireActual('@/lib/assistant/providerSettings');
   return {
     ...actual,
-    getProviderApiKey: (providerId: string) => mockGetProviderApiKey(providerId),
-    saveProviderApiKey: (providerId: string, key: string) => mockSaveProviderApiKey(providerId, key),
+    getProviderApiKey: (providerId: string, expectedBaseUrl?: string) => mockGetProviderApiKey(providerId, expectedBaseUrl),
+    hasStoredProviderApiKey: (providerId: string) => mockHasStoredProviderApiKey(providerId),
+    saveProviderApiKey: (providerId: string, key: string, baseUrl?: string) => mockSaveProviderApiKey(providerId, key, baseUrl),
     deleteProviderApiKey: (providerId: string) => mockDeleteProviderApiKey(providerId),
     fetchProviderModelEntries: (baseUrl: string, apiKey: string, providerId: string) => mockFetchProviderModelEntries(baseUrl, apiKey, providerId),
   };
@@ -111,6 +113,7 @@ describe('ProviderManagerSection', () => {
       localOmniRouteEnabled: false,
     };
     mockGetProviderApiKey.mockResolvedValue(null);
+    mockHasStoredProviderApiKey.mockResolvedValue(false);
     mockFetchProviderModelEntries.mockResolvedValue([
       { id: 'qwen/qwen3.8-27b', capabilities: ['text', 'tool'] },
       { id: 'llama-3.2-vision', capabilities: ['text', 'vision'] },
@@ -154,7 +157,11 @@ describe('ProviderManagerSection', () => {
     await fireEvent.press(view.getByRole('button', { name: 'Save API Key' }));
 
     await waitFor(() => {
-      expect(mockSaveProviderApiKey).toHaveBeenCalledWith('groq', 'gsk-test-secret');
+      expect(mockSaveProviderApiKey).toHaveBeenCalledWith(
+        'groq',
+        'gsk-test-secret',
+        'https://api.groq.com/openai/v1',
+      );
       expect(mockFetchProviderModelEntries).toHaveBeenCalledWith(
         'https://api.groq.com/openai/v1',
         'gsk-test-secret',
@@ -170,6 +177,7 @@ describe('ProviderManagerSection', () => {
 
     mockGetProviderApiKey.mockResolvedValue('gsk-test-secret');
     await fireEvent.press(view.getByRole('button', { name: /llama-3.2-vision/ }));
+    expect(mockGetProviderApiKey).toHaveBeenCalledWith('groq', 'https://api.groq.com/openai/v1');
     expect(mockUpdateSettings).toHaveBeenCalledWith({
       aiProvider: 'groq',
       aiBaseUrl: 'https://api.groq.com/openai/v1',
@@ -189,6 +197,7 @@ describe('ProviderManagerSection', () => {
 
     const view = await render(<ProviderManagerSection />);
     await waitFor(() => {
+      expect(mockGetProviderApiKey).toHaveBeenCalledWith('groq', 'https://api.groq.com/openai/v1');
       expect(mockFetchProviderModelEntries).toHaveBeenCalledWith(
         'https://api.groq.com/openai/v1',
         'gsk-saved-key',
@@ -250,14 +259,22 @@ describe('ProviderManagerSection', () => {
     });
   });
 
-  it('clears old catalog models when the custom proxy URL changes and only saves models from the new URL', async () => {
+  it('clears old catalog models when the custom proxy URL changes and requires a key saved for the new URL', async () => {
     mockSettings = {
       ...mockSettings,
       aiProvider: 'custom',
       aiBaseUrl: 'https://proxy-one.example.com/v1',
       aiModel: 'model-a',
     };
-    mockGetProviderApiKey.mockResolvedValue('proxy-saved-key');
+    let storedKey: string | null = 'proxy-one-key';
+    let storedBaseUrl: string | null = 'https://proxy-one.example.com/v1';
+    mockGetProviderApiKey.mockImplementation(async (_providerId: string, expectedBaseUrl?: string) => (
+      expectedBaseUrl && expectedBaseUrl === storedBaseUrl ? storedKey : null
+    ));
+    mockSaveProviderApiKey.mockImplementation(async (_providerId: string, key: string, baseUrl?: string) => {
+      storedKey = key;
+      storedBaseUrl = baseUrl ?? null;
+    });
     mockFetchProviderModelEntries.mockImplementation(async (baseUrl: string) => (
       baseUrl.includes('proxy-two')
         ? [{ id: 'model-b', capabilities: ['text'] }]
@@ -265,6 +282,12 @@ describe('ProviderManagerSection', () => {
     ));
     const view = await render(<ProviderManagerSection />);
     await waitFor(() => {
+      expect(mockGetProviderApiKey).toHaveBeenCalledWith('custom', 'https://proxy-one.example.com/v1');
+      expect(mockFetchProviderModelEntries).toHaveBeenCalledWith(
+        'https://proxy-one.example.com/v1',
+        'proxy-one-key',
+        'custom',
+      );
       expect(view.getByText('model-a')).toBeOnTheScreen();
     });
 
@@ -274,11 +297,26 @@ describe('ProviderManagerSection', () => {
     );
     expect(view.queryByText('model-a')).toBeNull();
 
+    // The saved key belongs to proxy-one and must never be sent to proxy-two.
+    mockFetchProviderModelEntries.mockClear();
     await fireEvent.press(view.getByRole('button', { name: 'Refresh models' }));
     await waitFor(() => {
-      expect(mockFetchProviderModelEntries).toHaveBeenLastCalledWith(
+      expect(mockGetProviderApiKey).toHaveBeenLastCalledWith('custom', 'https://proxy-two.example.com/v1');
+      expect(view.getByText('প্রথমে API Key সংরক্ষণ করুন।')).toBeOnTheScreen();
+    });
+    expect(mockFetchProviderModelEntries).not.toHaveBeenCalled();
+
+    await fireEvent.changeText(view.getByLabelText('Custom / Proxy API Key'), 'proxy-two-key');
+    await fireEvent.press(view.getByRole('button', { name: 'Save API Key' }));
+    await waitFor(() => {
+      expect(mockSaveProviderApiKey).toHaveBeenCalledWith(
+        'custom',
+        'proxy-two-key',
         'https://proxy-two.example.com/v1',
-        'proxy-saved-key',
+      );
+      expect(mockFetchProviderModelEntries).toHaveBeenCalledWith(
+        'https://proxy-two.example.com/v1',
+        'proxy-two-key',
         'custom',
       );
       expect(view.getByText('model-b')).toBeOnTheScreen();
@@ -287,11 +325,41 @@ describe('ProviderManagerSection', () => {
 
     mockUpdateSettings.mockClear();
     await fireEvent.press(view.getByRole('button', { name: /model-b/ }));
+    expect(mockGetProviderApiKey).toHaveBeenLastCalledWith('custom', 'https://proxy-two.example.com/v1');
     expect(mockUpdateSettings).toHaveBeenCalledWith({
       aiProvider: 'custom',
       aiBaseUrl: 'https://proxy-two.example.com/v1',
       aiModel: 'model-b',
       localOmniRouteEnabled: false,
+    });
+  });
+
+  it('requires a valid HTTPS base URL before saving a Cloudflare key and binds it to that endpoint', async () => {
+    mockGetProviderApiKey.mockResolvedValue(null);
+    mockFetchProviderModelEntries.mockResolvedValue([
+      { id: '@cf/meta/llama-3.1-8b-instruct', capabilities: ['text'] },
+    ]);
+    const cfUrl = 'https://api.cloudflare.com/client/v4/accounts/acct-123/ai/v1';
+    const view = await render(<ProviderManagerSection />);
+
+    await fireEvent(view.getByLabelText('Select / Add Provider'), 'valueChange', true);
+    await fireEvent.press(view.getByRole('button', { name: 'Cloudflare Workers AI' }));
+    await fireEvent.changeText(view.getByLabelText('Cloudflare Workers AI API Key'), 'cf-test-key');
+    await fireEvent.press(view.getByRole('button', { name: 'Save API Key' }));
+    await waitFor(() => {
+      expect(view.getByText('Provider API Base URL দিন।')).toBeOnTheScreen();
+    });
+    expect(mockSaveProviderApiKey).not.toHaveBeenCalled();
+
+    await fireEvent.changeText(
+      view.getByPlaceholderText('https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/v1'),
+      cfUrl,
+    );
+    await fireEvent.press(view.getByRole('button', { name: 'Save API Key' }));
+    await waitFor(() => {
+      expect(mockSaveProviderApiKey).toHaveBeenCalledWith('cloudflare', 'cf-test-key', cfUrl);
+      expect(mockFetchProviderModelEntries).toHaveBeenCalledWith(cfUrl, 'cf-test-key', 'cloudflare');
+      expect(view.getByText('@cf/meta/llama-3.1-8b-instruct')).toBeOnTheScreen();
     });
   });
 
@@ -325,6 +393,7 @@ describe('ProviderManagerSection', () => {
 
     await fireEvent.changeText(view.getByLabelText('Manual Model ID'), '@cf/meta/llama-3.1-8b-instruct');
     await fireEvent.press(view.getByRole('button', { name: 'Save Model ID' }));
+    expect(mockGetProviderApiKey).toHaveBeenLastCalledWith('groq', 'https://api.groq.com/openai/v1');
     expect(mockUpdateSettings).toHaveBeenCalledWith({
       aiProvider: 'groq',
       aiBaseUrl: 'https://api.groq.com/openai/v1',
@@ -353,7 +422,7 @@ describe('ProviderManagerSection', () => {
     await waitFor(() => {
       expect(view.getByText('প্রথমে API Key সংরক্ষণ করুন।')).toBeOnTheScreen();
     });
-    expect(mockGetProviderApiKey).toHaveBeenCalledWith('custom');
+    expect(mockGetProviderApiKey).toHaveBeenCalledWith('custom', 'https://proxy.example.com/v1');
     expect(mockUpdateSettings).not.toHaveBeenCalled();
     expect(Alert.alert).not.toHaveBeenCalled();
   });
@@ -398,6 +467,36 @@ describe('ProviderManagerSection', () => {
 
     expect(mockUpdateSettings).not.toHaveBeenCalled();
     expect(Alert.alert).not.toHaveBeenCalled();
+  });
+
+  it('shows Remove for a stored legacy key that does not match the current endpoint', async () => {
+    mockSettings = {
+      ...mockSettings,
+      aiProvider: 'custom',
+      aiBaseUrl: 'https://proxy.example.com/v1',
+      aiModel: 'model-a',
+    };
+    mockGetProviderApiKey.mockResolvedValue(null);
+    mockHasStoredProviderApiKey.mockResolvedValue(true);
+
+    const view = await render(<ProviderManagerSection />);
+    await waitFor(() => {
+      expect(mockHasStoredProviderApiKey).toHaveBeenCalledWith('custom');
+      expect(view.getByRole('button', { name: 'Remove' })).toBeOnTheScreen();
+    });
+    expect(mockFetchProviderModelEntries).not.toHaveBeenCalled();
+
+    await fireEvent.press(view.getByRole('button', { name: 'Remove' }));
+    await waitFor(() => {
+      expect(mockDeleteProviderApiKey).toHaveBeenCalledWith('custom');
+      expect(view.queryByRole('button', { name: 'Remove' })).toBeNull();
+    });
+    expect(mockUpdateSettings).toHaveBeenCalledWith({
+      aiProvider: 'server',
+      aiBaseUrl: '',
+      aiModel: 'qwen/qwen3.8-27b',
+      localOmniRouteEnabled: false,
+    });
   });
 
   it('does not save a manual model from a URL changed during key lookup', async () => {

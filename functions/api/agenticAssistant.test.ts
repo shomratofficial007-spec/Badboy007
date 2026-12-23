@@ -1222,6 +1222,58 @@ test("single-pass chat works with only a Groq key and never calls removed provid
   }
 });
 
+test("legacy retired router provider selection maps to Server AI and never forwards the old key or host", async () => {
+  const retiredProvider = ["open", "router"].join("");
+  const legacyProvider = {
+    providerId: retiredProvider,
+    baseUrl: `https://${retiredProvider}.ai/api/v1`,
+    model: `${retiredProvider}/free`,
+  };
+  const validated = validateAgenticPayload({ message: "hello", provider: legacyProvider });
+  assert.equal(validated.ok, true);
+  if (validated.ok) assert.equal(validated.value.provider, undefined);
+
+  const calls: Array<{ url: string; headers: Headers; body: string }> = [];
+  globalThis.fetch = async (input, init) => {
+    calls.push({
+      url: String(input),
+      headers: new Headers(init?.headers),
+      body: String(init?.body),
+    });
+    return finalStream();
+  };
+  try {
+    const response = await handleAgenticAssistantRequest(
+      agentRequest(
+        { message: "hello", mode: "single", provider: legacyProvider },
+        {
+          "content-type": "application/json",
+          "X-Provider-Key": "old-retired-router-key",
+        },
+      ),
+      { GROQ_API_KEY: "server-groq-key" },
+    );
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /চূড়ান্ত/);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "https://api.groq.com/openai/v1/chat/completions");
+    assert.equal(calls[0].headers.get("Authorization"), "Bearer server-groq-key");
+    assert.equal(calls[0].headers.get("X-Provider-Key"), null);
+    const serializedCall = calls[0].url + calls[0].body + JSON.stringify([...calls[0].headers.entries()]);
+    assert.doesNotMatch(serializedCall, /old-retired-router-key|openrouter/i);
+    assert.equal((JSON.parse(calls[0].body) as { model: string }).model, "qwen/qwen3.8-27b");
+
+    const missingServerKey = await handleAgenticAssistantRequest(
+      agentRequest({ message: "hello", mode: "single", provider: legacyProvider }),
+      {},
+    );
+    assert.equal(missingServerKey.status, 503);
+    assert.equal((await missingServerKey.json() as { code: string }).code, "AI_NOT_CONFIGURED");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("single-pass chat falls back from a rate-limited Groq to Gemini", async () => {
   const calls: Array<{ url: string; model: string; authorization: string | null; geminiKey: string | null }> = [];
   globalThis.fetch = async (input, init) => {

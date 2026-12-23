@@ -1068,23 +1068,29 @@ export function validateAgenticPayload(body: unknown): AgenticValidation {
   if (rawProvider !== undefined) {
     if (!rawProvider || typeof rawProvider !== "object" || Array.isArray(rawProvider)) return { ok: false, code: "INVALID_AGENTIC_PROVIDER", error: "provider must contain a supported provider ID, HTTPS base URL and model." };
     const candidate = rawProvider as Record<string, unknown>;
-    const allowedProviders = ["gemini", "groq", "together", "cerebras", "sambanova", "mistral", "cloudflare", "cohere", "nvidia", "custom"];
-    if (typeof candidate.providerId !== "string" || !allowedProviders.includes(candidate.providerId)
-      || typeof candidate.baseUrl !== "string" || candidate.baseUrl.length > 2048
-      || typeof candidate.model !== "string" || !isValidProviderModelId(candidate.model)) {
-      return { ok: false, code: "INVALID_AGENTIC_PROVIDER", error: "provider must contain a supported provider ID, HTTPS base URL and model." };
-    }
-    try {
-      const endpoint = new URL(candidate.baseUrl);
-      const host = endpoint.hostname.toLowerCase().replace(/\.$/, "");
-      const blocked = !host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")
-        || host.endsWith(".test") || host.endsWith(".invalid") || host.endsWith(".example") || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)
-        || host.includes(":") || host.startsWith("[");
-      if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash
-        || (endpoint.port !== "" && endpoint.port !== "443") || blocked) throw new Error("blocked endpoint");
-      provider = { providerId: candidate.providerId, baseUrl: endpoint.origin + endpoint.pathname.replace(/\/+$/, ""), model: candidate.model };
-    } catch {
-      return { ok: false, code: "INVALID_AGENTIC_PROVIDER", error: "provider baseUrl must be a public HTTPS endpoint without credentials, query or fragment." };
+    // Old APK releases can still send the retired router selection saved on
+    // the device. Treat that selection as Server AI: drop the old provider
+    // URL/model/key entirely and never contact the retired provider.
+    const retiredProviderId = ["open", "router"].join("");
+    if (candidate.providerId !== retiredProviderId) {
+      const allowedProviders = ["gemini", "groq", "together", "cerebras", "sambanova", "mistral", "cloudflare", "cohere", "nvidia", "custom"];
+      if (typeof candidate.providerId !== "string" || !allowedProviders.includes(candidate.providerId)
+        || typeof candidate.baseUrl !== "string" || candidate.baseUrl.length > 2048
+        || typeof candidate.model !== "string" || !isValidProviderModelId(candidate.model)) {
+        return { ok: false, code: "INVALID_AGENTIC_PROVIDER", error: "provider must contain a supported provider ID, HTTPS base URL and model." };
+      }
+      try {
+        const endpoint = new URL(candidate.baseUrl);
+        const host = endpoint.hostname.toLowerCase().replace(/\.$/, "");
+        const blocked = !host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")
+          || host.endsWith(".test") || host.endsWith(".invalid") || host.endsWith(".example") || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)
+          || host.includes(":") || host.startsWith("[");
+        if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash
+          || (endpoint.port !== "" && endpoint.port !== "443") || blocked) throw new Error("blocked endpoint");
+        provider = { providerId: candidate.providerId, baseUrl: endpoint.origin + endpoint.pathname.replace(/\/+$/, ""), model: candidate.model };
+      } catch {
+        return { ok: false, code: "INVALID_AGENTIC_PROVIDER", error: "provider baseUrl must be a public HTTPS endpoint without credentials, query or fragment." };
+      }
     }
   }
   const rawHistory = value.history === undefined ? [] : value.history;
