@@ -480,6 +480,90 @@ describe('ChatScreen UI', () => {
     }
   }, 15_000);
 
+  it('does not open a pending wake capture after voice consent is revoked', async () => {
+    const originalOS = Platform.OS;
+    let resolveTranscription!: (value: string) => void;
+    const pendingTranscription = new Promise<string>((resolve) => {
+      resolveTranscription = resolve;
+    });
+    let assistant: ReturnType<typeof useAssistant> | undefined;
+    function CaptureAssistant() {
+      assistant = useAssistant();
+      return null;
+    }
+    (Platform as { OS: string }).OS = 'android';
+    try {
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(true);
+      jest.mocked(shouldContinueVoiceSession).mockReturnValue(true);
+      jest.mocked(shouldUseNativeAndroidDictation).mockReturnValue(false);
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockResolvedValue({ granted: true } as never);
+      jest.mocked(transcribeRecordedAudio).mockReturnValue(pendingTranscription);
+      jest.mocked(updateVoiceRecordingLifecycle).mockReturnValue(true);
+      jest.mocked(isVoiceActivityFrame).mockReturnValue(true);
+      jest.mocked(updateVoiceActivityWindow).mockReturnValue({
+        frameCount: 3,
+        startedAt: Date.now() - 100,
+        confirmed: true,
+      });
+      mockAudioRecorder.uri = 'file:///cache/voice-turn-consent.m4a';
+      mockAudioRecorder.record.mockClear();
+
+      const renderScreen = () => (
+        <AssistantMockProvider
+          initialSettings={{
+            voiceProcessingConsent: true,
+            voiceInputEnabled: true,
+            voiceOutputEnabled: true,
+            wakeWordEnabled: true,
+          }}
+        >
+          <CaptureAssistant />
+          <ChatScreen />
+        </AssistantMockProvider>
+      );
+      const view = await render(renderScreen());
+      await fireEvent.press(screen.getByLabelText('লাইভ ভয়েস কথোপকথন শুরু করুন'));
+      await waitFor(() => expect(mockAudioRecorder.record).toHaveBeenCalledTimes(1));
+
+      mockAudioRecorderState = { metering: -20, isRecording: true };
+      await act(async () => view.rerender(renderScreen()));
+      jest.mocked(isVoiceActivityFrame).mockReturnValue(false);
+      jest.mocked(shouldStopVoiceRecordingForSilence).mockReturnValue(true);
+      mockAudioRecorderState = { metering: -60, isRecording: true };
+      await act(async () => view.rerender(renderScreen()));
+      await waitFor(() => expect(transcribeRecordedAudio).toHaveBeenCalledTimes(1));
+
+      await fireEvent.press(screen.getByLabelText('লাইভ ভয়েস কথোপকথন বন্ধ করুন'));
+      await act(async () => {
+        mockWakeWordHandler?.();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        assistant!.updateSettings({ voiceProcessingConsent: false });
+        await Promise.resolve();
+      });
+
+      resolveTranscription('পুরোনো কণ্ঠ');
+      await waitFor(() => expect(mockAudioRecorder.record).toHaveBeenCalledTimes(1));
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+      jest.mocked(shouldContinueVoiceConversation).mockReset();
+      jest.mocked(shouldContinueVoiceSession).mockReset();
+      jest.mocked(shouldUseNativeAndroidDictation).mockReset();
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockReset().mockResolvedValue({ granted: false } as never);
+      jest.mocked(transcribeRecordedAudio).mockReset().mockResolvedValue('');
+      jest.mocked(updateVoiceRecordingLifecycle).mockReset();
+      jest.mocked(isVoiceActivityFrame).mockReset();
+      jest.mocked(updateVoiceActivityWindow).mockReset();
+      jest.mocked(shouldStopVoiceRecordingForSilence).mockReset();
+      mockAudioRecorderState = { metering: undefined, isRecording: false };
+      mockAudioRecorder.isRecording = false;
+      mockAudioRecorder.uri = null;
+    }
+  }, 15_000);
+
   it('deletes a wake follow-up clip if the session closes while the recorder is stopping', async () => {
     const originalOS = Platform.OS;
     let resolveRecorderStop!: () => void;

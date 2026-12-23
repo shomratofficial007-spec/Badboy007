@@ -238,6 +238,8 @@ export default function ChatScreen() {
   // it; delayed recognition callbacks/timers compare it before mutating state
   // or reopening the microphone.
   const voiceSessionEpochRef = useRef(0);
+  const voiceCaptureAllowedRef = useRef(settings.voiceInputEnabled && settings.voiceProcessingConsent);
+  voiceCaptureAllowedRef.current = settings.voiceInputEnabled && settings.voiceProcessingConsent;
   const suppressAutoSpeakForNextReplyRef = useRef(false);
   const wakeFollowupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wakeFollowupTokenRef = useRef(0);
@@ -710,9 +712,15 @@ export default function ChatScreen() {
     // the microphone or overwrite the newer session's state.
     const sessionEpoch = voiceSessionEpochRef.current;
     const isSessionCurrent = () => (
-      voiceSessionEpochRef.current === sessionEpoch && voiceSessionModeRef.current === mode
+      voiceSessionEpochRef.current === sessionEpoch
+      && voiceSessionModeRef.current === mode
+      && voiceCaptureAllowedRef.current
     );
     const forceRecorded = forceRecordedVoiceRef.current;
+    if (!voiceCaptureAllowedRef.current) {
+      forceRecordedVoiceRef.current = false;
+      return;
+    }
     // A native-recognition failure can end the original session while the
     // wake listener is re-armed. The forced recorded fallback is allowed to
     // continue that same session, but only if the user has not stopped it.
@@ -1577,7 +1585,14 @@ export default function ChatScreen() {
     // cached failed recording instead of keeping it available for resend.
     if (settings.voiceInputEnabled && settings.voiceProcessingConsent) return;
     clearPendingVoiceRetry();
-  }, [clearPendingVoiceRetry, settings.voiceInputEnabled, settings.voiceProcessingConsent]);
+    if (voiceCaptureStartingRef.current || transcriptionInFlightRef.current) {
+      // Invalidate queued starts that are waiting for transcription or a
+      // permission prompt so they cannot open the microphone after consent ends.
+      voiceSessionEpochRef.current += 1;
+      voiceCaptureStartingRef.current = false;
+      setVoiceSession(null);
+    }
+  }, [clearPendingVoiceRetry, setVoiceSession, settings.voiceInputEnabled, settings.voiceProcessingConsent]);
 
   useEffect(() => {
     // Release the web MediaRecorder microphone on unmount; the 30s cap would
