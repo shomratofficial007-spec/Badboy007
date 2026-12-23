@@ -51,15 +51,11 @@ export async function saveProviderApiKey(
   apiKey: string,
   baseUrl?: string,
 ): Promise<void> {
-  await providerKeyStore.save(providerId, apiKey);
   let normalizedBaseUrl: string | null = null;
   if (baseUrl?.trim()) {
-    try {
-      normalizedBaseUrl = normalizeProviderBaseUrl(baseUrl);
-    } catch {
-      normalizedBaseUrl = null;
-    }
+    normalizedBaseUrl = normalizeProviderBaseUrl(baseUrl);
   }
+  await providerKeyStore.save(providerId, apiKey);
   try {
     if (normalizedBaseUrl) {
       await SecureStore.setItemAsync(providerBaseKey(providerId), normalizedBaseUrl);
@@ -71,19 +67,36 @@ export async function saveProviderApiKey(
   }
 }
 
+function officialProviderBaseUrl(providerId: AIProviderId): string | null {
+  const presetBaseUrl = AI_PROVIDER_PRESETS.find((item) => item.id === providerId)?.baseUrl;
+  if (!presetBaseUrl) return null;
+  try {
+    return normalizeProviderBaseUrl(presetBaseUrl);
+  } catch {
+    return null;
+  }
+}
+
 export async function getProviderApiKey(
   providerId: AIProviderId,
   expectedBaseUrl?: string,
 ): Promise<string | null> {
   const key = await providerKeyStore.get(providerId);
   if (!key || !expectedBaseUrl?.trim()) return key;
-  const boundBaseUrl = await readProviderBaseUrl(providerId);
-  if (!boundBaseUrl) return key;
+  let normalizedExpectedBaseUrl: string;
   try {
-    return boundBaseUrl === normalizeProviderBaseUrl(expectedBaseUrl) ? key : null;
+    normalizedExpectedBaseUrl = normalizeProviderBaseUrl(expectedBaseUrl);
   } catch {
     return null;
   }
+  const boundBaseUrl = await readProviderBaseUrl(providerId);
+  if (boundBaseUrl) {
+    return boundBaseUrl === normalizedExpectedBaseUrl ? key : null;
+  }
+  // Keys saved before endpoint binding carried no origin marker. Treat them
+  // as belonging only to the provider's official preset endpoint, never to a
+  // custom proxy URL (or an unknown endpoint for custom/Cloudflare).
+  return officialProviderBaseUrl(providerId) === normalizedExpectedBaseUrl ? key : null;
 }
 
 export async function deleteProviderApiKey(providerId: AIProviderId): Promise<void> {

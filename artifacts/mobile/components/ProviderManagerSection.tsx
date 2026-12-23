@@ -69,27 +69,26 @@ export function ProviderManagerSection() {
     setError('');
     setFallbackProvider(settings.aiFallbackProvider ?? 'none');
     setFallbackModel(settings.aiFallbackModel ?? '');
-    let active = true;
-    if (providerId !== 'server') {
-      void getProviderApiKey(providerId).then((key) => {
-        if (active) setKeyConfigured(Boolean(key));
-      }).catch(() => {
-        if (active) setKeyConfigured(false);
-      });
-    } else {
-      setKeyConfigured(false);
-    }
-    return () => { active = false; };
   }, [providerId, settings.aiBaseUrl, settings.aiModel, settings.aiFallbackProvider, settings.aiFallbackModel, preset?.baseUrl]);
 
   useEffect(() => {
-    if (fallbackProvider === 'none') { setFallbackKeyConfigured(false); return; }
+    if (providerId === 'server' || !baseUrl.trim()) { setKeyConfigured(false); return; }
     let active = true;
-    void getProviderApiKey(fallbackProvider).then((key) => {
+    void getProviderApiKey(providerId, baseUrl).then((key) => {
+      if (active) setKeyConfigured(Boolean(key));
+    }).catch(() => { if (active) setKeyConfigured(false); });
+    return () => { active = false; };
+  }, [providerId, baseUrl]);
+
+  const fallbackPreset = AI_PROVIDER_PRESETS.find((item) => item.id === fallbackProvider);
+  useEffect(() => {
+    if (fallbackProvider === 'none' || !fallbackPreset?.baseUrl) { setFallbackKeyConfigured(false); return; }
+    let active = true;
+    void getProviderApiKey(fallbackProvider, fallbackPreset.baseUrl).then((key) => {
       if (active) setFallbackKeyConfigured(Boolean(key));
     }).catch(() => { if (active) setFallbackKeyConfigured(false); });
     return () => { active = false; };
-  }, [fallbackProvider]);
+  }, [fallbackProvider, fallbackPreset?.baseUrl]);
 
   const selectProvider = (id: AIProviderId) => {
     const nextPreset = AI_PROVIDER_PRESETS.find((item) => item.id === id);
@@ -192,11 +191,23 @@ export function ProviderManagerSection() {
     }
   };
 
-  const saveSelection = () => {
+  const saveSelection = async () => {
     try {
       const normalizedBaseUrl = providerId === 'server' ? '' : normalizeProviderBaseUrl(baseUrl);
-      if (fallbackProvider !== 'none' && (providerId === 'server' || fallbackProvider === providerId || !fallbackModel.trim() || !fallbackKeyConfigured)) {
-        throw new Error('Fallback চালাতে আলাদা Provider, Model এবং সেই Provider-এর Secure Storage API Key প্রয়োজন।');
+      if (providerId !== 'server' && !(await getProviderApiKey(providerId, normalizedBaseUrl))) {
+        throw new Error('এই Base URL-এর জন্য সংরক্ষিত API Key নেই। আগে এই endpoint-এ API Key Save করুন।');
+      }
+      if (fallbackProvider !== 'none') {
+        const fallbackEndpoint = fallbackPreset?.baseUrl;
+        if (
+          providerId === 'server'
+          || fallbackProvider === providerId
+          || !fallbackModel.trim()
+          || !fallbackEndpoint
+          || !(await getProviderApiKey(fallbackProvider, fallbackEndpoint))
+        ) {
+          throw new Error('Fallback চালাতে আলাদা Provider, Model এবং সেই Provider-এর Secure Storage API Key প্রয়োজন।');
+        }
       }
       updateSettings({ aiProvider: providerId, aiBaseUrl: normalizedBaseUrl, aiModel: model.trim(), aiFallbackProvider: fallbackProvider, aiFallbackModel: fallbackProvider === 'none' ? '' : fallbackModel.trim() });
       Alert.alert('AI সেটিংস সংরক্ষিত', 'পরবর্তী Chat request-এ নির্বাচিত Provider ও Model ব্যবহার হবে।');
@@ -306,7 +317,7 @@ export function ProviderManagerSection() {
         </View> : null}
       </View>
       {error ? <Text accessibilityRole="alert" style={{ color: colors.destructive, fontSize: 12, lineHeight: 17 }}>{error}</Text> : null}
-      <Pressable onPress={saveSelection} disabled={(providerId !== 'server' && (!model.trim() || !baseUrl.trim() || !keyConfigured)) || (fallbackProvider !== 'none' && (providerId === 'server' || fallbackProvider === providerId || !fallbackModel.trim() || !fallbackKeyConfigured))} style={{ minHeight: 44, borderRadius: 12, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center', opacity: ((providerId !== 'server' && (!model.trim() || !baseUrl.trim() || !keyConfigured)) || (fallbackProvider !== 'none' && (fallbackProvider === providerId || !fallbackModel.trim() || !fallbackKeyConfigured))) ? 0.45 : 1 }}>
+      <Pressable onPress={() => void saveSelection()} disabled={(providerId !== 'server' && (!model.trim() || !baseUrl.trim() || !keyConfigured)) || (fallbackProvider !== 'none' && (providerId === 'server' || fallbackProvider === providerId || !fallbackModel.trim() || !fallbackKeyConfigured))} style={{ minHeight: 44, borderRadius: 12, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center', opacity: ((providerId !== 'server' && (!model.trim() || !baseUrl.trim() || !keyConfigured)) || (fallbackProvider !== 'none' && (providerId === 'server' || fallbackProvider === providerId || !fallbackModel.trim() || !fallbackKeyConfigured))) ? 0.45 : 1 }}>
         <Text style={{ color: colors.primaryForeground, fontWeight: '800' }}>Save Provider & Model</Text>
       </Pressable>
       <Text style={{ color: colors.mutedForeground, fontSize: 11, lineHeight: 16 }}>API Key শুধু এই Provider-এর জন্য ফোনের Secure Storage-এ রাখা হয়। Chat ও model-list request Owner Login যাচাইয়ের পর Cloudflare Worker-এর মাধ্যমে নির্বাচিত HTTPS provider/proxy-তে যায়; Worker Key persist বা application log করে না। Owner Token provider-এর কাছে পাঠানো হয় না। Server AI mode-এ Agent tools থাকে; custom provider mode-এ Groq-compatible text chat ব্যবহৃত হয়.</Text>

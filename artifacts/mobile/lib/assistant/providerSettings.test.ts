@@ -159,7 +159,19 @@ test('provider API key lookup keeps custom proxy keys scoped to their saved endp
   assert.equal(await getProviderApiKey('groq', 'https://proxy.example.com/v1/'), 'proxy-key');
   assert.equal(await getProviderApiKey('groq', 'https://api.groq.com/openai/v1'), null);
 
+  // A legacy key saved without an endpoint marker belongs only to the
+  // provider's official preset URL, never to a custom proxy.
+  await deleteProviderApiKey('groq');
+  await saveProviderApiKey('groq', 'legacy-official-key');
+  assert.equal(await getProviderApiKey('groq', 'https://api.groq.com/openai/v1'), 'legacy-official-key');
+  assert.equal(await getProviderApiKey('groq', 'https://proxy.example.com/v1'), null);
+  assert.equal(await getProviderApiKey('cloudflare', 'https://api.cloudflare.com/client/v4/accounts/acc/ai/v1'), null);
+  secureValues.set('badboy-ai-provider-key-v1-cloudflare', 'legacy-cloudflare-key');
+  assert.equal(await getProviderApiKey('cloudflare', 'https://api.cloudflare.com/client/v4/accounts/acc/ai/v1'), null);
+
+  // An invalid endpoint must not overwrite a saved key or clear its marker.
   await saveProviderApiKey('groq', 'official-key', 'https://api.groq.com/openai/v1');
+  await assert.rejects(() => saveProviderApiKey('groq', 'bad-ep-key', 'http://insecure.example.com/v1'), /HTTPS/);
   assert.equal(await getProviderApiKey('groq', 'https://api.groq.com/openai/v1'), 'official-key');
   assert.equal(await getProviderApiKey('groq', 'https://proxy.example.com/v1'), null);
   await deleteProviderApiKey('groq');
