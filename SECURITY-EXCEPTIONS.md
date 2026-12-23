@@ -1,5 +1,13 @@
 # Security exception register
 
+## Active: domutils 3.2.2 — 6 GitHub advisories (see workflow allowlist for exact IDs)
+
+- Status: **active exception, documented 2026-12-23.** Not introduced by this PR; `pnpm audit` on the existing lockfile reports it.
+- Advisories: high/moderate, vulnerable range `<=4.0.2`. Patched in `domutils >=4.1.0`.
+- Dependency path: `react-native-svg@15.15.4 → css-select@5.2.2 → domutils@3.2.2` (see `pnpm-lock.yaml`). The app does not feed remote or user-supplied HTML/XML documents to this copy; `react-native-svg` is a transitive Expo UI dependency, not app logic that parses untrusted markup.
+- Review conclusion: keep the locked version until `react-native-svg` ships a `css-select` release that consumes `domutils >=4.1.0` (or a compatible upgrade path). `domutils 4.1.x` requires `domhandler 6`, `dom-serializer 3` and `domelementtype 3` while `css-select 5.x` is built against `domhandler 5`/`domutils 3`; forcing that major chain under `react-native-svg 15` without upstream compatibility proof risks runtime breakage. Any other `domutils` advisory still fails Dependency Review.
+- Removal condition: delete this entry and the workflow allowlist entry as soon as the lockfile no longer resolves `domutils <=4.0.2`.
+
 ## Active: plist <5.0.1 — GHSA-rwwr-mcmf-whxp
 
 - Status: **active exception, documented 2026-12-22.** Not introduced by this docs PR; `pnpm audit` on the existing lockfile reports it.
