@@ -323,6 +323,7 @@ function cloneBoundedValue(
   depth = 0,
   seen = new WeakSet<object>(),
   preserveString = false,
+  omitHtmlLinks = false,
 ): unknown {
   if (typeof value === 'string') return preserveString ? value : truncateBoundedString(value, limits.stringLimit);
   if (value === null) return null;
@@ -335,21 +336,83 @@ function cloneBoundedValue(
   seen.add(value);
   try {
     if (Array.isArray(value)) {
-      const items = value.slice(0, limits.arrayLimit).map((item) => cloneBoundedValue(item, limits, depth + 1, seen));
+      const items = value.slice(0, limits.arrayLimit).map((item) => cloneBoundedValue(item, limits, depth + 1, seen, false, omitHtmlLinks));
       if (value.length > limits.arrayLimit) items.push(`[truncated ${value.length - limits.arrayLimit} items]`);
       return items;
     }
     const entries = Object.entries(value as Record<string, unknown>).filter(([, item]) => item !== undefined);
     const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
     for (const [key, item] of entries.slice(0, limits.objectKeyLimit)) {
+      if (omitHtmlLinks && key === 'htmlLink' && typeof item === 'string') continue;
       const safeKey = key.length > 80 ? key.slice(0, 80) : key;
-      out[safeKey] = cloneBoundedValue(item, limits, depth + 1, seen, key === 'htmlLink');
+      out[safeKey] = cloneBoundedValue(item, limits, depth + 1, seen, key === 'htmlLink', omitHtmlLinks);
     }
     if (entries.length > limits.objectKeyLimit) out.truncatedKeys = entries.length - limits.objectKeyLimit;
     return out;
   } finally {
     seen.delete(value);
   }
+}
+
+function isCalendarEventArray(value: unknown): value is Array<Record<string, unknown>> {
+  return Array.isArray(value)
+    && value.length > 0
+    && value.every((item) => item !== null
+      && typeof item === 'object'
+      && !Array.isArray(item)
+      && typeof (item as Record<string, unknown>).summary === 'string'
+      && typeof (item as Record<string, unknown>).start === 'string'
+      && typeof (item as Record<string, unknown>).end === 'string'
+      && 'htmlLink' in item);
+}
+
+function serializeCalendarEvents(
+  wrapped: Record<string, unknown>,
+  eventKey: string,
+  events: Array<Record<string, unknown>>,
+  maxChars: number,
+): string | null {
+  const buildWithoutLinks = (stringLimit: number): string | null => {
+    try {
+      const cloned = cloneBoundedValue(wrapped, {
+        stringLimit,
+        arrayLimit: events.length,
+        objectKeyLimit: 32,
+        depthLimit: 6,
+      }, 0, new WeakSet<object>(), false, true);
+      if (cloned === null || typeof cloned !== 'object' || Array.isArray(cloned)) return null;
+      return JSON.stringify({ ...(cloned as Record<string, unknown>), truncated: true });
+    } catch {
+      return null;
+    }
+  };
+
+  let low = 0;
+  let high = maxChars;
+  let best: string | null = null;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const candidate = buildWithoutLinks(mid);
+    if (candidate !== null && candidate.length <= maxChars) {
+      best = candidate;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  if (best === null) return null;
+
+  const parsed = JSON.parse(best) as Record<string, unknown>;
+  const outputEvents = parsed[eventKey];
+  if (!Array.isArray(outputEvents)) return null;
+  for (let index = 0; index < events.length; index += 1) {
+    const link = events[index].htmlLink;
+    const event = outputEvents[index];
+    if (typeof link !== 'string' || event === null || typeof event !== 'object' || Array.isArray(event)) continue;
+    outputEvents[index] = { ...(event as Record<string, unknown>), htmlLink: link };
+    if (JSON.stringify(parsed).length > maxChars) outputEvents[index] = event;
+  }
+  return JSON.stringify(parsed);
 }
 
 /**
@@ -369,6 +432,16 @@ export function serializeLocalToolResult(result: unknown, maxChars = MAX_TOOL_RE
   const wrapped: Record<string, unknown> = rootObject
     ? Object.fromEntries(Object.entries(normalized as Record<string, unknown>))
     : { result: normalized };
+  const eventKey = isCalendarEventArray(normalized)
+    ? 'result'
+    : isCalendarEventArray(wrapped.events) ? 'events'
+      : isCalendarEventArray(wrapped.result) ? 'result'
+        : null;
+  if (eventKey !== null) {
+    const events = (eventKey === 'result' && isCalendarEventArray(normalized) ? normalized : wrapped[eventKey]) as Array<Record<string, unknown>>;
+    const calendarOutput = serializeCalendarEvents(wrapped, eventKey, events, maxChars);
+    if (calendarOutput !== null) return calendarOutput;
+  }
   const configs: Array<Omit<BoundedCloneLimits, 'stringLimit' | 'arrayLimit'>> = [
     { objectKeyLimit: 32, depthLimit: 6 },
     { objectKeyLimit: 16, depthLimit: 5 },

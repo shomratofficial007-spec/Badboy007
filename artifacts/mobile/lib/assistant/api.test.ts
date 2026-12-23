@@ -1068,26 +1068,38 @@ test('serializeLocalToolResult keeps more than 20 complete Home Assistant states
 test('serializeLocalToolResult preserves complete calendar event links within budget', async () => {
   const { serializeLocalToolResult } = await import('./localOmniRouteCore');
   const events = Array.from({ length: 20 }, (_, index) => ({
+    id: `event-id-${String(index + 1).padStart(2, '0')}`,
     summary: `Event ${index + 1}`,
     start: `2026-12-${String(index + 1).padStart(2, '0')}T10:00:00Z`,
-    description: 'Details '.repeat(16),
+    end: `2026-12-${String(index + 1).padStart(2, '0')}T11:00:00Z`,
+    location: `Room ${index + 1}`,
     htmlLink: `https://calendar.google.com/calendar/event?eid=${String(index + 1).padStart(2, '0')}${'x'.repeat(68)}`,
   }));
-  assert.ok(JSON.stringify({ ok: true, events }).length > 4000);
-  const output = serializeLocalToolResult({ ok: true, events });
+  assert.ok(JSON.stringify(events).length > 4000);
+  const output = serializeLocalToolResult(events);
   assert.ok(output.length <= 4000);
   const parsed = JSON.parse(output) as {
-    events?: Array<{ htmlLink?: string } | string>;
+    result?: Array<{
+      id?: string;
+      summary?: string;
+      start?: string;
+      end?: string;
+      location?: string;
+      htmlLink?: string;
+    }>;
   };
-  const includedEvents = parsed.events?.filter(
-    (event): event is { htmlLink?: string } => typeof event === 'object' && event !== null,
-  ) ?? [];
-  assert.ok(includedEvents.length > 0 && includedEvents.length <= events.length);
-  assert.deepEqual(
-    includedEvents.map((event) => event.htmlLink),
-    events.slice(0, includedEvents.length).map((event) => event.htmlLink),
-  );
-  assert.equal(includedEvents[0]?.htmlLink, events[0]?.htmlLink);
+  const includedEvents = parsed.result ?? [];
+  assert.equal(includedEvents.length, events.length, 'all calendar events retain their core details');
+  for (const [index, event] of includedEvents.entries()) {
+    assert.equal(event.id, events[index].id);
+    assert.equal(event.summary, events[index].summary);
+    assert.equal(event.start, events[index].start);
+    assert.equal(event.end, events[index].end);
+    assert.equal(event.location, events[index].location);
+    assert.ok(event.htmlLink === undefined || event.htmlLink === events[index].htmlLink);
+  }
+  assert.ok(includedEvents.some((event) => event.htmlLink === undefined), 'links that do not fit are omitted instead of dropping events');
+  assert.ok(includedEvents.some((event) => event.htmlLink === events[0].htmlLink), 'complete links are retained when budget allows');
 });
 
 test('serializeLocalToolResult keeps many long chat messages with bounded content', async () => {
