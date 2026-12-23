@@ -54,28 +54,35 @@ describe('ChatHeader', () => {
     // Badge clipping regression (device): long status text must ellipsize to
     // one line inside the shrinkable badge instead of overflowing the row.
     expect(screen.getByText('প্রস্তুত').props.numberOfLines).toBe(1);
-    expect(screen.getByText('Server AI')).toBeOnTheScreen();
-    expect(screen.getByText('Auto Free Model')).toBeOnTheScreen();
+    expect(screen.getByText('Badboy')).toBeOnTheScreen();
+    expect(screen.getByText('Badboy007')).toBeOnTheScreen();
+    expect(screen.queryByText('Server AI')).toBeNull();
+    expect(screen.queryByText('Auto Free Model')).toBeNull();
     expect(screen.getByText('Online')).toBeOnTheScreen();
     expect(screen.getByText('বাংলা')).toBeOnTheScreen();
     expect(screen.getByText('তোমার AI সহকারী')).toBeOnTheScreen();
   });
 
-  it('shows the local OmniRoute provider and model when enabled', async () => {
+  it('always hides internal local OmniRoute provider and model names', async () => {
     await render(
       <ChatHeader
         {...baseProps}
         localOmniRouteEnabled
         localOmniRouteModel="gemma-3n"
-        aiModel="ignored"
+        aiProvider="groq"
+        aiModel="qwen/qwen3.8-27b"
       />,
     );
 
-    expect(screen.getByText('Local OmniRoute')).toBeOnTheScreen();
-    expect(screen.getByText('gemma-3n')).toBeOnTheScreen();
+    expect(screen.getByText('Badboy')).toBeOnTheScreen();
+    expect(screen.getByText('Badboy007')).toBeOnTheScreen();
+    expect(screen.queryByText('Local OmniRoute')).toBeNull();
+    expect(screen.queryByText('gemma-3n')).toBeNull();
+    expect(screen.queryByText('groq')).toBeNull();
+    expect(screen.queryByText('qwen/qwen3.8-27b')).toBeNull();
   });
 
-  it('falls back to the offline subtitle and model placeholder', async () => {
+  it('falls back to the offline subtitle while keeping Badboy branding', async () => {
     await render(
       <ChatHeader
         {...baseProps}
@@ -86,7 +93,8 @@ describe('ChatHeader', () => {
     );
 
     expect(screen.getByText('অফলাইন মোড')).toBeOnTheScreen();
-    expect(screen.getByText('Model not set')).toBeOnTheScreen();
+    expect(screen.getByText('Badboy')).toBeOnTheScreen();
+    expect(screen.getByText('Badboy007')).toBeOnTheScreen();
     expect(screen.getByText('Offline')).toBeOnTheScreen();
   });
 
@@ -99,8 +107,8 @@ describe('ChatHeader', () => {
     await fireEvent.press(screen.getByLabelText('চ্যাট অপশন খুলুন'));
     await fireEvent.press(screen.getByLabelText('ভাষা পরিবর্তন করুন'));
     await fireEvent.press(screen.getByLabelText('নতুন চ্যাট শুরু করুন'));
-    await fireEvent.press(screen.getByLabelText('AI Provider: Server AI'));
-    await fireEvent.press(screen.getByLabelText('Model: Auto Free Model'));
+    await fireEvent.press(screen.getByLabelText('AI Provider: Badboy'));
+    await fireEvent.press(screen.getByLabelText('Model: Badboy007'));
 
     expect(baseProps.onOpenDrawer).toHaveBeenCalledTimes(1);
     // Gear opens the settings list; provider/model cells deep-link to AI.
