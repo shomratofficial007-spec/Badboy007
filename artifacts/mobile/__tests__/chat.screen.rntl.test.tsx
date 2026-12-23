@@ -389,6 +389,126 @@ describe('ChatScreen UI', () => {
     }
   }, 15_000);
 
+  it('stops answer playback before starting the live voice microphone', async () => {
+    const originalOS = Platform.OS;
+    const callOrder: string[] = [];
+    (Platform as { OS: string }).OS = 'android';
+    try {
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(true);
+      jest.mocked(shouldUseNativeAndroidDictation).mockReturnValue(false);
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockResolvedValue({
+        granted: true,
+      } as never);
+      mockAudioRecorder.record.mockClear();
+      mockAudioRecorder.prepareToRecordAsync.mockClear();
+
+      await render(
+        <AssistantMockProvider
+          initialMessages={[previousQuestion, previousAnswer]}
+          initialSettings={{
+            voiceProcessingConsent: true,
+            voiceInputEnabled: true,
+            voiceOutputEnabled: true,
+          }}
+        >
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+
+      await fireEvent.press(screen.getByLabelText('উত্তর পড়ে শুনুন'));
+      await waitFor(() => expect(screen.getByLabelText('পড়া বন্ধ করুন')).toBeOnTheScreen());
+      jest.mocked(stopSpeaking).mockClear();
+      jest.mocked(stopSpeaking).mockImplementation(() => { callOrder.push('stop'); });
+      mockAudioRecorder.record.mockImplementation(() => { callOrder.push('record'); });
+
+      await fireEvent.press(screen.getByLabelText('লাইভ ভয়েস কথোপকথন শুরু করুন'));
+      await waitFor(() => expect(mockAudioRecorder.record).toHaveBeenCalledTimes(1));
+
+      expect(callOrder).toEqual(['stop', 'record']);
+      await waitFor(() => expect(screen.getByLabelText('উত্তর পড়ে শুনুন')).toBeOnTheScreen());
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(false);
+      jest.mocked(shouldUseNativeAndroidDictation).mockReturnValue(false);
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockResolvedValue({
+        granted: false,
+      } as never);
+      jest.mocked(stopSpeaking).mockImplementation(async () => {});
+      mockAudioRecorder.record.mockReset();
+      mockAudioRecorder.isRecording = false;
+      mockAudioRecorder.uri = null;
+    }
+  }, 15_000);
+
+  it('keeps an ongoing reply playing and the microphone closed when live voice permission is denied', async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = 'android';
+    const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(((
+      _title: string,
+      _message?: string,
+      buttons?: Array<{ text?: string; onPress?: () => void }>,
+    ) => {
+      buttons?.find((button) => button.text === 'এখন নয়')?.onPress?.();
+    }) as never);
+    try {
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(true);
+      jest.mocked(shouldUseNativeAndroidDictation).mockReturnValue(false);
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockResolvedValue({
+        granted: false,
+        canAskAgain: true,
+      } as never);
+      jest.mocked(getVoiceErrorMessage).mockReturnValueOnce('মাইক্রোফোন অনুমতি ছাড়া লাইভ ভয়েস চালু করা যায়নি।');
+      mockAudioRecorder.record.mockClear();
+      mockAudioRecorder.prepareToRecordAsync.mockClear();
+
+      await render(
+        <AssistantMockProvider
+          initialMessages={[previousQuestion, previousAnswer]}
+          initialSettings={{
+            voiceProcessingConsent: true,
+            voiceInputEnabled: true,
+            voiceOutputEnabled: true,
+          }}
+        >
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+
+      await fireEvent.press(screen.getByLabelText('উত্তর পড়ে শুনুন'));
+      await waitFor(() => expect(screen.getByLabelText('পড়া বন্ধ করুন')).toBeOnTheScreen());
+      jest.mocked(stopSpeaking).mockClear();
+      jest.mocked(ExpoAudio.setAudioModeAsync).mockClear();
+      jest.mocked(ExpoAudio.requestRecordingPermissionsAsync).mockClear();
+
+      await fireEvent.press(screen.getByLabelText('লাইভ ভয়েস কথোপকথন শুরু করুন'));
+      await waitFor(() =>
+        expect(screen.getByText('মাইক্রোফোন অনুমতি ছাড়া লাইভ ভয়েস চালু করা যায়নি।')).toBeOnTheScreen(),
+      );
+
+      expect(stopSpeaking).not.toHaveBeenCalled();
+      expect(ExpoAudio.requestRecordingPermissionsAsync).not.toHaveBeenCalled();
+      expect(ExpoAudio.setAudioModeAsync).not.toHaveBeenCalledWith(
+        expect.objectContaining({ allowsRecording: true }),
+      );
+      expect(mockAudioRecorder.prepareToRecordAsync).not.toHaveBeenCalled();
+      expect(mockAudioRecorder.record).not.toHaveBeenCalled();
+      expect(screen.getByLabelText('পড়া বন্ধ করুন')).toBeOnTheScreen();
+      expect(screen.getByLabelText('লাইভ ভয়েস কথোপকথন শুরু করুন')).toBeOnTheScreen();
+      expect(screen.queryByLabelText('লাইভ ভয়েস কথোপকথন বন্ধ করুন')).not.toBeOnTheScreen();
+      expect(alertSpy).toHaveBeenCalled();
+    } finally {
+      alertSpy.mockRestore();
+      (Platform as { OS: string }).OS = originalOS;
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(false);
+      jest.mocked(shouldUseNativeAndroidDictation).mockReturnValue(false);
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockResolvedValue({
+        granted: false,
+      } as never);
+      mockAudioRecorder.isRecording = false;
+      mockAudioRecorder.uri = null;
+    }
+  }, 15_000);
+
   it('stops an active generation from the composer and keeps the partial answer', async () => {
     mockStreamAgenticReply.mockImplementationOnce(async (...args: unknown[]) => {
       const onChunk = args[3] as (chunk: string) => void;

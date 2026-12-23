@@ -459,6 +459,13 @@ export default function ChatScreen() {
     setSpeakingMessageId(owner);
   }, []);
 
+  const stopCurrentSpeechPlayback = useCallback(() => {
+    stopSpeaking();
+    speakingOwnerRef.current = null;
+    setSpeakingMessageId(null);
+    setSpeakingText('');
+  }, []);
+
   const speakVoiceReply = useCallback(async (text: string, voiceSessionAtEntry = false) => {
     // A voice turn can lose its active flag while the reply streams (user
     // stop / session-end cleanup sets it false). The entry capture keeps
@@ -735,6 +742,10 @@ export default function ChatScreen() {
       const permissionGranted = await ensureVoiceMicrophonePermission();
       if (!isSessionCurrent()) return;
       if (!permissionGranted) throw new Error(getVoiceErrorMessage('permission_denied'));
+      // Live capture takes over the audio session/microphone. Stop any ongoing
+      // reply playback only after permission is granted and this session is
+      // still current, so denying permission leaves the reply playing.
+      if (mode === 'live') stopCurrentSpeechPlayback();
       const useNativeDictation = !forceRecorded && shouldUseNativeAndroidDictation(Platform.OS, selectedLang, isDictationAvailable());
       if (!useNativeDictation) {
         await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
@@ -944,7 +955,7 @@ export default function ChatScreen() {
       // finishes after the user stopped and immediately restarted voice.
       if (voiceSessionEpochRef.current === sessionEpoch) voiceCaptureStartingRef.current = false;
     }
-  }, [audioRecorder, clearPendingVoiceRetry, clearWakeFollowupTimer, ensureVoiceMicrophonePermission, resumeWakeWord, selectedLang, settings.autoSubmitVoice, setVoiceSession, wakeWordLifecycle]);
+  }, [audioRecorder, clearPendingVoiceRetry, clearWakeFollowupTimer, ensureVoiceMicrophonePermission, resumeWakeWord, selectedLang, settings.autoSubmitVoice, setVoiceSession, stopCurrentSpeechPlayback, wakeWordLifecycle]);
 
   const pickChatAttachment = useCallback(async () => {
     if (attachmentBusy || (pendingAttachments?.length ?? 0) >= 4) return;
