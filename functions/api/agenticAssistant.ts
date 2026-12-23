@@ -1,4 +1,5 @@
 import { handleIntegrationRequest, type IntegrationEnv } from "./integrationHub.ts";
+import { isValidProviderModelId } from "./providerModelPolicy.ts";
 import { bytesToBase64, loadOwnerAttachments } from "./attachments.ts";
 import type { D1Database } from "./agentStorage.ts";
 import { OPENROUTER_FREE_MODELS, OPENROUTER_FREE_ROUTER } from "./openrouterModels.ts";
@@ -1075,7 +1076,7 @@ export function validateAgenticPayload(body: unknown): AgenticValidation {
     const allowedProviders = ["openrouter", "gemini", "groq", "together", "cerebras", "sambanova", "mistral", "cloudflare", "cohere", "nvidia", "custom"];
     if (typeof candidate.providerId !== "string" || !allowedProviders.includes(candidate.providerId)
       || typeof candidate.baseUrl !== "string" || candidate.baseUrl.length > 2048
-      || typeof candidate.model !== "string" || !/^[\w./:-]{1,200}$/.test(candidate.model)) {
+      || typeof candidate.model !== "string" || !isValidProviderModelId(candidate.model)) {
       return { ok: false, code: "INVALID_AGENTIC_PROVIDER", error: "provider must contain a supported provider ID, HTTPS base URL and model." };
     }
     try {

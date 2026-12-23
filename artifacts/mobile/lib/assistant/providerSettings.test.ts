@@ -105,6 +105,41 @@ test('fetchProviderModelEntries parses real capabilities and defaults missing me
   ]);
 });
 
+test('fetchProviderModelEntries keeps Cloudflare @ model IDs and drops retired model IDs', async () => {
+  const {
+    fetchProviderModelEntries,
+    isBannedProviderModelId,
+    isValidProviderModelId,
+  } = await providerSettingsPromise;
+  ownerToken = 'owner-token-test';
+  const retiredModel = ['g', 'pt-4o'].join('');
+  providerResponse = new Response(JSON.stringify({
+    data: [
+      { id: '@cf/meta/llama-3.1-8b-instruct', capabilities: ['text', 'tool'] },
+      { id: retiredModel, capabilities: ['text'] },
+      { id: 'model with space' },
+      { id: 42 },
+    ],
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+  const entries = await fetchProviderModelEntries(
+    'https://api.cloudflare.com/client/v4/accounts/test-account/ai/v1',
+    'provider-key',
+    'cloudflare',
+  );
+  assert.deepEqual(entries, [
+    { id: '@cf/meta/llama-3.1-8b-instruct', capabilities: ['text', 'tool'] },
+  ]);
+  assert.equal(isValidProviderModelId('@cf/meta/llama-3.1-8b-instruct'), true);
+  assert.equal(isValidProviderModelId(''), false);
+  assert.equal(isValidProviderModelId('model with space'), false);
+  assert.equal(isValidProviderModelId(42), false);
+  assert.equal(isValidProviderModelId(retiredModel), false);
+  assert.equal(isBannedProviderModelId(retiredModel), true);
+  assert.equal(isBannedProviderModelId('qwen/qwen3.8-27b'), false);
+  assert.equal(isBannedProviderModelId(42), false);
+});
+
 test('fetchProviderModels rejects empty keys and missing owner sessions before network access', async () => {
   const { fetchProviderModels } = await providerSettingsPromise;
   providerRequest = null;

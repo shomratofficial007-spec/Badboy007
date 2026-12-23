@@ -19,6 +19,8 @@ import {
   deleteProviderApiKey,
   fetchProviderModelEntries,
   getProviderApiKey,
+  isBannedProviderModelId,
+  isValidProviderModelId,
   normalizeProviderBaseUrl,
   saveProviderApiKey,
   type AIProviderId,
@@ -27,6 +29,7 @@ import {
 } from '@/lib/assistant/providerSettings';
 
 type ExternalProviderId = Exclude<AIProviderId, 'server'>;
+type ModelsSource = { providerId: ExternalProviderId; baseUrl: string };
 
 const DEFAULT_SERVER_MODEL = 'qwen/qwen3.8-27b';
 
@@ -61,12 +64,27 @@ export function ProviderManagerSection() {
   const [keyDraft, setKeyDraft] = useState('');
   const [keyConfigured, setKeyConfigured] = useState(false);
   const [models, setModels] = useState<ProviderModelEntry[]>([]);
+  const [modelsSource, setModelsSource] = useState<ModelsSource | null>(null);
+  const [manualModelId, setManualModelId] = useState('');
   const [loadingModels, setLoadingModels] = useState(false);
   const [savingKey, setSavingKey] = useState(false);
   const [error, setError] = useState('');
   const requestIdRef = useRef(0);
 
   const selectedModel = settings.aiProvider === selectedProvider ? settings.aiModel : '';
+  const normalizedCurrentBaseUrl = (() => {
+    try {
+      return normalizeProviderBaseUrl(baseUrl);
+    } catch {
+      return null;
+    }
+  })();
+  const visibleModels = modelsSource &&
+    modelsSource.providerId === selectedProvider &&
+    normalizedCurrentBaseUrl &&
+    modelsSource.baseUrl === normalizedCurrentBaseUrl
+    ? models
+    : [];
 
   const loadModelsFor = useCallback(
     async (providerId: ExternalProviderId, endpointUrl: string, apiKey: string) => {
@@ -77,13 +95,18 @@ export function ProviderManagerSection() {
         const normalizedUrl = normalizeProviderBaseUrl(endpointUrl);
         const found = await fetchProviderModelEntries(normalizedUrl, apiKey, providerId);
         if (requestIdRef.current !== requestId) return;
-        setModels(found);
-        if (found.length === 0) {
-          setError('এই Provider কোনো মডেল ফেরত দেয়নি।');
+        const allowed = found.filter((entry) => isValidProviderModelId(entry.id));
+        setModels(allowed);
+        setModelsSource({ providerId, baseUrl: normalizedUrl });
+        if (allowed.length === 0) {
+          setError(found.length > 0
+            ? 'এই তালিকায় অনুমোদিত কোনো মডেল নেই।'
+            : 'এই Provider কোনো মডেল ফেরত দেয়নি।');
         }
       } catch (cause) {
         if (requestIdRef.current !== requestId) return;
         setModels([]);
+        setModelsSource(null);
         setError(cause instanceof Error ? cause.message : 'মডেল লিস্ট লোড করা যায়নি।');
       } finally {
         if (requestIdRef.current === requestId) {
@@ -102,6 +125,14 @@ export function ProviderManagerSection() {
     }
   }, [settings.aiProvider]);
 
+  // Legacy Local OmniRoute can outlive the old UI and takes priority over cloud
+  // routing in streamAgenticReply. Disable only the flag; keep its URL/key intact.
+  useEffect(() => {
+    if (enabled && settings.aiProvider !== 'server' && settings.localOmniRouteEnabled) {
+      updateSettings({ localOmniRouteEnabled: false });
+    }
+  }, [enabled, settings.aiProvider, settings.localOmniRouteEnabled, updateSettings]);
+
   // Whenever the picker is open and provider changes, check SecureStore and auto-load models.
   useEffect(() => {
     if (!enabled) return;
@@ -113,7 +144,9 @@ export function ProviderManagerSection() {
 
     setBaseUrl(nextBaseUrl);
     setKeyDraft('');
+    setManualModelId('');
     setModels([]);
+    setModelsSource(null);
     setError('');
 
     const requestId = ++requestIdRef.current;
@@ -135,22 +168,38 @@ export function ProviderManagerSection() {
 
     return () => {
       active = false;
+      requestIdRef.current += 1;
     };
   }, [enabled, selectedProvider, settings.aiProvider, settings.aiBaseUrl, loadModelsFor]);
+
+  const handleBaseUrlChange = (value: string) => {
+    requestIdRef.current += 1;
+    setBaseUrl(value);
+    setManualModelId('');
+    setModels([]);
+    setModelsSource(null);
+    setLoadingModels(false);
+    setError('');
+  };
 
   const handleToggle = (next: boolean) => {
     requestIdRef.current += 1;
     setEnabled(next);
     setKeyDraft('');
+    setManualModelId('');
     setModels([]);
+    setModelsSource(null);
     setError('');
     setLoadingModels(false);
-    if (!next && settings.aiProvider !== 'server') {
+    if (!next) {
       updateSettings({
         aiProvider: 'server',
         aiBaseUrl: '',
         aiModel: DEFAULT_SERVER_MODEL,
+        localOmniRouteEnabled: false,
       });
+    } else if (settings.localOmniRouteEnabled) {
+      updateSettings({ localOmniRouteEnabled: false });
     }
   };
 
@@ -187,13 +236,16 @@ export function ProviderManagerSection() {
       await deleteProviderApiKey(selectedProvider);
       setKeyConfigured(false);
       setKeyDraft('');
+      setManualModelId('');
       setModels([]);
+      setModelsSource(null);
       setError('');
       if (settings.aiProvider === selectedProvider) {
         updateSettings({
           aiProvider: 'server',
           aiBaseUrl: '',
           aiModel: DEFAULT_SERVER_MODEL,
+          localOmniRouteEnabled: false,
         });
       }
       Alert.alert('মুছে ফেলা হয়েছে', 'এই Provider-এর API Key নিরাপদে সরানো হয়েছে।');
@@ -220,15 +272,48 @@ export function ProviderManagerSection() {
   const handleSelectModel = (modelId: string) => {
     try {
       const normalizedUrl = normalizeProviderBaseUrl(baseUrl);
+      if (!modelsSource ||
+        modelsSource.providerId !== selectedProvider ||
+        modelsSource.baseUrl !== normalizedUrl) {
+        throw new Error('URL বদলেছে—নতুন URL-এর মডেল লিস্ট লোড করে তারপর মডেল বাছুন।');
+      }
+      if (!isValidProviderModelId(modelId)) {
+        throw new Error('এই মডেলটি অনুমোদিত নয়; বৈধ Model ID বেছে নিন।');
+      }
       updateSettings({
         aiProvider: selectedProvider,
         aiBaseUrl: normalizedUrl,
         aiModel: modelId,
+        localOmniRouteEnabled: false,
       });
       setError('');
       Alert.alert('সংরক্ষিত', 'নির্বাচিত মডেল সেট করা হয়েছে।');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Provider URL সঠিক নয়।');
+    }
+  };
+
+  const handleSaveManualModel = () => {
+    try {
+      const normalizedUrl = normalizeProviderBaseUrl(baseUrl);
+      const cleanModel = manualModelId.trim();
+      if (!cleanModel) throw new Error('Manual Model ID দিন।');
+      if (isBannedProviderModelId(cleanModel)) {
+        throw new Error('এই মডেলটি অনুমোদিত নয়; অন্য মডেল বেছে নিন।');
+      }
+      if (!isValidProviderModelId(cleanModel)) {
+        throw new Error('Model ID-এর ফরম্যাট সঠিক নয় (1–200 অনুমোদিত অক্ষর)।');
+      }
+      updateSettings({
+        aiProvider: selectedProvider,
+        aiBaseUrl: normalizedUrl,
+        aiModel: cleanModel,
+        localOmniRouteEnabled: false,
+      });
+      setError('');
+      Alert.alert('সংরক্ষিত', 'ম্যানুয়াল মডেল সেট করা হয়েছে।');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Model ID সঠিক নয়।');
     }
   };
 
@@ -292,7 +377,7 @@ export function ProviderManagerSection() {
               <Text style={[styles.label, { color: colors.foreground }]}>HTTPS Base URL</Text>
               <TextInput
                 value={baseUrl}
-                onChangeText={setBaseUrl}
+                onChangeText={handleBaseUrlChange}
                 autoCapitalize="none"
                 autoCorrect={false}
                 keyboardType="url"
@@ -379,7 +464,46 @@ export function ProviderManagerSection() {
             </Text>
           ) : null}
 
-          {keyConfigured || loadingModels || models.length > 0 ? (
+          <View style={{ gap: 6 }}>
+            <Text style={[styles.label, { color: colors.foreground }]}>Manual Model ID</Text>
+            <Text style={[styles.hint, { color: colors.mutedForeground }]}>
+              ক্যাটালগ এন্ডপয়েন্ট না থাকলে বা মডেল লিস্ট না এলে বৈধ Model ID দিন।
+            </Text>
+            <View style={styles.buttonRow}>
+              <TextInput
+                value={manualModelId}
+                onChangeText={setManualModelId}
+                autoCapitalize="none"
+                autoCorrect={false}
+                accessibilityLabel="Manual Model ID"
+                placeholder="Model ID (যেমন qwen/qwen3.8-27b)"
+                placeholderTextColor={colors.mutedForeground}
+                style={[
+                  styles.manualInput,
+                  { borderColor: colors.border, color: colors.foreground },
+                ]}
+              />
+              <Pressable
+                onPress={handleSaveManualModel}
+                disabled={!manualModelId.trim() || !baseUrl.trim()}
+                accessibilityRole="button"
+                accessibilityLabel="Save Model ID"
+                style={[
+                  styles.saveButton,
+                  {
+                    backgroundColor: colors.primary,
+                    opacity: !manualModelId.trim() || !baseUrl.trim() ? 0.45 : 1,
+                  },
+                ]}
+              >
+                <Text style={{ color: colors.primaryForeground, fontWeight: '800', fontSize: 12 }}>
+                  Save Model ID
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+
+          {keyConfigured || loadingModels || visibleModels.length > 0 ? (
             <View style={{ gap: 8 }}>
               <View style={styles.modelsHeader}>
                 <Text style={[styles.label, { color: colors.foreground }]}>Models</Text>
@@ -406,13 +530,13 @@ export function ProviderManagerSection() {
                     মডেল লিস্ট লোড হচ্ছে...
                   </Text>
                 </View>
-              ) : models.length > 0 ? (
+              ) : visibleModels.length > 0 ? (
                 <ScrollView
                   nestedScrollEnabled
                   style={[styles.modelList, { borderColor: colors.border }]}
                   contentContainerStyle={styles.modelListContent}
                 >
-                  {models.map((entry) => {
+                  {visibleModels.map((entry) => {
                     const isSelected = selectedModel === entry.id;
                     return (
                       <Pressable
@@ -531,6 +655,15 @@ const styles = StyleSheet.create({
     flex: 1,
     padding: 11,
     fontSize: 13,
+  },
+  manualInput: {
+    flex: 1,
+    minHeight: 42,
+    borderWidth: 1,
+    borderRadius: 11,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    fontSize: 12,
   },
   hint: {
     fontSize: 11,

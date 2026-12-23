@@ -132,6 +132,24 @@ test("agentic request validates object, message, personality, mode, and bounded 
     provider: { providerId: "custom", baseUrl: "http://termux.example-tunnel.com/v1", model: "my-local-model" },
   });
   assert.equal(customHttp.ok, false, "unencrypted public HTTP endpoints are rejected");
+  const cloudflareModel = validateAgenticPayload({
+    message: "hello",
+    provider: {
+      providerId: "cloudflare",
+      baseUrl: "https://api.cloudflare.com/client/v4/accounts/test-account/ai/v1",
+      model: "@cf/meta/llama-3.1-8b-instruct",
+    },
+  });
+  assert.equal(cloudflareModel.ok, true, "Cloudflare @ model IDs remain valid");
+  const retiredModel = validateAgenticPayload({
+    message: "hello",
+    provider: {
+      providerId: "groq",
+      baseUrl: "https://api.groq.com/openai/v1",
+      model: ["g", "pt-4o"].join(""),
+    },
+  });
+  assert.equal(retiredModel.ok, false, "retired model IDs are rejected");
 });
 
 test("reply language resolves explicit locales and locale tokens inside legacy personality text", () => {

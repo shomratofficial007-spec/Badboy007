@@ -11,7 +11,11 @@ let mockSettings: AssistantSettings = { ...DEFAULT_SETTINGS };
 const mockGetProviderApiKey = jest.fn(async (_providerId: string): Promise<string | null> => null);
 const mockSaveProviderApiKey = jest.fn(async (_providerId: string, _key: string) => {});
 const mockDeleteProviderApiKey = jest.fn(async (_providerId: string) => {});
-const mockFetchProviderModelEntries = jest.fn(async () => [
+const mockFetchProviderModelEntries = jest.fn(async (
+  _baseUrl: string,
+  _apiKey: string,
+  _providerId: string,
+): Promise<Array<{ id: string; capabilities: string[] }>> => [
   { id: 'qwen/qwen3.8-27b', capabilities: ['text', 'tool'] },
   { id: 'llama-3.2-vision', capabilities: ['text', 'vision'] },
 ]);
@@ -47,7 +51,7 @@ jest.mock('@/lib/assistant/providerSettings', () => {
     getProviderApiKey: (providerId: string) => mockGetProviderApiKey(providerId),
     saveProviderApiKey: (providerId: string, key: string) => mockSaveProviderApiKey(providerId, key),
     deleteProviderApiKey: (providerId: string) => mockDeleteProviderApiKey(providerId),
-    fetchProviderModelEntries: (...args: unknown[]) => mockFetchProviderModelEntries(...(args as [])),
+    fetchProviderModelEntries: (baseUrl: string, apiKey: string, providerId: string) => mockFetchProviderModelEntries(baseUrl, apiKey, providerId),
   };
 });
 
@@ -143,8 +147,8 @@ describe('ProviderManagerSection', () => {
     expect(view.getByRole('button', { name: 'Custom / Proxy' })).toBeOnTheScreen();
     expect(view.queryByRole('button', { name: 'Server AI' })).toBeNull();
 
-    // Manual model typing box is gone.
-    expect(view.queryByPlaceholderText(/Model ID/i)).toBeNull();
+    // Manual Model ID fallback stays available for catalog-less proxies.
+    expect(view.getByLabelText('Manual Model ID')).toBeOnTheScreen();
 
     await fireEvent.changeText(view.getByLabelText('Groq API Key'), 'gsk-test-secret');
     await fireEvent.press(view.getByRole('button', { name: 'Save API Key' }));
@@ -169,6 +173,7 @@ describe('ProviderManagerSection', () => {
       aiProvider: 'groq',
       aiBaseUrl: 'https://api.groq.com/openai/v1',
       aiModel: 'llama-3.2-vision',
+      localOmniRouteEnabled: false,
     });
   });
 
@@ -196,6 +201,135 @@ describe('ProviderManagerSection', () => {
       aiProvider: 'server',
       aiBaseUrl: '',
       aiModel: 'qwen/qwen3.8-27b',
+      localOmniRouteEnabled: false,
     });
+  });
+
+  it('disables legacy local routing when selecting a cloud model or returning to the default route without clearing its URL', async () => {
+    mockSettings = {
+      ...mockSettings,
+      aiProvider: 'server',
+      localOmniRouteEnabled: true,
+      localOmniRouteBaseUrl: 'http://127.0.0.1:8765/v1',
+      localOmniRouteModel: 'qwen-local',
+    };
+    mockGetProviderApiKey.mockResolvedValue('gsk-saved-key');
+
+    const view = await render(<ProviderManagerSection />);
+    mockUpdateSettings.mockClear();
+    await fireEvent(view.getByLabelText('Select / Add Provider'), 'valueChange', true);
+    await waitFor(() => {
+      expect(mockFetchProviderModelEntries).toHaveBeenCalledWith(
+        'https://api.groq.com/openai/v1',
+        'gsk-saved-key',
+        'groq',
+      );
+      expect(view.getByText('qwen/qwen3.8-27b')).toBeOnTheScreen();
+    });
+    expect(mockUpdateSettings).toHaveBeenCalledWith({ localOmniRouteEnabled: false });
+
+    mockUpdateSettings.mockClear();
+    await fireEvent.press(view.getByRole('button', { name: /qwen\/qwen3\.8-27b/ }));
+    expect(mockUpdateSettings).toHaveBeenCalledWith({
+      aiProvider: 'groq',
+      aiBaseUrl: 'https://api.groq.com/openai/v1',
+      aiModel: 'qwen/qwen3.8-27b',
+      localOmniRouteEnabled: false,
+    });
+    expect(mockUpdateSettings.mock.calls[0][0]).not.toHaveProperty('localOmniRouteBaseUrl');
+    expect(mockUpdateSettings.mock.calls[0][0]).not.toHaveProperty('localOmniRouteModel');
+
+    mockUpdateSettings.mockClear();
+    await fireEvent(view.getByLabelText('Select / Add Provider'), 'valueChange', false);
+    expect(mockUpdateSettings).toHaveBeenCalledWith({
+      aiProvider: 'server',
+      aiBaseUrl: '',
+      aiModel: 'qwen/qwen3.8-27b',
+      localOmniRouteEnabled: false,
+    });
+  });
+
+  it('clears old catalog models when the custom proxy URL changes and only saves models from the new URL', async () => {
+    mockSettings = {
+      ...mockSettings,
+      aiProvider: 'custom',
+      aiBaseUrl: 'https://proxy-one.example.com/v1',
+      aiModel: 'model-a',
+    };
+    mockGetProviderApiKey.mockResolvedValue('proxy-saved-key');
+    mockFetchProviderModelEntries.mockImplementation(async (baseUrl: string) => (
+      baseUrl.includes('proxy-two')
+        ? [{ id: 'model-b', capabilities: ['text'] }]
+        : [{ id: 'model-a', capabilities: ['text'] }]
+    ));
+    const view = await render(<ProviderManagerSection />);
+    await waitFor(() => {
+      expect(view.getByText('model-a')).toBeOnTheScreen();
+    });
+
+    await fireEvent.changeText(
+      view.getByPlaceholderText('https://api.example.com/v1'),
+      'https://proxy-two.example.com/v1',
+    );
+    expect(view.queryByText('model-a')).toBeNull();
+
+    await fireEvent.press(view.getByRole('button', { name: 'Refresh models' }));
+    await waitFor(() => {
+      expect(mockFetchProviderModelEntries).toHaveBeenLastCalledWith(
+        'https://proxy-two.example.com/v1',
+        'proxy-saved-key',
+        'custom',
+      );
+      expect(view.getByText('model-b')).toBeOnTheScreen();
+    });
+    expect(view.queryByText('model-a')).toBeNull();
+
+    mockUpdateSettings.mockClear();
+    await fireEvent.press(view.getByRole('button', { name: /model-b/ }));
+    expect(mockUpdateSettings).toHaveBeenCalledWith({
+      aiProvider: 'custom',
+      aiBaseUrl: 'https://proxy-two.example.com/v1',
+      aiModel: 'model-b',
+      localOmniRouteEnabled: false,
+    });
+  });
+
+  it('filters banned catalog models and never reports success for rejected manual IDs', async () => {
+    const bannedModel = ['g', 'pt-4o-mini'].join('');
+    mockSettings = {
+      ...mockSettings,
+      aiProvider: 'groq',
+      aiBaseUrl: 'https://api.groq.com/openai/v1',
+      aiModel: 'qwen/qwen3.8-27b',
+    };
+    mockGetProviderApiKey.mockResolvedValue('gsk-saved-key');
+    mockFetchProviderModelEntries.mockResolvedValue([
+      { id: bannedModel, capabilities: ['text'] },
+      { id: 'qwen/qwen3.8-27b', capabilities: ['text', 'tool'] },
+    ]);
+
+    const view = await render(<ProviderManagerSection />);
+    await waitFor(() => {
+      expect(view.getByText('qwen/qwen3.8-27b')).toBeOnTheScreen();
+    });
+    expect(view.queryByText(bannedModel)).toBeNull();
+
+    mockUpdateSettings.mockClear();
+    (Alert.alert as jest.Mock).mockClear();
+    await fireEvent.changeText(view.getByLabelText('Manual Model ID'), bannedModel);
+    await fireEvent.press(view.getByRole('button', { name: 'Save Model ID' }));
+    expect(mockUpdateSettings).not.toHaveBeenCalled();
+    expect(Alert.alert).not.toHaveBeenCalled();
+    expect(view.getByRole('alert')).toBeOnTheScreen();
+
+    await fireEvent.changeText(view.getByLabelText('Manual Model ID'), '@cf/meta/llama-3.1-8b-instruct');
+    await fireEvent.press(view.getByRole('button', { name: 'Save Model ID' }));
+    expect(mockUpdateSettings).toHaveBeenCalledWith({
+      aiProvider: 'groq',
+      aiBaseUrl: 'https://api.groq.com/openai/v1',
+      aiModel: '@cf/meta/llama-3.1-8b-instruct',
+      localOmniRouteEnabled: false,
+    });
+    expect(Alert.alert).toHaveBeenCalledWith('সংরক্ষিত', 'ম্যানুয়াল মডেল সেট করা হয়েছে।');
   });
 });

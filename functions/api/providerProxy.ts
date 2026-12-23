@@ -1,3 +1,8 @@
+import {
+  isBannedProviderModelId,
+  isValidProviderModelId,
+} from "./providerModelPolicy.ts";
+
 type ProviderId = "groq" | "openrouter" | "gemini" | "together" | "cerebras" | "sambanova" | "mistral" | "cloudflare" | "cohere" | "nvidia" | "custom";
 type ChatRole = "system" | "user" | "assistant";
 
@@ -156,7 +161,7 @@ export async function handleProviderChatProxy(
   const model = typeof payload.model === "string" ? payload.model.trim() : "";
   const messages = validateMessages(payload.messages);
 
-  if (!providerId || !apiKey || !baseUrl || !/^[\w./:-]{1,200}$/.test(model) || !messages) {
+  if (!providerId || !apiKey || !baseUrl || !isValidProviderModelId(model) || !messages) {
     return jsonResponse(400, {
       code: "INVALID_PROVIDER_REQUEST",
       error: "Provider ID, HTTPS base URL, API key, model or chat messages are invalid.",
@@ -289,6 +294,15 @@ function extractModelCapabilities(item: Record<string, unknown>): ModelCapabilit
   return (["text", "vision", "tool"] as const).filter((tag) => tags.has(tag));
 }
 
+function providerModelsUrl(providerId: ProviderId, baseUrl: string): string | null {
+  if (providerId === "cloudflare") {
+    const chatSuffix = "/ai/v1";
+    if (!baseUrl.endsWith(chatSuffix)) return null;
+    return baseUrl.slice(0, -chatSuffix.length) + "/ai/models/search";
+  }
+  return baseUrl + "/models";
+}
+
 export async function handleProviderModelsProxy(
   request: Request,
   payload: unknown,
@@ -304,10 +318,17 @@ export async function handleProviderModelsProxy(
       error: "Provider ID, HTTPS base URL or API key is invalid.",
     });
   }
+  const modelsUrl = providerModelsUrl(providerId, baseUrl);
+  if (!modelsUrl) {
+    return jsonResponse(400, {
+      code: "INVALID_PROVIDER_REQUEST",
+      error: "Cloudflare Workers AI base URL must end with /accounts/{ACCOUNT_ID}/ai/v1.",
+    });
+  }
 
   let upstream: Response;
   try {
-    upstream = await fetchUpstream(baseUrl + "/models", {
+    upstream = await fetchUpstream(modelsUrl, {
       method: "GET",
       headers: buildUpstreamHeaders(providerId, apiKey, "application/json"),
       signal: request.signal,
@@ -346,7 +367,16 @@ export async function handleProviderModelsProxy(
     });
   }
 
-  if (!isRecord(result) || !Array.isArray(result.data)) {
+  let rawItems: unknown[] | null = null;
+  if (isRecord(result)) {
+    if (providerId === "cloudflare") {
+      if (Array.isArray(result.result)) rawItems = result.result;
+      else if (Array.isArray(result.data)) rawItems = result.data;
+    } else if (Array.isArray(result.data)) {
+      rawItems = result.data;
+    }
+  }
+  if (!rawItems) {
     return jsonResponse(502, {
       code: "INVALID_PROVIDER_MODELS",
       error: "Provider did not return a compatible /models response.",
@@ -354,11 +384,18 @@ export async function handleProviderModelsProxy(
   }
 
   const byId = new Map<string, { id: string; capabilities?: ModelCapability[] }>();
-  for (const rawItem of result.data) {
+  for (const rawItem of rawItems) {
     if (!isRecord(rawItem)) continue;
-    const id = rawItem.id;
-    if (typeof id !== "string" || !/^[\w./:-]{1,200}$/.test(id)) continue;
-    if (byId.has(id)) continue;
+    let id: unknown = rawItem.id;
+    if (providerId === "cloudflare") {
+      const name = typeof rawItem.name === "string" ? rawItem.name.trim() : "";
+      if (name) {
+        if (isBannedProviderModelId(name)) continue;
+        if (isValidProviderModelId(name)) id = name;
+        else if (!isValidProviderModelId(rawItem.id)) continue;
+      }
+    }
+    if (!isValidProviderModelId(id) || byId.has(id)) continue;
     const capabilities = extractModelCapabilities(rawItem);
     byId.set(id, capabilities ? { id, capabilities } : { id });
   }

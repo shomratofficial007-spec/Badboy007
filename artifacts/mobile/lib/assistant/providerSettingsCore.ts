@@ -23,6 +23,20 @@ export interface ProviderModelEntry {
   capabilities: ModelCapability[];
 }
 
+export const PROVIDER_MODEL_ID_PATTERN = /^[\w./:@-]{1,200}$/;
+const RETIRED_MODEL_PATTERN = new RegExp(['g', 'pt'].join(''), 'i');
+
+/** Retired-model policy applied to catalogs, manual IDs and saved settings. */
+export function isBannedProviderModelId(value: unknown): boolean {
+  return typeof value === 'string' && RETIRED_MODEL_PATTERN.test(value);
+}
+
+export function isValidProviderModelId(value: unknown): value is string {
+  return typeof value === 'string' &&
+    PROVIDER_MODEL_ID_PATTERN.test(value) &&
+    !isBannedProviderModelId(value);
+}
+
 export function parseProviderModels(payload: unknown): ProviderModelEntry[] {
   if (typeof payload !== 'object' || payload === null || !('data' in payload) || !Array.isArray((payload as { data?: unknown }).data)) {
     throw new Error('Provider Groq-compatible /models response দেয়নি।');
@@ -31,7 +45,7 @@ export function parseProviderModels(payload: unknown): ProviderModelEntry[] {
   const byId = new Map<string, ProviderModelEntry>();
   for (const item of data) {
     const id = item?.id;
-    if (typeof id !== 'string' || !/^[\w./:-]{1,200}$/.test(id) || byId.has(id)) continue;
+    if (!isValidProviderModelId(id) || byId.has(id)) continue;
     const rawCaps = Array.isArray(item.capabilities) ? item.capabilities : [];
     const caps = (['text', 'vision', 'tool'] as const).filter((cap) => rawCaps.includes(cap));
     byId.set(id, { id, capabilities: caps.length > 0 ? caps : ['text'] });

@@ -11,6 +11,8 @@ import {
 } from './providerSettingsCore';
 
 export {
+  isBannedProviderModelId,
+  isValidProviderModelId,
   normalizeProviderBaseUrl,
   type ModelCapability,
   type ProviderModelEntry,
