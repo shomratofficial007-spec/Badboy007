@@ -1065,6 +1065,31 @@ test('serializeLocalToolResult keeps more than 20 complete Home Assistant states
   assert.deepEqual(completeStates[0], states[0]);
 });
 
+test('serializeLocalToolResult preserves complete calendar event links within budget', async () => {
+  const { serializeLocalToolResult } = await import('./localOmniRouteCore');
+  const events = Array.from({ length: 20 }, (_, index) => ({
+    summary: `Event ${index + 1}`,
+    start: `2026-12-${String(index + 1).padStart(2, '0')}T10:00:00Z`,
+    description: 'Details '.repeat(16),
+    htmlLink: `https://calendar.google.com/calendar/event?eid=${String(index + 1).padStart(2, '0')}${'x'.repeat(68)}`,
+  }));
+  assert.ok(JSON.stringify({ ok: true, events }).length > 4000);
+  const output = serializeLocalToolResult({ ok: true, events });
+  assert.ok(output.length <= 4000);
+  const parsed = JSON.parse(output) as {
+    events?: Array<{ htmlLink?: string } | string>;
+  };
+  const includedEvents = parsed.events?.filter(
+    (event): event is { htmlLink?: string } => typeof event === 'object' && event !== null,
+  ) ?? [];
+  assert.ok(includedEvents.length > 0 && includedEvents.length <= events.length);
+  assert.deepEqual(
+    includedEvents.map((event) => event.htmlLink),
+    events.slice(0, includedEvents.length).map((event) => event.htmlLink),
+  );
+  assert.equal(includedEvents[0]?.htmlLink, events[0]?.htmlLink);
+});
+
 test('serializeLocalToolResult keeps many long chat messages with bounded content', async () => {
   const { serializeLocalToolResult } = await import('./localOmniRouteCore');
   const messages = Array.from({ length: 20 }, (_, index) => ({
@@ -1875,6 +1900,8 @@ test('isToolIntentMessage activates tool mode for OSINT, IP, domain, and email l
   assert.equal(isToolIntentMessage('calculate 10.5 * 3'), true);
   assert.equal(isToolIntentMessage('List my capabilities'), false);
   assert.equal(isToolIntentMessage('List my capabilities', ['capabilities']), true);
+  assert.equal(isToolIntentMessage(`${'x'.repeat(70)} show     capabilities`, ['capabilities']), true);
+  assert.equal(isToolIntentMessage(`show ${'x'.repeat(81)}capabilities`, ['capabilities']), false);
   assert.equal(isToolIntentMessage('আমার capability তালিকা দেখাও', ['capabilities']), true);
   assert.equal(isToolIntentMessage('I like capabilities', ['capabilities']), false);
   assert.equal(isToolIntentMessage('Run the Billing capability'), false);

@@ -322,8 +322,9 @@ function cloneBoundedValue(
   limits: BoundedCloneLimits,
   depth = 0,
   seen = new WeakSet<object>(),
+  preserveString = false,
 ): unknown {
-  if (typeof value === 'string') return truncateBoundedString(value, limits.stringLimit);
+  if (typeof value === 'string') return preserveString ? value : truncateBoundedString(value, limits.stringLimit);
   if (value === null) return null;
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
   if (typeof value === 'boolean') return value;
@@ -342,7 +343,7 @@ function cloneBoundedValue(
     const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
     for (const [key, item] of entries.slice(0, limits.objectKeyLimit)) {
       const safeKey = key.length > 80 ? key.slice(0, 80) : key;
-      out[safeKey] = cloneBoundedValue(item, limits, depth + 1, seen);
+      out[safeKey] = cloneBoundedValue(item, limits, depth + 1, seen, key === 'htmlLink');
     }
     if (entries.length > limits.objectKeyLimit) out.truncatedKeys = entries.length - limits.objectKeyLimit;
     return out;

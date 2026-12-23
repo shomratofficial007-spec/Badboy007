@@ -1151,11 +1151,22 @@ export function isToolIntentMessage(
     const capabilityAction = /\b(?:list|show|find|search|run|use|execute|call)\b/i;
     const banglaCapability = /(?:ক্যাপাবিলিট(?:ি|িগুলো|গুলি|িস)|আমার|সংরক্ষিত|সেভ করা)/;
     const banglaAction = /(?:দেখাও|দেখান|দেখো|তালিকা|চালাও|চালান|চালিয়ে|রান|খুঁজে|খোঁজো)/;
-    const windows = normalized.match(/.{0,80}/gs) ?? [];
-    const capabilityIntent = windows.some((window) => {
-      if (capabilityWord.test(window) && capabilityAction.test(window)) return true;
-      return banglaCapability.test(window) && banglaAction.test(window);
-    });
+    const matchPositions = (pattern: RegExp): number[] => {
+      const globalPattern = new RegExp(pattern.source, `${pattern.flags}g`);
+      const positions: number[] = [];
+      let match: RegExpExecArray | null;
+      while ((match = globalPattern.exec(normalized)) !== null) positions.push(match.index);
+      return positions;
+    };
+    const hasNearbyMatches = (left: RegExp, right: RegExp): boolean => {
+      const leftPositions = matchPositions(left);
+      const rightPositions = matchPositions(right);
+      return leftPositions.some((leftPosition) =>
+        rightPositions.some((rightPosition) => Math.abs(leftPosition - rightPosition) <= 80),
+      );
+    };
+    const capabilityIntent = hasNearbyMatches(capabilityWord, capabilityAction)
+      || hasNearbyMatches(banglaCapability, banglaAction);
     if (capabilityIntent) return true;
   }
   if (/\d\s*[+*/%-]\s*\d/.test(message)) return true;
