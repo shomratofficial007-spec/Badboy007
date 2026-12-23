@@ -390,31 +390,47 @@ export function serializeLocalToolResult(result: unknown, maxChars = MAX_TOOL_RE
     if (base === null || base.length > maxChars) continue;
     let low = 0;
     let high = maxChars;
-    let bestStringLimit = 0;
+    let bestStringAtOne = 0;
     while (low <= high) {
       const mid = Math.floor((low + high) / 2);
       const candidate = build(mid, 1);
       if (candidate !== null && candidate.length <= maxChars) {
-        bestStringLimit = mid;
+        bestStringAtOne = mid;
         low = mid + 1;
       } else {
         high = mid - 1;
       }
     }
-    let best = build(bestStringLimit, 1) ?? base;
+    const minStringLimit = Math.min(32, bestStringAtOne);
     low = 1;
     high = maxChars;
+    let bestArrayLimit = 1;
     while (low <= high) {
       const mid = Math.floor((low + high) / 2);
-      const candidate = build(bestStringLimit, mid);
+      const candidate = build(minStringLimit, mid);
       if (candidate !== null && candidate.length <= maxChars) {
+        bestArrayLimit = mid;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    low = minStringLimit;
+    high = maxChars;
+    let bestStringLimit = minStringLimit;
+    let best = build(minStringLimit, bestArrayLimit) ?? base;
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      const candidate = build(mid, bestArrayLimit);
+      if (candidate !== null && candidate.length <= maxChars) {
+        bestStringLimit = mid;
         best = candidate;
         low = mid + 1;
       } else {
         high = mid - 1;
       }
     }
-    return best;
+    return build(bestStringLimit, bestArrayLimit) ?? best;
   }
   const minimal = JSON.stringify({ truncated: true });
   return minimal.length <= maxChars ? minimal : '';

@@ -1065,6 +1065,32 @@ test('serializeLocalToolResult keeps more than 20 complete Home Assistant states
   assert.deepEqual(completeStates[0], states[0]);
 });
 
+test('serializeLocalToolResult keeps many long chat messages with bounded content', async () => {
+  const { serializeLocalToolResult } = await import('./localOmniRouteCore');
+  const messages = Array.from({ length: 20 }, (_, index) => ({
+    author: `user${index}`,
+    content: `${String(index).padStart(2, '0')}:${'x'.repeat(2000)}`,
+  }));
+  const result = { ok: true, result: messages };
+  const output = serializeLocalToolResult(result);
+  assert.ok(output.length <= 4000, `expected bounded output, got ${output.length}`);
+  const parsed = JSON.parse(output) as {
+    ok?: boolean;
+    truncated?: boolean;
+    result?: Array<Record<string, unknown> | string>;
+  };
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.truncated, true);
+  const entries = parsed.result ?? [];
+  assert.equal(entries.length, messages.length, 'all 20 long messages should fit with truncated content');
+  for (let index = 0; index < messages.length; index += 1) {
+    const entry = entries[index] as { author?: string; content?: string };
+    assert.equal(entry.author, messages[index].author);
+    assert.ok(entry.content?.startsWith(messages[index].content.slice(0, 3)));
+    assert.ok((entry.content?.length ?? 0) >= 32);
+  }
+});
+
 test('serializeLocalToolResult shrinks complex local results to bounded complete JSON', async () => {
   const { serializeLocalToolResult } = await import('./localOmniRouteCore');
   assert.equal(serializeLocalToolResult({ ok: true }), '{"ok":true}');
