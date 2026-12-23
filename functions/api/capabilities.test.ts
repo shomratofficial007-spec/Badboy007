@@ -1117,6 +1117,14 @@ test("authenticated chat capability bridge lists pages and runs only read-only o
     "/api/capabilities/chat/run", { AGENT_DB: db }, "owner-a", fetcher,
   );
   assert.equal(extraField.status, 400);
+
+  for (const invalidBody of [null, true, 42, "text", []]) {
+    const invalid = await handleCapabilityRequest(
+      post(invalidBody),
+      "/api/capabilities/chat/run", { AGENT_DB: db }, "owner-a", fetcher,
+    );
+    assert.equal(invalid.status, 400);
+  }
   assert.equal(calls, 1);
 });
 

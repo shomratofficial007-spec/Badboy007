@@ -1498,6 +1498,9 @@ export async function handleCapabilityRequest(
   if (pathname === "/api/capabilities/chat/run" && request.method === "POST") {
     const body = await readJsonBody(request);
     if (body instanceof Response) return body;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return json({ code: "INVALID_REQUEST", error: "Request body must be a JSON object." }, 400);
+    }
     if (Object.keys(body).some((key) => key !== "capabilityId" && key !== "operation" && key !== "inputs")) {
       return json({ code: "INVALID_REQUEST", error: "Only capabilityId, operation and inputs are accepted." }, 400);
     }

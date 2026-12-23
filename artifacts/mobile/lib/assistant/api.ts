@@ -1146,8 +1146,18 @@ export function isToolIntentMessage(
 ): boolean {
   const normalized = message.toLocaleLowerCase();
   if (TOOL_INTENT_PHRASES.some((phrase) => normalized.includes(phrase))) return true;
-  const capabilityIntent = /\b(?:list|show|find|search|run|use|execute|call)\b.{0,80}\b(?:my\s+|saved\s+)?capabilit(?:y|ies)\b|\bcapabilit(?:y|ies)\b.{0,80}\b(?:list|show|find|search|run|use|execute|call)\b|(?:আমার|সংরক্ষিত|সেভ করা).{0,80}(?:capabilit(?:y|ies)|ক্যাপাবিলিটি(?:গুলো|গুলি|স)?)|(?:capabilit(?:y|ies)|ক্যাপাবিলিটি(?:গুলো|গুলি|স)?).{0,80}(?:দেখাও|দেখান|দেখো|তালিকা|চালাও|চালান|চালিয়ে|রান|খুঁজে|খোঁজো)/i;
-  if (enabledPluginIds.includes("capabilities") && capabilityIntent.test(normalized)) return true;
+  if (enabledPluginIds.includes("capabilities") && normalized.length <= 20_000) {
+    const capabilityWord = /\b(?:capabilities|capability)\b/i;
+    const capabilityAction = /\b(?:list|show|find|search|run|use|execute|call)\b/i;
+    const banglaCapability = /(?:ক্যাপাবিলিট(?:ি|িগুলো|গুলি|িস)|আমার|সংরক্ষিত|সেভ করা)/;
+    const banglaAction = /(?:দেখাও|দেখান|দেখো|তালিকা|চালাও|চালান|চালিয়ে|রান|খুঁজে|খোঁজো)/;
+    const windows = normalized.match(/.{0,80}/gs) ?? [];
+    const capabilityIntent = windows.some((window) => {
+      if (capabilityWord.test(window) && capabilityAction.test(window)) return true;
+      return banglaCapability.test(window) && banglaAction.test(window);
+    });
+    if (capabilityIntent) return true;
+  }
   if (/\d\s*[+*/%-]\s*\d/.test(message)) return true;
   return message.split(/\s+/).some((rawToken) => {
     const token = trimTokenPunctuation(rawToken);
