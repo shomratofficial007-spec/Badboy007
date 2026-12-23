@@ -217,6 +217,7 @@ export default function ChatScreen() {
   const audioRecorderState = useAudioRecorderState(audioRecorder, 250);
   const audioRecordingStartedRef = useRef(false);
   const transcriptionInFlightRef = useRef(false);
+  const voiceTurnFinalizationRef = useRef<Promise<void> | null>(null);
   const voiceTurnFinalizingRef = useRef(false);
   const voiceCaptureStartingRef = useRef(false);
   // Set when native Android dictation cannot serve this device/locale; the next
@@ -723,6 +724,12 @@ export default function ChatScreen() {
     }
     forceRecordedVoiceRef.current = false;
     if (forceRecorded) voiceSessionActiveRef.current = true;
+    if (transcriptionInFlightRef.current) {
+      const pendingVoiceTurn = voiceTurnFinalizationRef.current;
+      if (!pendingVoiceTurn) return;
+      await pendingVoiceTurn;
+      if (!isSessionCurrent()) return;
+    }
     if (
       voiceCaptureStartingRef.current ||
       transcriptionInFlightRef.current ||
@@ -920,14 +927,14 @@ export default function ChatScreen() {
               setVoiceSession(null);
               return;
             }
+            const recordingUri = audioRecorder.uri;
+            if (recordingUri) {
+              await FileSystem.deleteAsync(recordingUri, { idempotent: true }).catch(() => undefined);
+            }
             if (voiceSessionEpochRef.current !== sessionEpoch || voiceSessionModeRef.current !== 'wake') {
               // The user stopped/replaced this session while the recorder was
               // closing; its stop path owns the UI and audio-mode cleanup.
               return;
-            }
-            const recordingUri = audioRecorder.uri;
-            if (recordingUri) {
-              await FileSystem.deleteAsync(recordingUri, { idempotent: true }).catch(() => undefined);
             }
             setListening(false);
             await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
@@ -1331,6 +1338,11 @@ export default function ChatScreen() {
 
   const finishRecordedVoice = useCallback(async () => {
     if (!audioRecordingStartedRef.current || transcriptionInFlightRef.current) return;
+    let resolveVoiceTurnFinalization = () => {};
+    const voiceTurnFinalization = new Promise<void>((resolve) => {
+      resolveVoiceTurnFinalization = resolve;
+    });
+    voiceTurnFinalizationRef.current = voiceTurnFinalization;
     const sessionEpoch = voiceSessionEpochRef.current;
     transcriptionInFlightRef.current = true;
     voiceTurnFinalizingRef.current = true;
@@ -1397,38 +1409,45 @@ export default function ChatScreen() {
         setError(message);
       }
     } finally {
-      if (recordingUri) {
-        if (keepRecordingForRetry) {
-          retainVoiceRecordingForRetry(recordingUri);
-        } else {
-          await FileSystem.deleteAsync(recordingUri, { idempotent: true }).catch(() => undefined);
+      try {
+        if (recordingUri) {
+          if (keepRecordingForRetry) {
+            retainVoiceRecordingForRetry(recordingUri);
+          } else {
+            await FileSystem.deleteAsync(recordingUri, { idempotent: true }).catch(() => undefined);
+          }
         }
-      }
-      const stale = voiceSessionEpochRef.current !== sessionEpoch;
-      if (!stale) {
-        await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
-        setListening(false);
-      }
-      setTranscribing(false);
-      transcriptionInFlightRef.current = false;
-      voiceTurnFinalizingRef.current = false;
-      if (!stale) {
-        const activeMode = voiceSessionModeRef.current;
-        if (
-          turnSubmitted &&
-          activeMode &&
-          voiceSessionActiveRef.current &&
-          shouldContinueVoiceSession(activeMode, settings.autoSubmitVoice)
-        ) {
-          await startVoiceCapture(activeMode);
-        } else {
-          if (activeMode) setVoiceSession(null);
-          // A completed turn that was not submitted (auto-submit off, busy, or a
-          // transcription failure) must not leave the microphone open and overwrite
-          // the draft. Return to wake-word standby instead.
-          voiceSessionActiveRef.current = true;
-          await resumeWakeWord();
+        const stale = voiceSessionEpochRef.current !== sessionEpoch;
+        if (!stale) {
+          await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
+          setListening(false);
         }
+        setTranscribing(false);
+        transcriptionInFlightRef.current = false;
+        voiceTurnFinalizingRef.current = false;
+        if (!stale) {
+          const activeMode = voiceSessionModeRef.current;
+          if (
+            turnSubmitted &&
+            activeMode &&
+            voiceSessionActiveRef.current &&
+            shouldContinueVoiceSession(activeMode, settings.autoSubmitVoice)
+          ) {
+            await startVoiceCapture(activeMode);
+          } else {
+            if (activeMode) setVoiceSession(null);
+            // A completed turn that was not submitted (auto-submit off, busy, or a
+            // transcription failure) must not leave the microphone open and overwrite
+            // the draft. Return to wake-word standby instead.
+            voiceSessionActiveRef.current = true;
+            await resumeWakeWord();
+          }
+        }
+      } finally {
+        if (voiceTurnFinalizationRef.current === voiceTurnFinalization) {
+          voiceTurnFinalizationRef.current = null;
+        }
+        resolveVoiceTurnFinalization();
       }
     }
   }, [audioRecorder, resumeWakeWord, retainVoiceRecordingForRetry, sendMessage, setVoiceSession, settings.autoSubmitVoice, settings.voiceInputEnabled, settings.voiceProcessingConsent, startVoiceCapture]);

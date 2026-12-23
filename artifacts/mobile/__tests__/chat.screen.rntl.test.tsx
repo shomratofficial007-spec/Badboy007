@@ -16,13 +16,18 @@ import {
   dictateOnce,
   getVoiceErrorMessage,
   isDictationAvailable,
+  isVoiceActivityFrame,
+  shouldStopVoiceRecordingForSilence,
   shouldUseNativeAndroidDictation,
   speak,
   stopSpeaking,
+  updateVoiceActivityWindow,
+  updateVoiceRecordingLifecycle,
 } from '@/lib/assistant/voice';
 import {
   shouldContinueVoiceConversation,
   shouldContinueVoiceSession,
+  shouldExpireWakeWordFollowup,
 } from '@/lib/assistant/voiceConversation';
 
 import { useAssistant } from '@/context/AssistantContext';
@@ -38,6 +43,11 @@ const mockRouter = {
 };
 
 let mockRouteParams: Record<string, string> = {};
+let mockWakeWordHandler: (() => void) | null = null;
+let mockAudioRecorderState: { metering: number | undefined; isRecording: boolean } = {
+  metering: undefined,
+  isRecording: false,
+};
 
 const mockColors = {
   background: '#000',
@@ -85,6 +95,7 @@ const previousAnswer: ChatMessage = {
 
 const mockWakeWordLifecycle = {
   activate: jest.fn(() => 1),
+  detach: jest.fn(),
   invalidate: jest.fn(() => 1),
   isCurrent: jest.fn(() => true),
   currentGeneration: jest.fn(() => 1),
@@ -129,7 +140,7 @@ jest.mock('expo-audio', () => ({
   requestRecordingPermissionsAsync: jest.fn(async () => ({ granted: false })),
   setAudioModeAsync: jest.fn(async () => {}),
   useAudioRecorder: () => mockAudioRecorder,
-  useAudioRecorderState: () => ({ metering: undefined, isRecording: false }),
+  useAudioRecorderState: () => mockAudioRecorderState,
 }));
 
 jest.mock('expo-document-picker', () => ({
@@ -225,7 +236,10 @@ jest.mock('@/lib/assistant/wakeWord', () => ({
   getOfflineWakeWordStatus: jest.fn(async () => ({ listening: false })),
   startOfflineWakeWord: jest.fn(async () => ({ state: 'listening' })),
   stopOfflineWakeWord: jest.fn(async () => {}),
-  subscribeToWakeWord: jest.fn(() => ({ remove: jest.fn() })),
+  subscribeToWakeWord: jest.fn((listener: () => void) => {
+    mockWakeWordHandler = listener;
+    return { remove: jest.fn() };
+  }),
   subscribeToWakeWordStatus: jest.fn(() => ({ remove: jest.fn() })),
 }));
 
@@ -317,6 +331,8 @@ describe('ChatScreen UI', () => {
     jest.mocked(startBrowserRecording).mockReset();
     mockAudioRecorder.isRecording = false;
     mockAudioRecorder.uri = null;
+    mockAudioRecorderState = { metering: undefined, isRecording: false };
+    mockWakeWordHandler = null;
     mockAssistantState.lastExpertReviewDraft = '';
     mockAssistantState.settingsUpdates = [];
     mockStreamAgenticReply.mockImplementation(
@@ -388,6 +404,145 @@ describe('ChatScreen UI', () => {
       mockAudioRecorder.uri = null;
     }
   }, 15_000);
+
+  it('waits for a finishing voice turn before opening a new wake-word session', async () => {
+    const originalOS = Platform.OS;
+    let resolveTranscription!: (value: string) => void;
+    const pendingTranscription = new Promise<string>((resolve) => {
+      resolveTranscription = resolve;
+    });
+    (Platform as { OS: string }).OS = 'android';
+    try {
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(true);
+      jest.mocked(shouldContinueVoiceSession).mockReturnValue(true);
+      jest.mocked(shouldUseNativeAndroidDictation).mockReturnValue(false);
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockResolvedValue({ granted: true } as never);
+      jest.mocked(transcribeRecordedAudio).mockReturnValue(pendingTranscription);
+      jest.mocked(updateVoiceRecordingLifecycle).mockReturnValue(true);
+      jest.mocked(isVoiceActivityFrame).mockReturnValue(true);
+      jest.mocked(updateVoiceActivityWindow).mockReturnValue({
+        frameCount: 3,
+        startedAt: Date.now() - 100,
+        confirmed: true,
+      });
+      mockAudioRecorder.uri = 'file:///cache/voice-turn.m4a';
+      mockAudioRecorder.record.mockClear();
+
+      const renderScreen = () => (
+        <AssistantMockProvider
+          initialSettings={{
+            voiceProcessingConsent: true,
+            voiceInputEnabled: true,
+            voiceOutputEnabled: true,
+            wakeWordEnabled: true,
+          }}
+        >
+          <ChatScreen />
+        </AssistantMockProvider>
+      );
+      const view = await render(renderScreen());
+      await fireEvent.press(screen.getByLabelText('লাইভ ভয়েস কথোপকথন শুরু করুন'));
+      await waitFor(() => expect(mockAudioRecorder.record).toHaveBeenCalledTimes(1));
+
+      mockAudioRecorderState = { metering: -20, isRecording: true };
+      await act(async () => view.rerender(renderScreen()));
+      jest.mocked(isVoiceActivityFrame).mockReturnValue(false);
+      jest.mocked(shouldStopVoiceRecordingForSilence).mockReturnValue(true);
+      mockAudioRecorderState = { metering: -60, isRecording: true };
+      await act(async () => view.rerender(renderScreen()));
+      await waitFor(() => expect(transcribeRecordedAudio).toHaveBeenCalledTimes(1));
+
+      await fireEvent.press(screen.getByLabelText('লাইভ ভয়েস কথোপকথন বন্ধ করুন'));
+      expect(mockWakeWordHandler).toBeInstanceOf(Function);
+      await act(async () => {
+        mockWakeWordHandler?.();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mockAudioRecorder.record).toHaveBeenCalledTimes(1);
+
+      resolveTranscription('পুরোনো কণ্ঠ');
+      await waitFor(() => expect(mockAudioRecorder.record).toHaveBeenCalledTimes(2));
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+      jest.mocked(shouldContinueVoiceConversation).mockReset();
+      jest.mocked(shouldContinueVoiceSession).mockReset();
+      jest.mocked(shouldUseNativeAndroidDictation).mockReset();
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockReset().mockResolvedValue({ granted: false } as never);
+      jest.mocked(transcribeRecordedAudio).mockReset().mockResolvedValue('');
+      jest.mocked(updateVoiceRecordingLifecycle).mockReset();
+      jest.mocked(isVoiceActivityFrame).mockReset();
+      jest.mocked(updateVoiceActivityWindow).mockReset();
+      jest.mocked(shouldStopVoiceRecordingForSilence).mockReset();
+      mockAudioRecorderState = { metering: undefined, isRecording: false };
+      mockAudioRecorder.isRecording = false;
+      mockAudioRecorder.uri = null;
+    }
+  }, 15_000);
+
+  it('deletes a wake follow-up clip if the session closes while the recorder is stopping', async () => {
+    const originalOS = Platform.OS;
+    let resolveRecorderStop!: () => void;
+    const pendingRecorderStop = new Promise<void>((resolve) => {
+      resolveRecorderStop = resolve;
+    });
+    (Platform as { OS: string }).OS = 'android';
+    try {
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(true);
+      jest.mocked(shouldUseNativeAndroidDictation).mockReturnValue(false);
+      jest.mocked(shouldExpireWakeWordFollowup).mockReturnValue(true);
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockResolvedValue({ granted: true } as never);
+      mockAudioRecorder.stop.mockReturnValueOnce(pendingRecorderStop);
+      mockAudioRecorder.record.mockClear();
+
+      await render(
+        <AssistantMockProvider
+          initialSettings={{
+            voiceProcessingConsent: true,
+            voiceInputEnabled: true,
+            voiceOutputEnabled: true,
+            wakeWordEnabled: true,
+          }}
+        >
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+
+      expect(mockWakeWordHandler).toBeInstanceOf(Function);
+      await act(async () => {
+        mockWakeWordHandler?.();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(mockAudioRecorder.record).toHaveBeenCalledTimes(1));
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 8_100)));
+      await waitFor(() => expect(mockAudioRecorder.stop).toHaveBeenCalledTimes(1));
+
+      await fireEvent.press(screen.getByLabelText('লাইভ ভয়েস কথোপকথন বন্ধ করুন'));
+      mockAudioRecorder.uri = 'file:///cache/wake-followup.m4a';
+      await act(async () => {
+        resolveRecorderStop();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(FileSystem.deleteAsync).toHaveBeenCalledWith(
+          'file:///cache/wake-followup.m4a',
+          { idempotent: true },
+        );
+      });
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+      jest.mocked(shouldContinueVoiceConversation).mockReset();
+      jest.mocked(shouldUseNativeAndroidDictation).mockReset();
+      jest.mocked(shouldExpireWakeWordFollowup).mockReset();
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockReset().mockResolvedValue({ granted: false } as never);
+      mockAudioRecorder.stop.mockReset().mockResolvedValue(undefined);
+      mockAudioRecorder.record.mockReset();
+      mockAudioRecorder.isRecording = false;
+      mockAudioRecorder.uri = null;
+    }
+  }, 20_000);
 
   it('stops answer playback before starting the live voice microphone', async () => {
     const originalOS = Platform.OS;
