@@ -150,6 +150,22 @@ test('provider API key helpers persist and remove keys through SecureStore', asy
   assert.equal(await getProviderApiKey('groq'), null);
 });
 
+test('provider API key lookup keeps custom proxy keys scoped to their saved endpoint', async () => {
+  const { saveProviderApiKey, getProviderApiKey, deleteProviderApiKey } = await providerSettingsPromise;
+  secureStoreAvailable = true;
+  secureValues.clear();
+  await saveProviderApiKey('groq', 'proxy-key', 'https://proxy.example.com/v1');
+  assert.equal(await getProviderApiKey('groq'), 'proxy-key');
+  assert.equal(await getProviderApiKey('groq', 'https://proxy.example.com/v1/'), 'proxy-key');
+  assert.equal(await getProviderApiKey('groq', 'https://api.groq.com/openai/v1'), null);
+
+  await saveProviderApiKey('groq', 'official-key', 'https://api.groq.com/openai/v1');
+  assert.equal(await getProviderApiKey('groq', 'https://api.groq.com/openai/v1'), 'official-key');
+  assert.equal(await getProviderApiKey('groq', 'https://proxy.example.com/v1'), null);
+  await deleteProviderApiKey('groq');
+  assert.equal(secureValues.has('badboy-ai-provider-base-v1-groq'), false);
+});
+
 
 test('provider presets include the additional Groq-compatible providers from PR #113', async () => {
   const { AI_PROVIDER_PRESETS } = await providerSettingsPromise;

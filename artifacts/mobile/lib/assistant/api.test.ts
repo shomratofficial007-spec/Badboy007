@@ -41,6 +41,8 @@ mock.module('./ownerJsonRequest.ts', {
     },
   },
 });
+let providerKeyBaseUrl: string | null = null;
+const providerKeyLookups: Array<{ providerId: string; expectedBaseUrl?: string }> = [];
 mock.module('./providerSettings.ts', {
   namedExports: {
     AI_PROVIDER_PRESETS: [
@@ -48,7 +50,12 @@ mock.module('./providerSettings.ts', {
       { id: 'gemini', label: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' },
       { id: 'together', label: 'Together AI', baseUrl: 'https://api.together.xyz/v1' },
     ],
-    getProviderApiKey: async () => chainKeysAvailable ? 'provider-key-test' : null,
+    getProviderApiKey: async (providerId: string, expectedBaseUrl?: string) => {
+      providerKeyLookups.push({ providerId, expectedBaseUrl });
+      if (!chainKeysAvailable) return null;
+      if (providerKeyBaseUrl && expectedBaseUrl && providerKeyBaseUrl !== expectedBaseUrl) return null;
+      return 'provider-key-test';
+    },
     getLocalOmniRouteApiKey: async () => 'local-key-test',
     normalizeProviderBaseUrl: (value: string) => value.endsWith('/') ? value.slice(0, -1) : value,
   },
@@ -219,6 +226,36 @@ test('streamReply tries Groq first through the authenticated Worker even when Gr
   assert.equal(sent.model, 'qwen/qwen3.8-27b');
   assert.equal(sent.messages.at(-1).content, 'hello');
   assert.deepEqual(chunks, ['Provider reply']);
+});
+
+test('streamReply keeps a custom Groq-compatible proxy URL and scopes its saved key to that URL', async () => {
+  const { streamReply } = await apiPromise;
+  let body: any;
+  providerKeyBaseUrl = 'https://proxy.example.com/v1';
+  providerKeyLookups.length = 0;
+  fetchHandler = async (_input, init) => {
+    body = JSON.parse(String(init?.body));
+    return streamResponse(['data: {"choices":[{"delta":{"content":"Proxy reply"}}]}\n\n', 'data: [DONE]\n\n']);
+  };
+  try {
+    const chunks: string[] = [];
+    await streamReply('hello', {
+      aiProvider: 'groq',
+      aiModel: 'groq/llama-3.3-70b-versatile',
+      aiBaseUrl: 'https://proxy.example.com/v1',
+      personality: 'helpful',
+      voiceLanguage: 'en-US',
+      developerMode: false,
+    } as any, (chunk) => chunks.push(chunk));
+    assert.equal(body.providerId, 'groq');
+    assert.equal(body.baseUrl, 'https://proxy.example.com/v1');
+    assert.equal(body.model, 'groq/llama-3.3-70b-versatile');
+    assert.deepEqual(chunks, ['Proxy reply']);
+    assert.ok(providerKeyLookups.some((lookup) => lookup.providerId === 'groq'
+      && lookup.expectedBaseUrl === 'https://proxy.example.com/v1'));
+  } finally {
+    providerKeyBaseUrl = null;
+  }
 });
 
 test('selected-provider chat injects the live device clock into the Worker-proxied request', async () => {
@@ -764,6 +801,8 @@ test('streamAgenticReply runs every Agentic stage directly through Local OmniRou
 
 test('Local OmniRoute failure uses only the configured Groq backup through the Worker proxy and reports the reason', async () => {
   const { streamAgenticReply } = await apiPromise;
+  providerKeyLookups.length = 0;
+  providerKeyBaseUrl = null;
   const requests: Array<{ url: string; body: any; headers: Headers }> = [];
   fetchHandler = async (input, init) => {
     const url = String(input);
@@ -795,10 +834,46 @@ test('Local OmniRoute failure uses only the configured Groq backup through the W
   });
   assert.equal(backup?.headers.get('X-Provider-Key'), 'provider-key-test');
   assert.equal(backup?.headers.get('Authorization'), 'Bearer owner-token-test');
+  assert.ok(providerKeyLookups.some((lookup) => lookup.providerId === 'groq'
+    && lookup.expectedBaseUrl === 'https://api.groq.com/openai/v1'));
   assert.deepEqual(chunks, ['free backup answer']);
   assert.equal(statuses[0].route, 'local');
   assert.equal(statuses[1].route, 'free-fallback');
   assert.match(statuses[1].reason, /Local router unavailable/);
+});
+
+test('Local OmniRoute backup never sends a custom proxy Groq key to the official Groq endpoint', async () => {
+  const { streamAgenticReply } = await apiPromise;
+  const urls: string[] = [];
+  providerKeyBaseUrl = null;
+  providerKeyLookups.length = 0;
+  fetchHandler = async (input) => {
+    const url = String(input);
+    urls.push(url);
+    if (isWorkerRequestUrl(url)) return streamResponse(['data: {"content":"must not run"}\n\n', 'data: [DONE]\n\n']);
+    return jsonResponse({ error: { message: 'Local router offline' } }, 503);
+  };
+  try {
+    await assert.rejects(
+      streamAgenticReply('hello', {
+        localOmniRouteEnabled: true,
+        localOmniRouteBaseUrl: 'http://127.0.0.1:8765/v1',
+        localOmniRouteModel: 'qwen-local',
+        localOmniRouteFallbackEnabled: true,
+        localOmniRouteFallbackModel: 'qwen/qwen3.8-27b',
+        aiProvider: 'groq',
+        aiBaseUrl: 'https://proxy.example.com/v1',
+        personality: 'helpful',
+        voiceLanguage: 'bn-BD',
+        developerMode: false,
+      } as any, [], () => undefined, '', '', [], [], () => undefined),
+      /custom proxy-র Key Groq-এ পাঠানো হয় না/,
+    );
+  } finally {
+    providerKeyBaseUrl = null;
+  }
+  assert.ok(urls.length > 0);
+  assert.ok(urls.every((url) => !isWorkerRequestUrl(url)), 'custom proxy key must never reach the official Groq backup');
 });
 
 test('Local OmniRoute rejects retired free-router and GPT model IDs without calling a cloud provider', async () => {

@@ -108,7 +108,7 @@ export function ProviderManagerSection() {
     setBusy(true);
     setError('');
     try {
-      await saveProviderApiKey(providerId, keyDraft);
+      await saveProviderApiKey(providerId, keyDraft, baseUrl);
       setKeyConfigured(true);
       if (providerId === 'groq') setFreeBackupKeyConfigured(true);
       setKeyDraft('');
@@ -138,7 +138,7 @@ export function ProviderManagerSection() {
     setBusy(true);
     setError('');
     try {
-      const key = await getProviderApiKey(providerId);
+      const key = await getProviderApiKey(providerId, baseUrl);
       if (!key) throw new Error('প্রথমে API Key সংরক্ষণ করুন।');
       const found = await fetchProviderModels(baseUrl, key, providerId);
       setModels(found);

@@ -28,9 +28,74 @@ export const AI_PROVIDER_PRESETS: AIProviderPreset[] = [
 ];
 
 const providerKeyStore = createProviderKeyStore(SecureStore);
-export const saveProviderApiKey = (providerId: AIProviderId, apiKey: string) => providerKeyStore.save(providerId, apiKey);
-export const getProviderApiKey = (providerId: AIProviderId) => providerKeyStore.get(providerId);
-export const deleteProviderApiKey = (providerId: AIProviderId) => providerKeyStore.delete(providerId);
+const PROVIDER_BASE_KEY_PREFIX = 'badboy-ai-provider-base-v1-';
+const providerBaseKey = (providerId: AIProviderId) => PROVIDER_BASE_KEY_PREFIX + providerId;
+
+async function readProviderBaseUrl(providerId: AIProviderId): Promise<string | null> {
+  try {
+    if (!(await SecureStore.isAvailableAsync())) return null;
+    return await SecureStore.getItemAsync(providerBaseKey(providerId));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Save a provider key and, when given, the exact HTTPS endpoint the key was
+ * entered for. Callers that send the key to a known upstream host can pass that
+ * host back to getProviderApiKey so a key saved for a custom proxy is never
+ * forwarded to a different origin.
+ */
+export async function saveProviderApiKey(
+  providerId: AIProviderId,
+  apiKey: string,
+  baseUrl?: string,
+): Promise<void> {
+  await providerKeyStore.save(providerId, apiKey);
+  let normalizedBaseUrl: string | null = null;
+  if (baseUrl?.trim()) {
+    try {
+      normalizedBaseUrl = normalizeProviderBaseUrl(baseUrl);
+    } catch {
+      normalizedBaseUrl = null;
+    }
+  }
+  try {
+    if (normalizedBaseUrl) {
+      await SecureStore.setItemAsync(providerBaseKey(providerId), normalizedBaseUrl);
+    } else {
+      await SecureStore.deleteItemAsync(providerBaseKey(providerId));
+    }
+  } catch {
+    /* key itself is saved; an unavailable base marker falls back to legacy lookup */
+  }
+}
+
+export async function getProviderApiKey(
+  providerId: AIProviderId,
+  expectedBaseUrl?: string,
+): Promise<string | null> {
+  const key = await providerKeyStore.get(providerId);
+  if (!key || !expectedBaseUrl?.trim()) return key;
+  const boundBaseUrl = await readProviderBaseUrl(providerId);
+  if (!boundBaseUrl) return key;
+  try {
+    return boundBaseUrl === normalizeProviderBaseUrl(expectedBaseUrl) ? key : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteProviderApiKey(providerId: AIProviderId): Promise<void> {
+  await providerKeyStore.delete(providerId);
+  try {
+    if (await SecureStore.isAvailableAsync()) {
+      await SecureStore.deleteItemAsync(providerBaseKey(providerId));
+    }
+  } catch {
+    /* key removal already succeeded */
+  }
+}
 
 const LOCAL_OMNIROUTE_KEY = 'badboy-ai-local-omniroute-key-v1';
 
