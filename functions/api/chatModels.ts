@@ -1,10 +1,6 @@
 // Single source of truth for the Groq chat fallback chain.
 //
-// Replaces functions/api/groqModels.ts after Groq was removed from
-// the deployment (no GROQ_API_KEY was ever configured, so the Groq
-// branch was dead code that still gated tool / multi-agent modes).
-//
-// Groq is now the primary and only server-side chat provider. Keep every ID
+// Groq is the primary and only server-side chat provider. Keep every ID
 // here an exact live Groq catalog entry: a stale ID costs one guaranteed 404
 // round-trip per chat request before the next fallback is attempted.
 //

@@ -1352,7 +1352,7 @@ async function requestCompletion(
     if (![400, 404, 408, 429, 500, 502, 503, 504].includes(response.status)) return response;
     await response.body?.cancel().catch(() => undefined);
   }
-  return jsonResponse({ code: "AGENT_MODELS_UNAVAILABLE", error: `No configured free model is available (last HTTP ${lastStatus}).` }, lastStatus === 429 ? 429 : lastStatus === 504 ? 504 : 502);
+  return jsonResponse({ code: "AGENT_MODELS_UNAVAILABLE", error: `No configured Groq model returned a response (last HTTP ${lastStatus}).` }, lastStatus === 429 ? 429 : lastStatus === 504 ? 504 : 502);
 }
 
 async function completeText(apiKey: string, messages: ChatMessage[], tools = false, toolDefinitions?: readonly unknown[], responseFormat?: "json_object", signal?: AbortSignal, provider?: AgenticPayload["provider"], fastMode = false, nativeEnv?: NativeEngineEnv): Promise<{ content: string; messages: ChatMessage[] }> {
@@ -1364,6 +1364,10 @@ async function completeText(apiKey: string, messages: ChatMessage[], tools = fal
     signal,
     timeoutMs: fastMode ? 8_000 : 20_000,
     ...(fastMode ? { maxAttempts: 2 } : {}),
+    // Server-managed planner/executor/reviewer calls run on the Groq chain
+    // (Groq URL, Groq bearer key, max_completion_tokens). Personal provider
+    // and native engine paths keep their own request shape.
+    ...(provider || nativeEnv ? {} : { groq: true }),
   }, provider, nativeEnv);
   if (!response.ok) {
     const body = await response.json().catch(() => ({})) as CompletionResponse;
@@ -1810,7 +1814,7 @@ async function streamFinalAnswer(
         send({ error: lastError === "FIRST_TOKEN_TIMEOUT"
           ? (nativeEnv
             ? "Badboy native engine did not start responding quickly enough. Please try again."
-            : "Free AI models did not start responding quickly enough. Try again or select another provider.")
+            : "AI models did not start responding quickly enough. Try again or select another provider.")
           : lastError.slice(0, 500) });
         send("[DONE]");
         close();
@@ -1865,7 +1869,7 @@ export async function handleAgenticAssistantRequest(request: Request, env: Agent
   // consecutive turns spread across the independent rate-limit buckets.
   const groqKey = nextGroqApiKey(env);
   const geminiKey = env.GEMINI_API_KEY?.trim() ?? "";
-  const apiKey = provider ? suppliedProviderKey : "";
+  const apiKey = provider ? suppliedProviderKey : groqKey;
   if (!useNative && !apiKey && !groqKey && !geminiKey) {
     return jsonResponse({ code: "AI_NOT_CONFIGURED", error: "Configure at least one server-side AI provider (Groq or Gemini)." }, 503);
   }
@@ -2043,9 +2047,11 @@ export async function handleAgenticAssistantRequest(request: Request, env: Agent
           requestSignal,
           provider,
           mode === "single" ? 1400 : mode === "tools" ? 1800 : 2400,
-          // Fast/quiet chat and Voice may use Groq → Gemini.
-          // Developer Mode (native engine) never uses that chain.
-          useNative ? undefined : mode === "single" ? answerProviders : undefined,
+          // Server-managed fast/quiet chat, voice, tool and multi-agent
+          // synthesis may use Groq → Gemini. Personal providers carry their
+          // own answerProviders (undefined). Developer Mode (native engine)
+          // never uses that chain.
+          useNative ? undefined : answerProviders,
           nativeEnv,
         );
         if (!finalResponse.ok || !finalResponse.body) {

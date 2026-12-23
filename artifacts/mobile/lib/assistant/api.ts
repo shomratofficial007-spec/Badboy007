@@ -4,7 +4,7 @@ import type { AssistantSettings, ChatAttachmentReference } from '@/lib/assistant
 import { getTranscriptionLanguageCode } from './transcriptionLanguage';
 import { getOwnerToken } from './ownerAuth';
 import { AI_PROVIDER_PRESETS, getLocalOmniRouteApiKey, getProviderApiKey, normalizeProviderBaseUrl, type AIProviderId, type AIProviderPreset } from './providerSettings';
-import { evaluateSafeExpression, isFreeOpenRouterModel, LocalAgenticWorkflowError, normalizeLocalOmniRouteBaseUrl, runLocalAgenticWorkflow, type LocalAgentCompletion, type LocalAgentMessage, type LocalAgentStage } from './localOmniRouteCore';
+import { evaluateSafeExpression, isSupportedGroqFallbackModel, LocalAgenticWorkflowError, normalizeLocalOmniRouteBaseUrl, runLocalAgenticWorkflow, type LocalAgentCompletion, type LocalAgentMessage, type LocalAgentStage } from './localOmniRouteCore';
 
 // This repository deploys its own Worker; do not send native APK traffic to the
 // unrelated legacy Voice-Memory-Assistant Worker.
@@ -427,8 +427,7 @@ export async function streamGroqCompatibleResponse(
  * Ordered chat fallback chain with a first-response (first token) deadline
  * per stop: every stop shares one 5s first-token deadline.
  * Owner decision (2026-12-13): Groq qwen is attempted at 0s, 1s and 2s,
- * Gemini joins at 3s, and one final Groq retry joins at 5s. OpenRouter was
- * removed from the chain because the Owner has no OpenRouter key.
+ * Gemini joins at 3s, and one final Groq retry joins at 5s.
  * The deadline only applies until the first chunk is emitted;
  * once a provider starts answering, the stream runs to completion however
  * long it takes and no fallback happens. Providers without a saved key are
@@ -446,7 +445,7 @@ interface ChatChainStop {
 
 // Owner decision (2026-12-13): Groq primary (qwen/qwen3.8-27b) joined at 0s,
 // 1s and 2s, Gemini a single non-GPT fallback at 3s, then one final Groq retry
-// at 5s until the first token arrives. OpenRouter is not a stop (no Owner key).
+// at 5s until the first token arrives.
 // No GPT-named model and no retired-provider stop anywhere in the chain.
 export const CHAT_PROVIDER_CHAIN: readonly ChatChainStop[] = [
   { id: 'groq', model: 'qwen/qwen3.8-27b', staggerMs: 0, firstTokenTimeoutMs: 5_000 },
@@ -1283,23 +1282,23 @@ export async function streamAgenticReply(
         onRouteStatus?.({ route: 'local', reason });
         throw localError;
       }
-      const fallbackModel = settings.localOmniRouteFallbackModel.trim() || 'openrouter/free';
-      if (!isFreeOpenRouterModel(fallbackModel)) {
-        throw new Error('Local OmniRoute failed (' + reason + '). Backup is restricted to OpenRouter free models (openrouter/free or a model ending in :free); paid models are blocked.');
+      const fallbackModel = settings.localOmniRouteFallbackModel.trim() || 'qwen/qwen3.8-27b';
+      if (!isSupportedGroqFallbackModel(fallbackModel)) {
+        throw new Error('Local OmniRoute failed (' + reason + '). Backup-এর জন্য শুধু সচল Groq Model ID (যেমন qwen/qwen3.8-27b) ব্যবহার করা যাবে; পুরোনো free বা retired Model গ্রহণ করা হবে না।');
       }
-      const fallbackKey = await getProviderApiKey('openrouter');
+      const fallbackKey = await getProviderApiKey('groq');
       if (!fallbackKey) {
-        throw new Error('Local OmniRoute failed (' + reason + '). Free OpenRouter backup is enabled, but its API Key is not saved in Secure Storage.');
+        throw new Error('Local OmniRoute failed (' + reason + '). Groq backup চালু আছে, কিন্তু Groq API Key Secure Storage-এ সংরক্ষণ করা নেই।');
       }
-      const fallbackPreset = AI_PROVIDER_PRESETS.find((item) => item.id === 'openrouter');
-      if (!fallbackPreset) throw new Error('OpenRouter free backup endpoint is unavailable.');
-      onRouteStatus?.({ route: 'free-fallback', provider: 'OpenRouter', reason });
+      const fallbackPreset = AI_PROVIDER_PRESETS.find((item) => item.id === 'groq');
+      if (!fallbackPreset) throw new Error('Groq backup endpoint পাওয়া যাচ্ছে না।');
+      onRouteStatus?.({ route: 'free-fallback', provider: 'Groq', reason });
       try {
-        await sendAgenticRequest('openrouter', normalizeProviderBaseUrl(fallbackPreset.baseUrl), fallbackModel, fallbackKey, onChunk);
+        await sendAgenticRequest('groq', normalizeProviderBaseUrl(fallbackPreset.baseUrl), fallbackModel, fallbackKey, onChunk);
       } catch (fallbackError) {
         if (signal?.aborted) throw createAbortError(signal.reason);
-        const fallbackReason = fallbackError instanceof Error ? fallbackError.message : 'OpenRouter free fallback failed.';
-        throw new Error('Local OmniRoute failed (' + reason + '). OpenRouter free fallback also failed: ' + fallbackReason);
+        const fallbackReason = fallbackError instanceof Error ? fallbackError.message : 'Groq backup failed.';
+        throw new Error('Local OmniRoute failed (' + reason + '). Groq backup-ও ব্যর্থ হয়েছে: ' + fallbackReason);
       }
       return;
     }

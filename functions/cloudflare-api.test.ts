@@ -37,9 +37,9 @@ test("health reports AI unavailable when the secret is missing", async () => {
     status: "degraded",
     aiConfigured: false,
     capabilities: { chat: false, transcription: false, serverSpeech: false },
-    providers: { groq: false, geminiChat: false, groqChat: false, groqTranscription: false },
-    model: "groq/free",
-    fallbackCount: 4,
+    providers: { geminiChat: false, groqChat: false, groqTranscription: false },
+    model: "qwen/qwen3.8-27b",
+    fallbackCount: 1,
   });
 });
 
@@ -51,7 +51,7 @@ test("health reports Groq as a chat provider when only its key is configured", a
   const payload = await response.json() as {
     aiConfigured: boolean;
     capabilities: { chat: boolean; transcription: boolean; serverSpeech: boolean };
-    providers: { groq: boolean; geminiChat: boolean; groqChat: boolean; groqTranscription: boolean };
+    providers: { geminiChat: boolean; groqChat: boolean; groqTranscription: boolean };
     model: string;
   };
   assert.equal(payload.aiConfigured, true);

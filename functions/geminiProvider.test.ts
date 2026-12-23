@@ -33,7 +33,7 @@ describe("direct provider routing coverage", () => {
     { role: "user" as const, content: "Hello." },
   ];
 
-  it("returns the Groq stream directly without consulting Groq or Gemini", async () => {
+  it("returns the Groq stream directly without consulting Gemini or removed providers", async () => {
     const originalFetch = globalThis.fetch;
     let groqCalled = false;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -70,7 +70,6 @@ describe("direct provider routing coverage", () => {
     try {
       await assert.rejects(
         fetchChatWithProviderFallbacks({
-          GROQ_API_KEY: "test-groq-key",
           GEMINI_API_KEY: "test-gemini-key",
         } as never, messages),
         /No Groq chat AI provider is configured/,

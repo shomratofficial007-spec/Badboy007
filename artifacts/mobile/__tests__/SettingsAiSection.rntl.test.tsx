@@ -46,7 +46,7 @@ describe('SettingsAiSection', () => {
         settings={{
           aiProvider: 'server',
           aiModel: 'badboy-fast',
-          aiFallbackProvider: 'openrouter',
+          aiFallbackProvider: 'groq',
           aiFallbackModel: 'fallback-model',
           onlineAI: true,
         }}
@@ -60,7 +60,7 @@ describe('SettingsAiSection', () => {
 
     expect(view.getByText('Server AI')).toBeOnTheScreen();
     expect(view.getByText('badboy-fast')).toBeOnTheScreen();
-    expect(view.getByText('openrouter · fallback-model')).toBeOnTheScreen();
+    expect(view.getByText('groq · fallback-model')).toBeOnTheScreen();
     expect(view.getByText('Online AI: Enabled')).toBeOnTheScreen();
 
     await fireEvent.press(view.getByText('Features Control'));
@@ -82,7 +82,7 @@ describe('SettingsAiSection', () => {
       <SettingsAiSection
         colors={colors}
         settings={{
-          aiProvider: 'openrouter',
+          aiProvider: 'groq',
           aiFallbackProvider: 'none',
           onlineAI: false,
         }}
@@ -94,7 +94,7 @@ describe('SettingsAiSection', () => {
       />,
     );
 
-    expect(view.getByText('openrouter')).toBeOnTheScreen();
+    expect(view.getByText('groq')).toBeOnTheScreen();
     expect(view.getByText('Model not selected')).toBeOnTheScreen();
     expect(view.getByText('Disabled')).toBeOnTheScreen();
     expect(view.getByText('Online AI: Disabled')).toBeOnTheScreen();

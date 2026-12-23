@@ -7,11 +7,11 @@ Open Badboy AI **Settings → Provider Manager → Local OmniRoute** and configu
 - **Base URL:** for OmniRoute running in Termux on the same Android phone, use `http://127.0.0.1:20128/v1` (OmniRoute's documented default port; replace `20128` if your instance uses another port).
 - **Model ID:** use the exact model ID exposed by the router's Groq-compatible `/models` endpoint.
 - **Local API key:** required by OmniRoute; store its Bearer key in Android Secure Storage. It is sent directly to the local endpoint in the Authorization header.
-- **Free API backup:** save an OpenRouter API key in Provider Manager and keep the backup model as `openrouter/free` or a model ID ending in `:free`. The backup stays enabled in the UI; paid model IDs are rejected for this route.
+- **Groq backup:** save a Groq API key in Provider Manager (Secure Storage) and keep the backup model as a live plain Groq model ID such as `qwen/qwen3.8-27b`. Retired free-router IDs, `:free` model IDs and GPT-named models are rejected for this route.
 
 The local route sends Planner, Tool Calling, Executor, Reviewer, and Synthesizer requests directly from the phone to `/chat/completions`. Read-only integration tools are initiated by the on-device orchestrator through the existing owner-authenticated Worker adapters.
 
-The Free OpenRouter backup is used only when the local route fails before a tool call has been attempted and before any final text is emitted. If a tool has already run or final text has started streaming, the workflow stops instead of replaying it on another provider. The chat UI displays the active route and the reason for a Free API fallback.
+The Groq backup is sent through the owner-authenticated Worker agent proxy (`providerId: "groq"`, Groq endpoint and model) and is used only when the local route fails before a tool call has been attempted and before any final text is emitted. If a tool has already run or final text has started streaming, the workflow stops instead of replaying it on another provider. The chat UI displays the active route and the reason for a Groq backup fallback.
 
 ### Network constraints
 
@@ -21,7 +21,7 @@ The Free OpenRouter backup is used only when the local route fails before a tool
 - The app-level `normalizeProviderBaseUrl` check rejects plain HTTP for every external provider, and `normalizeLocalOmniRouteBaseUrl` rejects public hosts, credentials, query strings, and fragments, so Badboy AI itself never sends cleartext to a public host.
 - If another phone on the same Wi-Fi must reach the router phone, use the router phone's private LAN IP and configure OmniRoute to listen on that LAN interface. Keep the port private; never port-forward it to the public internet. HTTPS is required for LAN access.
 - Keep the Termux OmniRoute process running while using Local OmniRoute. The app cannot keep a stopped Termux process alive.
-- Android Secure Storage is device-local. Save the Local OmniRoute Bearer key and OpenRouter Free backup key separately on every phone that will use the app.
+- Android Secure Storage is device-local. Save the Local OmniRoute Bearer key and Groq backup API key separately on every phone that will use the app.
 
 ## Attachment support
 

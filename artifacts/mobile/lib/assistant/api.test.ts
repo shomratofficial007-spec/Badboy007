@@ -45,7 +45,6 @@ mock.module('./providerSettings.ts', {
   namedExports: {
     AI_PROVIDER_PRESETS: [
       { id: 'groq', label: 'Groq', baseUrl: 'https://api.groq.com/openai/v1' },
-      { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1' },
       { id: 'gemini', label: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' },
       { id: 'together', label: 'Together AI', baseUrl: 'https://api.together.xyz/v1' },
     ],
@@ -393,7 +392,7 @@ test('chat chain keeps the owner timings: Groq 0s/1s/2s, Gemini 3s, final Groq 5
       { id: 'groq', model: 'qwen/qwen3.8-27b', staggerMs: 5_000, firstTokenTimeoutMs: 5_000 },
     ],
   );
-  assert.equal(CHAT_PROVIDER_CHAIN.some((stop) => stop.id === 'openrouter'), false);
+  assert.ok(CHAT_PROVIDER_CHAIN.every((stop) => stop.id === 'groq' || stop.id === 'gemini'));
 });
 
 test('chat uses Server AI when no chain provider key is saved', async () => {
@@ -625,7 +624,7 @@ test('agentic chat chain tries every Groq attempt, then Gemini, until one answer
   assert.deepEqual(chunks, ['fallback answer']);
 });
 
-test('agentic chat chain ends with a final Groq retry after Gemini and never calls OpenRouter', async () => {
+test('agentic chat chain ends with a final Groq retry after Gemini and calls only Groq and Gemini', async () => {
   const { streamAgenticReply } = await apiPromise;
   const providers: string[] = [];
   let groqAttempts = 0;
@@ -643,7 +642,7 @@ test('agentic chat chain ends with a final Groq retry after Gemini and never cal
   const chunks: string[] = [];
   await streamAgenticReply('hello', { personality: 'helpful', voiceLanguage: 'en-US', developerMode: false } as any, [], (chunk) => chunks.push(chunk));
   assert.deepEqual(providers, ['groq', 'groq', 'groq', 'gemini', 'groq']);
-  assert.equal(providers.includes('openrouter'), false);
+  assert.deepEqual([...new Set(providers)].sort(), ['gemini', 'groq']);
   assert.deepEqual(chunks, ['final Groq retry']);
 });
 
@@ -763,7 +762,7 @@ test('streamAgenticReply runs every Agentic stage directly through Local OmniRou
   assert.equal(requests.some((request) => request.url.includes('worker.example')), false);
 });
 
-test('Local OmniRoute failure uses only the configured OpenRouter free backup and reports the reason', async () => {
+test('Local OmniRoute failure uses only the configured Groq backup through the Worker proxy and reports the reason', async () => {
   const { streamAgenticReply } = await apiPromise;
   const requests: Array<{ url: string; body: any; headers: Headers }> = [];
   fetchHandler = async (input, init) => {
@@ -781,7 +780,7 @@ test('Local OmniRoute failure uses only the configured OpenRouter free backup an
     localOmniRouteBaseUrl: 'http://127.0.0.1:8765/v1',
     localOmniRouteModel: 'qwen-local',
     localOmniRouteFallbackEnabled: true,
-    localOmniRouteFallbackModel: 'openrouter/free',
+    localOmniRouteFallbackModel: 'qwen/qwen3.8-27b',
     aiProvider: 'server',
     personality: 'helpful',
     voiceLanguage: 'bn-BD',
@@ -790,9 +789,9 @@ test('Local OmniRoute failure uses only the configured OpenRouter free backup an
   const backup = requests.find((request) => request.url === 'https://worker.example/api/assistant/agent');
   assert.ok(backup);
   assert.deepEqual(backup?.body.provider, {
-    providerId: 'openrouter',
-    baseUrl: 'https://openrouter.ai/api/v1',
-    model: 'openrouter/free',
+    providerId: 'groq',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    model: 'qwen/qwen3.8-27b',
   });
   assert.equal(backup?.headers.get('X-Provider-Key'), 'provider-key-test');
   assert.equal(backup?.headers.get('Authorization'), 'Bearer owner-token-test');
@@ -802,31 +801,34 @@ test('Local OmniRoute failure uses only the configured OpenRouter free backup an
   assert.match(statuses[1].reason, /Local router unavailable/);
 });
 
-test('Local OmniRoute never falls back to a paid model', async () => {
+test('Local OmniRoute rejects retired free-router and GPT model IDs without calling a cloud provider', async () => {
   const { streamAgenticReply } = await apiPromise;
-  const urls: string[] = [];
-  fetchHandler = async (input) => {
-    urls.push(String(input));
-    return jsonResponse({ error: { message: 'offline' } }, 503);
-  };
-  await assert.rejects(
-    streamAgenticReply('hello', {
-      localOmniRouteEnabled: true,
-      localOmniRouteBaseUrl: 'http://127.0.0.1:8765/v1',
-      localOmniRouteModel: 'qwen-local',
-      localOmniRouteFallbackEnabled: true,
-      localOmniRouteFallbackModel: 'qwen/qwen3.8-27b',
-      personality: 'helpful',
-      voiceLanguage: 'bn-BD',
-      developerMode: false,
-    } as any, [], () => undefined, '', '', [], [], () => undefined),
-    /paid models are blocked/,
-  );
-  assert.ok(urls.length >= 1);
-  assert.ok(urls.every((url) => url === 'http://127.0.0.1:8765/v1/chat/completions'), 'paid or cloud fallback must never be requested');
+  for (const fallbackModel of ['openrouter/free', 'nvidia/nemotron-3-ultra-550b-a55b:free', 'gpt-4o-mini']) {
+    const urls: string[] = [];
+    fetchHandler = async (input) => {
+      urls.push(String(input));
+      return jsonResponse({ error: { message: 'offline' } }, 503);
+    };
+    await assert.rejects(
+      streamAgenticReply('hello', {
+        localOmniRouteEnabled: true,
+        localOmniRouteBaseUrl: 'http://127.0.0.1:8765/v1',
+        localOmniRouteModel: 'qwen-local',
+        localOmniRouteFallbackEnabled: true,
+        localOmniRouteFallbackModel: fallbackModel,
+        personality: 'helpful',
+        voiceLanguage: 'bn-BD',
+        developerMode: false,
+      } as any, [], () => undefined, '', '', [], [], () => undefined),
+      /পুরোনো free বা retired Model গ্রহণ করা হবে না/,
+      fallbackModel,
+    );
+    assert.ok(urls.length >= 1, fallbackModel);
+    assert.ok(urls.every((url) => url === 'http://127.0.0.1:8765/v1/chat/completions'), `retired/invalid backup model must never reach a cloud provider: ${fallbackModel}`);
+  }
 });
 
-test('Local OmniRoute never switches to Free API after final text has started streaming', async () => {
+test('Local OmniRoute never switches to the Groq backup after final text has started streaming', async () => {
   const { streamAgenticReply } = await apiPromise;
   const urls: string[] = [];
   const chunks: string[] = [];
@@ -864,7 +866,7 @@ test('Local OmniRoute never switches to Free API after final text has started st
       localOmniRouteBaseUrl: 'http://127.0.0.1:8765/v1',
       localOmniRouteModel: 'qwen-local',
       localOmniRouteFallbackEnabled: true,
-      localOmniRouteFallbackModel: 'openrouter/free',
+      localOmniRouteFallbackModel: 'qwen/qwen3.8-27b',
       personality: 'helpful',
       voiceLanguage: 'bn-BD',
       developerMode: false,
@@ -872,7 +874,7 @@ test('Local OmniRoute never switches to Free API after final text has started st
     /local final stream interrupted/,
   );
   assert.deepEqual(chunks, ['partial']);
-  assert.ok(routes.length >= 1 && routes.every((status) => status.route === 'local'), 'no Free API route may be selected after output starts');
+  assert.ok(routes.length >= 1 && routes.every((status) => status.route === 'local'), 'no Groq backup route may be selected after output starts');
   assert.ok(urls.length > 0 && urls.every((url) => url === 'http://127.0.0.1:8765/v1/chat/completions'));
 });
 
@@ -904,7 +906,7 @@ test('Local OmniRoute does not replay the cloud workflow after a tool has execut
       localOmniRouteBaseUrl: 'http://127.0.0.1:8765/v1',
       localOmniRouteModel: 'qwen-local',
       localOmniRouteFallbackEnabled: true,
-      localOmniRouteFallbackModel: 'openrouter/free',
+      localOmniRouteFallbackModel: 'qwen/qwen3.8-27b',
       personality: 'helpful',
       voiceLanguage: 'bn-BD',
       developerMode: false,

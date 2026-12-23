@@ -120,9 +120,9 @@ test("onRequestGet - health check endpoint returns status ok", async () => {
     status: "degraded",
     aiConfigured: false,
     capabilities: { chat: false, transcription: false, serverSpeech: false },
-    providers: { groq: false, geminiChat: false, groqChat: false, groqTranscription: false },
-    model: "groq/free",
-    fallbackCount: 4,
+    providers: { geminiChat: false, groqChat: false, groqTranscription: false },
+    model: "qwen/qwen3.8-27b",
+    fallbackCount: 1,
   });
 });
 
@@ -139,9 +139,9 @@ test("onRequestGet - health check endpoint without leading /api prefix returns s
     status: "degraded",
     aiConfigured: false,
     capabilities: { chat: false, transcription: false, serverSpeech: false },
-    providers: { groq: false, geminiChat: false, groqChat: false, groqTranscription: false },
-    model: "groq/free",
-    fallbackCount: 4,
+    providers: { geminiChat: false, groqChat: false, groqTranscription: false },
+    model: "qwen/qwen3.8-27b",
+    fallbackCount: 1,
   });
 });
 
@@ -160,7 +160,6 @@ test("onRequestGet - reports transcription capability when only Groq is configur
     serverSpeech: false,
   });
   assert.deepStrictEqual(json.providers, {
-    groq: false,
     geminiChat: false,
     groqChat: true,
     groqTranscription: true,
@@ -198,9 +197,9 @@ test("onRequestGet - health check endpoint with trailing slash returns status ok
     status: "degraded",
     aiConfigured: false,
     capabilities: { chat: false, transcription: false, serverSpeech: false },
-    providers: { groq: false, geminiChat: false, groqChat: false, groqTranscription: false },
-    model: "groq/free",
-    fallbackCount: 4,
+    providers: { geminiChat: false, groqChat: false, groqTranscription: false },
+    model: "qwen/qwen3.8-27b",
+    fallbackCount: 1,
   });
 });
 
@@ -469,18 +468,19 @@ test("onRequestPost - transcribe normalizes English locale tags for Groq Whisper
 
 test("onRequestPost - transcribe returns upstream failure when Groq fails with 429 (no third whisper fallback)", async () => {
   const originalFetch = globalThis.fetch;
-  let groqAttempted = false;
+  let groqAttempts = 0;
+  let legacyAttempted = false;
 
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     if (new URL(url).hostname === "api.groq.com") {
-      groqAttempted = true;
+      groqAttempts += 1;
       return new Response(JSON.stringify({ error: { message: "Rate limit reached" } }), {
         status: 429,
         headers: { "Content-Type": "application/json" },
       });
     }
     if (url.includes("groq.ai/api/v1/audio/transcriptions")) {
-      groqAttempted = true;
+      legacyAttempted = true;
       return new Response(JSON.stringify({ text: "must never be used" }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -506,8 +506,8 @@ test("onRequestPost - transcribe returns upstream failure when Groq fails with 4
     const response = await onRequestPost(context);
     assert.strictEqual(response.status, 502);
     const json = (await response.json()) as any;
-    assert.strictEqual(groqAttempted, true);
-    assert.strictEqual(groqAttempted, false);
+    assert.strictEqual(groqAttempts, 1);
+    assert.strictEqual(legacyAttempted, false, "the removed third transcription provider must never be called");
     assert.strictEqual(json.code, "TRANSCRIPTION_UPSTREAM_FAILED");
   } finally {
     globalThis.fetch = originalFetch;
@@ -2443,19 +2443,15 @@ test("assistant chat reports empty, truncated and malformed upstream streams wit
 });
 
 
-test("speech endpoint uses the authenticated Groq audio fallback when Edge TTS is unavailable", async () => {
+test("speech endpoint returns 503 FALLBACK_TO_CLIENT_TTS when Edge TTS is unavailable and never calls a removed speech provider", async () => {
   const originalFetch = globalThis.fetch;
   const originalWebSocket = globalThis.WebSocket;
-  let requestedUrl = "";
-  let authorization = "";
-  let requestBody = "";
+  const requestedUrls: string[] = [];
   (globalThis as any).WebSocket = class {
     constructor() { throw new Error("Edge TTS WebSocket is unavailable."); }
   };
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    requestedUrl = String(input);
-    authorization = new Headers(init?.headers).get("Authorization") ?? "";
-    requestBody = typeof init?.body === "string" ? init.body : "";
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    requestedUrls.push(String(input));
     return new Response(new Uint8Array([1, 2, 3]), {
       status: 200,
       headers: { "Content-Type": "audio/mpeg" },
@@ -2471,17 +2467,11 @@ test("speech endpoint uses the authenticated Groq audio fallback when Edge TTS i
       }),
       env: { GROQ_API_KEY: "test-groq-key" },
     } as any);
-    assert.equal(response.status, 200);
-    assert.equal(requestedUrl, "https://groq.ai/api/v1/audio/speech");
-    assert.equal(authorization, "Bearer test-groq-key");
-    assert.equal(response.headers.get("X-TTS-Engine"), "groq-fish-audio");
-    const speechPayload = JSON.parse(requestBody) as Record<string, unknown>;
-    assert.equal(speechPayload.model, "fish-audio/s2.1-pro-free:free");
-    assert.equal(speechPayload.input, "হ্যালো");
-    // `selectedVoice` is an Edge-TTS name; sending it to Fish Audio makes the
-    // fallback fail, so the request body must omit `voice` entirely.
-    assert.equal("voice" in speechPayload, false);
-    assert.deepEqual(Array.from(new Uint8Array(await response.arrayBuffer())), [1, 2, 3]);
+    assert.equal(response.status, 503);
+    assert.deepEqual(requestedUrls, [], "Groq has no TTS endpoint; no HTTP speech provider may be called");
+    const payload = await response.json() as { code?: string; voice?: string };
+    assert.equal(payload.code, "FALLBACK_TO_CLIENT_TTS");
+    assert.equal(response.headers.get("X-TTS-Engine"), null);
   } finally {
     globalThis.fetch = originalFetch;
     if (originalWebSocket === undefined) delete (globalThis as any).WebSocket;

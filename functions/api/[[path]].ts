@@ -33,7 +33,6 @@ import {
 // (no external provider, model selection, or fallback). Ordinary
 // /api/assistant/chat remains on its existing Groq route.
 
-const GROQ_BASE_URL_DEFAULT = "https://api.groq.com/openai/v1";
 const GROQ_BASE_URL = "https://api.groq.com/openai/v1";
 const DEFAULT_CHAT_MODEL_ID = GROQ_CHAT_ROUTER;
 const GROQ_FREE_FALLBACKS = GROQ_CHAT_FALLBACK_MODELS;
@@ -1346,7 +1345,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
   if (request.method === "POST" && pathname === "/api/assistant/voice") {
     return jsonResponse({
       code: "MODEL_AUDIO_UNSUPPORTED",
-      error: "The selected free chat model accepts text input and returns text only. Voice synthesis is handled by the supported /api/assistant/speech route or client-side TTS.",
+      error: "The selected chat model accepts text input and returns text only. Voice synthesis is handled by the supported /api/assistant/speech route or client-side TTS.",
     }, 501);
   }
 

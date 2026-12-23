@@ -82,7 +82,6 @@ jobs:
           functions/api/integrationHub.test.ts
           functions/api/omniSearch.test.ts
           functions/api/upstreamAbort.test.ts
-          functions/api/openrouterModels.test.ts
           functions/api/nativeEngine.test.ts
           functions/api/terminalCommandPolicy.test.ts
           functions/api/terminalJobs.test.ts

@@ -16,7 +16,7 @@ import {
   deleteLocalOmniRouteApiKey,
   getProviderApiKey as getStoredProviderApiKey,
 } from '@/lib/assistant/providerSettings';
-import { isFreeOpenRouterModel, normalizeLocalOmniRouteBaseUrl } from '@/lib/assistant/localOmniRouteCore';
+import { isSupportedGroqFallbackModel, normalizeLocalOmniRouteBaseUrl } from '@/lib/assistant/localOmniRouteCore';
 
 const PROVIDERS: Array<{ id: AIProviderId; label: string }> = [
   { id: 'server', label: 'Server AI' },
@@ -29,7 +29,7 @@ export function ProviderManagerSection() {
   const providerId = settings.aiProvider ?? 'server';
   const preset = AI_PROVIDER_PRESETS.find((item) => item.id === providerId);
   const [baseUrl, setBaseUrl] = useState(settings.aiBaseUrl || preset?.baseUrl || '');
-  const [model, setModel] = useState(settings.aiModel || 'openrouter/free');
+  const [model, setModel] = useState(settings.aiModel || 'qwen/qwen3.8-27b');
   const [keyDraft, setKeyDraft] = useState('');
   const [keyConfigured, setKeyConfigured] = useState(false);
   const [models, setModels] = useState<string[]>([]);
@@ -40,7 +40,7 @@ export function ProviderManagerSection() {
   const [fallbackKeyConfigured, setFallbackKeyConfigured] = useState(false);
   const [localUrl, setLocalUrl] = useState(settings.localOmniRouteBaseUrl ?? '');
   const [localModel, setLocalModel] = useState(settings.localOmniRouteModel ?? '');
-  const [localFallbackModel, setLocalFallbackModel] = useState(settings.localOmniRouteFallbackModel ?? 'openrouter/free');
+  const [localFallbackModel, setLocalFallbackModel] = useState(settings.localOmniRouteFallbackModel ?? 'qwen/qwen3.8-27b');
   const [localKeyDraft, setLocalKeyDraft] = useState('');
   const [localKeyConfigured, setLocalKeyConfigured] = useState(false);
   const [freeBackupKeyConfigured, setFreeBackupKeyConfigured] = useState(false);
@@ -48,9 +48,9 @@ export function ProviderManagerSection() {
   useEffect(() => {
     setLocalUrl(settings.localOmniRouteBaseUrl ?? '');
     setLocalModel(settings.localOmniRouteModel ?? '');
-    setLocalFallbackModel(settings.localOmniRouteFallbackModel ?? 'openrouter/free');
+    setLocalFallbackModel(settings.localOmniRouteFallbackModel ?? 'qwen/qwen3.8-27b');
     let active = true;
-    void Promise.all([getLocalOmniRouteApiKey(), getStoredProviderApiKey('openrouter')]).then(([localKey, backupKey]) => {
+    void Promise.all([getLocalOmniRouteApiKey(), getStoredProviderApiKey('groq')]).then(([localKey, backupKey]) => {
       if (active) {
         setLocalKeyConfigured(Boolean(localKey));
         setFreeBackupKeyConfigured(Boolean(backupKey));
@@ -97,10 +97,10 @@ export function ProviderManagerSection() {
     updateSettings({
       aiProvider: id,
       aiBaseUrl: nextBaseUrl,
-      aiModel: id === 'server' ? 'openrouter/free' : '',
+      aiModel: id === 'server' ? 'qwen/qwen3.8-27b' : '',
     });
     setBaseUrl(nextBaseUrl);
-    setModel(id === 'server' ? 'openrouter/free' : '');
+    setModel(id === 'server' ? 'qwen/qwen3.8-27b' : '');
   };
 
   const saveKey = async () => {
@@ -110,7 +110,7 @@ export function ProviderManagerSection() {
     try {
       await saveProviderApiKey(providerId, keyDraft);
       setKeyConfigured(true);
-      if (providerId === 'openrouter') setFreeBackupKeyConfigured(true);
+      if (providerId === 'groq') setFreeBackupKeyConfigured(true);
       setKeyDraft('');
       Alert.alert('সংরক্ষিত', 'API Key ফোনের Secure Storage-এ সংরক্ষণ হয়েছে।');
     } catch (cause) {
@@ -125,7 +125,7 @@ export function ProviderManagerSection() {
     try {
       await deleteProviderApiKey(providerId);
       setKeyConfigured(false);
-      if (providerId === 'openrouter') setFreeBackupKeyConfigured(false);
+      if (providerId === 'groq') setFreeBackupKeyConfigured(false);
       setKeyDraft('');
       Alert.alert('মুছে ফেলা হয়েছে', 'এই Provider-এর API Key সরানো হয়েছে।');
     } catch (cause) {
@@ -155,8 +155,8 @@ export function ProviderManagerSection() {
       const normalized = normalizeLocalOmniRouteBaseUrl(localUrl);
       if (!localModel.trim() || !/^[\w./:-]{1,200}$/.test(localModel.trim())) throw new Error('Local OmniRoute Model ID সঠিক নয়।');
       if (!localKeyConfigured) throw new Error('OmniRoute-এর Bearer API Key SecureStore-এ সংরক্ষণ করুন।');
-      if (!isFreeOpenRouterModel(localFallbackModel) || !freeBackupKeyConfigured) {
-        throw new Error('Backup-এর জন্য OpenRouter SecureStore-এ Key এবং openrouter/free বা :free Model প্রয়োজন।');
+      if (!isSupportedGroqFallbackModel(localFallbackModel) || !freeBackupKeyConfigured) {
+        throw new Error('Backup-এর জন্য Groq SecureStore-এ Key এবং সচল Groq Model ID (যেমন qwen/qwen3.8-27b) প্রয়োজন।');
       }
       updateSettings({
         localOmniRouteBaseUrl: normalized,
@@ -234,11 +234,11 @@ export function ProviderManagerSection() {
           {localKeyConfigured ? <Pressable onPress={() => void removeLocalKey()} style={{ paddingHorizontal: 10, borderRadius: 10, borderWidth: 1, borderColor: colors.destructive, justifyContent: 'center' }}><Text style={{ color: colors.destructive, fontSize: 11 }}>Remove Key</Text></Pressable> : null}
         </View>
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: '600' }}>Free-only API backup</Text>
+          <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: '600' }}>Groq API backup</Text>
           <Text style={{ color: colors.primary, fontSize: 11, fontWeight: '800' }}>ALWAYS ON</Text>
         </View>
-        <TextInput value={localFallbackModel} onChangeText={setLocalFallbackModel} autoCapitalize="none" autoCorrect={false} placeholder="openrouter/free" placeholderTextColor={colors.mutedForeground} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 11, padding: 10, color: colors.foreground, fontSize: 12 }} />
-        <Text style={{ color: freeBackupKeyConfigured ? colors.primary : colors.mutedForeground, fontSize: 10 }}>{freeBackupKeyConfigured ? 'OpenRouter backup key SecureStore-এ আছে।' : 'Backup ব্যবহারের জন্য Provider Manager-এ OpenRouter key সংরক্ষণ করুন।'}</Text>
+        <TextInput value={localFallbackModel} onChangeText={setLocalFallbackModel} autoCapitalize="none" autoCorrect={false} placeholder="qwen/qwen3.8-27b" placeholderTextColor={colors.mutedForeground} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 11, padding: 10, color: colors.foreground, fontSize: 12 }} />
+        <Text style={{ color: freeBackupKeyConfigured ? colors.primary : colors.mutedForeground, fontSize: 10 }}>{freeBackupKeyConfigured ? 'Groq backup key SecureStore-এ আছে।' : 'Backup ব্যবহারের জন্য Provider Manager-এ Groq key সংরক্ষণ করুন।'}</Text>
         <Pressable onPress={saveLocalConfiguration} style={{ minHeight: 40, borderRadius: 10, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' }}>
           <Text style={{ color: colors.primaryForeground, fontWeight: '800', fontSize: 12 }}>Save Local OmniRoute</Text>
         </Pressable>
@@ -257,7 +257,7 @@ export function ProviderManagerSection() {
       {providerId === 'server' ? (
         <View style={{ borderRadius: 12, padding: 12, backgroundColor: colors.secondary, gap: 4 }}>
           <Text style={{ color: colors.foreground, fontWeight: '700', fontSize: 13 }}>Owner-managed Server AI</Text>
-          <Text style={{ color: colors.mutedForeground, fontSize: 12, lineHeight: 18 }}>বর্তমান Server OpenRouter route ব্যবহার হবে। Server-এর API Key ফোনে দেখানো বা সংরক্ষণ করা হয় না।</Text>
+          <Text style={{ color: colors.mutedForeground, fontSize: 12, lineHeight: 18 }}>বর্তমান Server AI Groq route ব্যবহার হবে। Server-এর API Key ফোনে দেখানো বা সংরক্ষণ করা হয় না।</Text>
         </View>
       ) : (
         <>

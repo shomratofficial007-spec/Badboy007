@@ -22,6 +22,7 @@ import {
   validateAgenticPayload,
   withConnectDeadline,
 } from "./agenticAssistant.ts";
+import { RETIRED_CHAT_MODEL_IDS } from "./chatModels.ts";
 
 const originalFetch = globalThis.fetch;
 
@@ -203,28 +204,27 @@ test("structured planner accepts valid bounded JSON and rejects malformed or exc
   })), null);
 });
 
-test("model router prioritizes code and reasoning models while retaining free fallbacks", () => {
+test("model router keeps every task on the live Groq Qwen model and never retired free IDs", () => {
   const code = selectAgentModels([{ role: "user", content: "Debug this TypeScript code" }]);
   const reasoning = selectAgentModels([{ role: "user", content: "Analyze architecture and compare options" }]);
   const general = selectAgentModels([{ role: "user", content: "হ্যালো, কেমন আছো?" }]);
-  assert.equal(code[0], "nvidia/nemotron-3-ultra-550b-a55b:free");
-  assert.equal(reasoning[0], "nvidia/nemotron-3.5-lightning:free");
-  assert.equal(general[0], "qwen/qwen3.8-27b");
   const synthesis = selectAgentModels([{ role: "user", content: "Original request:\ntest\n\nPlan:\nA multi-step plan" }]);
-  assert.equal(synthesis[0], "qwen/qwen3.8-27b");
-  assert.ok([...code, ...reasoning, ...general, ...synthesis].every((model) => typeof model === "string" && model.length > 0));
+  for (const models of [code, reasoning, general, synthesis]) {
+    assert.deepEqual(models, ["qwen/qwen3.8-27b"]);
+    assert.ok(models.every((model) => !(RETIRED_CHAT_MODEL_IDS as readonly string[]).includes(model)));
+  }
 });
 
 test("fast model routing prioritizes models with better observed first-token latency", () => {
-  const preferred = ["qwen/qwen3.8-27b", "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-lightning:free"];
+  const preferred = ["model-slow", "model-fast", "model-unseen"];
   const observations = new Map([
-    ["qwen/qwen3.8-27b", { averageFirstTokenMs: 4_800, samples: 3, failures: 1 }],
-    ["nvidia/nemotron-3-ultra-550b-a55b:free", { averageFirstTokenMs: 1_200, samples: 4, failures: 0 }],
+    ["model-slow", { averageFirstTokenMs: 4_800, samples: 3, failures: 1 }],
+    ["model-fast", { averageFirstTokenMs: 1_200, samples: 4, failures: 0 }],
   ]);
   assert.deepEqual(rankFastModelCandidates(preferred, observations), [
-    "nvidia/nemotron-3-ultra-550b-a55b:free",
-    "nvidia/nemotron-3.5-lightning:free",
-    "qwen/qwen3.8-27b",
+    "model-fast",
+    "model-unseen",
+    "model-slow",
   ]);
 });
 
@@ -1014,26 +1014,44 @@ test("single-pass mode streams an answer with exactly one model completion", asy
   }
 });
 
-test("provider fallback retries temporary/model errors and only uses free model IDs", async () => {
-  const models: string[] = [];
-  globalThis.fetch = async (_input, init) => {
+test("planner recovers from a transient model error and keeps every stage on the live Groq model", async () => {
+  const calls: Array<{ url: string; authorization: string | null; model: string; stream: boolean }> = [];
+  globalThis.fetch = async (input, init) => {
     const payload = JSON.parse(String(init?.body)) as { model: string; stream: boolean };
-    models.push(payload.model);
+    calls.push({
+      url: String(input),
+      authorization: new Headers(init?.headers).get("Authorization"),
+      model: payload.model,
+      stream: payload.stream,
+    });
     if (payload.stream) return finalStream();
-    if (models.length === 1) return Response.json({ error: { message: "model unavailable" } }, { status: 404 });
-    return completion("fallback plan");
+    if (calls.length === 1) return Response.json({ error: { message: "model unavailable" } }, { status: 404 });
+    if (calls.length === 2) {
+      return completion(JSON.stringify({
+        goal: "verify",
+        steps: [{ id: "step-1", task: "answer", success_criteria: "done" }],
+        risks: [],
+      }));
+    }
+    if (calls.length === 3) return completion("executor done");
+    if (calls.length === 4) return completion("review ok");
+    throw new Error("Unexpected provider call");
   };
   try {
-    const response = await handleAgenticAssistantRequest(agentRequest({ message: "test", mode: "tools" }), {
+    const response = await handleAgenticAssistantRequest(agentRequest({ message: "test", mode: "multi" }), {
       GROQ_API_KEY: "server-key",
     });
     assert.equal(response.status, 200);
     const streamed = await response.text();
     assert.match(streamed, /চূড়ান্ত/);
-    assert.ok(models.length >= 3);
-    assert.equal(models[0], "qwen/qwen3.8-27b");
-    assert.ok(models[1]?.endsWith(":free"));
-    assert.ok(models[2] === "qwen/qwen3.8-27b" || models[2]?.endsWith(":free"));
+    assert.equal(calls.length, 5, "planner error retry, executor, reviewer and final stream");
+    for (const call of calls) {
+      assert.equal(call.url, "https://api.groq.com/openai/v1/chat/completions");
+      assert.equal(call.authorization, "Bearer server-key");
+      assert.equal(call.model, "qwen/qwen3.8-27b");
+      assert.ok(!(RETIRED_CHAT_MODEL_IDS as readonly string[]).includes(call.model));
+    }
+    assert.deepEqual(calls.map((call) => call.stream), [false, false, false, false, true]);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -1065,12 +1083,21 @@ test("fast chat starts the first-token deadline after upstream response headers 
   }
 });
 
-test("fast chat retries a free model when the first model misses the first-token deadline", async () => {
-  const attempted: Array<{ model: string; stream: boolean }> = [];
-  globalThis.fetch = async (_input, init) => {
-    const payload = JSON.parse(String(init?.body)) as { model: string; stream: boolean };
-    attempted.push({ model: payload.model, stream: payload.stream });
+test("fast chat retries the Gemini candidate when the Groq stream misses the first-token deadline", async () => {
+  const attempted: Array<{ url: string; model: string; stream: boolean; authorization: string | null; geminiKey: string | null }> = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const payload = JSON.parse(String(init?.body)) as { model?: string; stream?: boolean };
+    const headers = new Headers(init?.headers);
+    attempted.push({
+      url,
+      model: String(payload.model ?? ""),
+      stream: payload.stream === true,
+      authorization: headers.get("Authorization"),
+      geminiKey: headers.get("x-goog-api-key"),
+    });
     if (attempted.length === 1) {
+      assert.match(url, /^https:\/\/api\.groq\.com\//);
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
           setTimeout(() => {
@@ -1083,18 +1110,26 @@ test("fast chat retries a free model when the first model misses the first-token
       });
       return new Response(body, { headers: { "content-type": "text/event-stream" } });
     }
-    return finalStream();
+    assert.match(url, /^https:\/\/generativelanguage\.googleapis\.com\//);
+    return new Response(
+      'data: {"candidates":[{"content":{"parts":[{"text":"জেমিনি উত্তর"}]}}]}\n\ndata: [DONE]\n\n',
+      { headers: { "content-type": "text/event-stream" } },
+    );
   };
   try {
     const response = await handleAgenticAssistantRequest(agentRequest({ message: "hello", mode: "single" }), {
       GROQ_API_KEY: "server-key",
+      GEMINI_API_KEY: "gemini-key",
     });
     const body = await response.text();
-    assert.match(body, /চূড়ান্ত/);
+    assert.match(body, /জেমিনি উত্তর/);
+    assert.doesNotMatch(body, /late/);
     assert.equal(attempted.length, 2);
-    assert.ok(attempted.every((item) => item.stream));
-    assert.notEqual(attempted[0].model, attempted[1].model);
-    assert.ok(attempted.every((item) => typeof item.model === "string" && item.model.length > 0));
+    assert.equal(attempted[0].stream, true);
+    assert.equal(attempted[0].model, "qwen/qwen3.8-27b");
+    assert.equal(attempted[0].authorization, "Bearer server-key");
+    assert.equal(attempted[1].authorization, null);
+    assert.equal(attempted[1].geminiKey, "gemini-key");
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -1210,11 +1245,76 @@ test("single-pass chat falls back from a rate-limited Groq to Gemini", async () 
   }
 });
 
+test("server-managed tools and multi-agent stages use the Groq URL, server key and max_completion_tokens", async () => {
+  for (const mode of ["tools", "multi"] as const) {
+    const calls: Array<{
+      url: string;
+      authorization: string | null;
+      model: string;
+      stream: boolean;
+      maxCompletionTokens: unknown;
+      maxTokens: unknown;
+    }> = [];
+    globalThis.fetch = async (input, init) => {
+      const payload = JSON.parse(String(init?.body)) as {
+        model: string;
+        stream: boolean;
+        max_completion_tokens?: unknown;
+        max_tokens?: unknown;
+        messages: Array<{ role: string; content: unknown }>;
+      };
+      calls.push({
+        url: String(input),
+        authorization: new Headers(init?.headers).get("Authorization"),
+        model: payload.model,
+        stream: payload.stream,
+        maxCompletionTokens: payload.max_completion_tokens,
+        maxTokens: payload.max_tokens,
+      });
+      if (payload.stream) return finalStream();
+      const systemText = String(payload.messages[0]?.content ?? "");
+      if (systemText.includes("Badboy Planner")) {
+        return completion(JSON.stringify({
+          goal: "verify",
+          steps: [{ id: "step-1", task: "answer", success_criteria: "done" }],
+          risks: [],
+        }));
+      }
+      if (systemText.includes("Badboy Reviewer")) return completion("review ok");
+      return completion("executor done");
+    };
+    try {
+      const response = await handleAgenticAssistantRequest(agentRequest({ message: "hello", mode }), {
+        GROQ_API_KEY: "server-groq-key",
+      });
+      assert.equal(response.status, 200, mode);
+      const body = await response.text();
+      assert.match(body, /চূড়ান্ত/, mode);
+      assert.doesNotMatch(body, /"error"/, mode);
+      assert.equal(calls.length, mode === "multi" ? 4 : 2, mode);
+      for (const call of calls) {
+        assert.equal(call.url, "https://api.groq.com/openai/v1/chat/completions", mode);
+        assert.equal(call.authorization, "Bearer server-groq-key", mode);
+        assert.equal(call.model, "qwen/qwen3.8-27b", mode);
+        assert.equal(typeof call.maxCompletionTokens, "number", mode);
+        assert.equal(call.maxTokens, undefined, mode);
+      }
+      assert.deepEqual(
+        calls.map((call) => call.stream),
+        mode === "multi" ? [false, false, false, true] : [false, true],
+        mode,
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
+
 test("tool and multi-agent modes still require the Groq key", async () => {
   for (const mode of ["tools", "multi"] as const) {
     const response = await handleAgenticAssistantRequest(
       agentRequest({ message: "হ্যালো", mode }),
-      { GROQ_API_KEY: "groq-key", GEMINI_API_KEY: "gemini-key" },
+      { GEMINI_API_KEY: "gemini-key" },
     );
     assert.equal(response.status, 503);
     const payload = await response.json() as { code: string; error: string };
@@ -1262,15 +1362,21 @@ test("single-pass Gemini replies honour the single-mode token budget", async () 
   }
 });
 
-test("an aborted Gemini call falls through to Groq", async () => {
+test("an interrupted Groq call falls through to Gemini", async () => {
   const attempted: string[] = [];
   globalThis.fetch = async (input) => {
     const url = String(input);
     attempted.push(url);
-    if (url.startsWith("https://generativelanguage.googleapis.com/")) {
+    if (url.startsWith("https://api.groq.com/")) {
       throw new DOMException("The operation was aborted.", "AbortError");
     }
-    return finalStream();
+    if (url.startsWith("https://generativelanguage.googleapis.com/")) {
+      return new Response(
+        'data: {"candidates":[{"content":{"parts":[{"text":"ঠিক আছে"}]}}]}\n\n',
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    }
+    throw new Error(`Unexpected provider URL: ${url}`);
   };
   try {
     const response = await handleAgenticAssistantRequest(agentRequest({ message: "হ্যালো", mode: "single" }), {
@@ -1279,9 +1385,10 @@ test("an aborted Gemini call falls through to Groq", async () => {
     });
     assert.equal(response.status, 200);
     const body = await response.text();
-    assert.match(body, /চূড়ান্ত/);
+    assert.match(body, /ঠিক আছে/);
     assert.equal(attempted.length, 2);
-    assert.match(attempted[1], /api.groq.com/);
+    assert.match(attempted[0], /api\.groq\.com/);
+    assert.match(attempted[1], /generativelanguage\.googleapis\.com/);
   } finally {
     globalThis.fetch = originalFetch;
   }
