@@ -78,6 +78,7 @@ jobs:
           functions/developerData.test.ts
           functions/api/agenticAssistant.test.ts
           functions/api/attachments.test.ts
+          functions/api/providerProxy.test.ts
           functions/api/agentMemory.test.ts
           functions/api/integrationHub.test.ts
           functions/api/omniSearch.test.ts

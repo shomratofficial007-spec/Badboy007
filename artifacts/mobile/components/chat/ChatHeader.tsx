@@ -51,14 +51,13 @@ export function ChatHeader({
   onToggleLanguage,
   onNewChat,
 }: ChatHeaderProps) {
-  const providerLabel = localOmniRouteEnabled
-    ? 'Local OmniRoute'
-    : aiProvider && aiProvider !== 'server'
-      ? aiProvider
-      : 'Server AI';
-  const modelLabel = localOmniRouteEnabled
-    ? localOmniRouteModel || 'Model not set'
-    : aiModel || 'Auto Free Model';
+  // Always show Badboy branding on the main UI; internal provider/model routing stays hidden.
+  const providerLabel = 'Badboy';
+  const modelLabel = 'Badboy007';
+  void localOmniRouteEnabled;
+  void aiProvider;
+  void localOmniRouteModel;
+  void aiModel;
 
   return (
     <>
