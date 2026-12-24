@@ -66,6 +66,20 @@ permission only. Owner merges by hand; agents open draft PRs only.
 - **Provider presets / user keys** — `providerSettingsCore.ts`; keys stored
   in SecureStore, sent as `X-Provider-Key` to the worker proxy
   (`providerProxy.ts`), never stored server-side.
+- **Opt-in Capabilities plugin** — `artifacts/mobile/lib/assistant/pluginCatalog.ts`
+  keeps it off by default. When enabled, capability-specific chat requests use
+  the tool loop; `capability_list` exposes only owner-scoped metadata and
+  selectable OpenAPI operation IDs in 4,000-character pages (`offset` /
+  `nextOffset`) with external metadata wrapped as untrusted data.
+  `capability_run` can execute one selected declarative GET/HEAD operation
+  only (Worker tool loop and the authenticated read-only `/api/capabilities/chat/*`
+  bridge used by Local OmniRoute; local chat is never silently sent to the cloud). Chat never auto-runs connected MCP tools
+  because a server-controlled tool name cannot prove read-only behavior; use
+  the Capabilities screen for MCP calls and Owner & user approval. The screen
+  displays run output as text and requires selecting one OpenAPI operation
+  before running it. HTTP and MCP tool-level failures are reported as failures.
+  If no executable MCP/OpenAPI adapter can be created, the Worker refuses
+  instead of saving a placeholder "equivalent" synthesized skill.
 
 ## 2. Voice input
 
@@ -377,4 +391,5 @@ ones automatically — without anyone hand-writing prompt text per feature:
 | 2026-12-16 | feat/screen-monitoring-2026-12-14 | Mandatory `screen_context_type` (`multi`\|`single`) deep-link provenance contract + fail-loud drop on absent/invalid/legacy `screen_context_keep` links (§5); `appendScreenContextToDraft` full-boundary guard and explicit `keepPolicy` on append |
 | 2026-12-16 | fix/mobile-startup-fallback | Capability-check native `window` before listening to page lifecycle (§10), and render `ErrorFallback` with a static palette outside `AssistantProvider` so startup errors are no longer masked (§10) |
 | 2026-12-17 | fix/main-security-ci-batch | Terminal hardening (§4): server-side command allowlist/denylist in Worker + Node mirror, redacted command/payload logs, `redirectOutputToLogcat:false`, app-local IPC shutdown (no cleartext/token HTTP), loopback-only `network_security_config` + backup exclusion plugin, preview per-PR D1 provisioning/API cleanup |
+| 2026-12-22 | #244 | Capability chat and adapter safety: opt-in capability intent routing, per-operation OpenAPI selection, connected MCP blocked from chat auto-run, honest unsupported fallback, visible run results; paginated untrusted-framed capability_list, Groq tool-mode fallback, and authenticated read-only local OmniRoute capability bridge |
 | 2026-12-23 | #252 | Removed OpenRouter and promoted Groq: server-managed agentic stages/final answers use Groq `qwen/qwen3.8-27b` with Gemini fallback, tool/multi modes require Groq, mobile Local OmniRoute backup uses the Groq provider key/model, and retired provider/model/host settings migrate to Server AI + Groq |
