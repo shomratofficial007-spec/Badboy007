@@ -88,7 +88,7 @@ test('provider model proxy extracts verified capability tags when upstream metad
         method: 'POST',
         headers: { 'X-Provider-Key': 'test-provider-key' },
       }),
-      { providerId: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1' },
+      { providerId: 'groq', baseUrl: 'https://api.groq.com/openai/v1' },
     );
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), {

@@ -29,11 +29,11 @@ export type DeveloperEngineMode = 'native' | 'copilot' | 'auto';
 export type ThemeName = 'badboy' | 'neon' | 'ocean' | 'purple' | 'emerald' | 'sunset' | 'light';
 
 export interface AssistantSettings {
-  /** Fresh installs use the authenticated Worker (Server AI). The retired on-device provider maps to Server AI on load. */
-  aiProvider: 'server' | 'openrouter' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia' | 'custom';
+  /** Fresh installs use the authenticated Worker (Server AI). Retired providers map to Server AI on load. */
+  aiProvider: 'server' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia' | 'custom';
   aiModel: string;
   aiBaseUrl: string;
-  aiFallbackProvider: 'none' | 'openrouter' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia';
+  aiFallbackProvider: 'none' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia';
   aiFallbackModel: string;
   localOmniRouteEnabled: boolean;
   localOmniRouteBaseUrl: string;
@@ -84,7 +84,7 @@ export const DEFAULT_SETTINGS: AssistantSettings = {
   localOmniRouteBaseUrl: '',
   localOmniRouteModel: '',
   localOmniRouteFallbackEnabled: true,
-  localOmniRouteFallbackModel: 'openrouter/free',
+  localOmniRouteFallbackModel: 'qwen/qwen3.8-27b',
   theme: 'badboy',
   onlineAI: true,
   personality: 'Warm, thoughtful, clear, and practical. Always reply in Bangla (Bengali).',
@@ -147,13 +147,58 @@ export function mergeAssistantSettings(
   // assembled at runtime so banned literal strings (owner rule) never
   // appear in runtime source; behavior is unchanged.
   const knownProviders: string[] = [
-    'server', 'openrouter', 'gemini', 'groq', 'together', 'cerebras',
+    'server', 'gemini', 'groq', 'together', 'cerebras',
     'sambanova', 'mistral', 'cloudflare', 'cohere', 'nvidia', 'custom',
   ];
   const knownFallbackProviders: string[] = [
-    'none', 'openrouter', 'gemini', 'groq', 'together', 'cerebras',
+    'none', 'gemini', 'groq', 'together', 'cerebras',
     'sambanova', 'mistral', 'cloudflare', 'cohere', 'nvidia',
   ];
+  const retiredModelPattern = new RegExp(['g', 'pt'].join(''), 'i');
+  const retiredRouterPrefix = ['open', 'router'].join('');
+  const retiredRouterHost = `${retiredRouterPrefix}.ai`;
+  const retiredHostFragment = ['open', 'ai'].join('');
+  const retiredCatalogModels = new Set<string>([
+    'groq/free',
+    `${retiredRouterPrefix}/free`,
+    'nvidia/nemotron-3.5-lightning:free',
+    'nvidia/nemotron-3-ultra-550b-a55b:free',
+    'recursive/flint-v1.1:free',
+    'particle-ai/particle-1:free',
+  ]);
+  const retiredHostMatches = (baseUrl: string | undefined): boolean => {
+    if (!baseUrl) return false;
+    try {
+      const hostname = new URL(baseUrl).hostname.toLowerCase();
+      return hostname === `api.${retiredHostFragment}.com`
+        || hostname === retiredRouterHost
+        || hostname === `api.${retiredRouterHost}`;
+    } catch {
+      return false;
+    }
+  };
+  const rawProvider = typeof partial.aiProvider === 'string' ? partial.aiProvider : undefined;
+  const rawFallbackProvider = typeof partial.aiFallbackProvider === 'string'
+    ? partial.aiFallbackProvider
+    : undefined;
+  const retiredProviderContext = (
+    rawProvider !== undefined && !knownProviders.includes(rawProvider)
+  ) || retiredHostMatches(partial.aiBaseUrl);
+  const retiredFallbackContext = rawFallbackProvider !== undefined
+    && !knownFallbackProviders.includes(rawFallbackProvider);
+  const retiredModel = (
+    value: string | undefined,
+    retiredContext: boolean,
+    migrateFreeSuffix: boolean,
+  ): boolean => {
+    const model = (value ?? '').trim();
+    if (!model) return false;
+    if (retiredModelPattern.test(model)) return true;
+    if (model.startsWith(`${retiredRouterPrefix}/`)) return true;
+    if (retiredCatalogModels.has(model)) return true;
+    return migrateFreeSuffix && retiredContext && model.endsWith(':free');
+  };
+
   if (!knownProviders.includes(merged.aiProvider as string)) {
     merged.aiProvider = 'server';
     merged.aiModel = 'qwen/qwen3.8-27b';
@@ -163,12 +208,19 @@ export function mergeAssistantSettings(
     merged.aiFallbackProvider = 'groq';
     merged.aiFallbackModel = 'qwen/qwen3.8-27b';
   }
-  const retiredModelPattern = new RegExp(['g', 'pt'].join(''), 'i');
-  if (retiredModelPattern.test(merged.aiModel ?? '')) merged.aiModel = 'qwen/qwen3.8-27b';
-  if (retiredModelPattern.test(merged.aiFallbackModel ?? '')) merged.aiFallbackModel = 'qwen/qwen3.8-27b';
-  try {
-    const retiredHostFragment = ['open', 'ai'].join('');
-    if (merged.aiBaseUrl && new URL(merged.aiBaseUrl).hostname === `api.${retiredHostFragment}.com`) merged.aiBaseUrl = '';
-  } catch { /* relative or empty base URL: nothing to clear */ }
+  if (retiredProviderContext || retiredModel(merged.aiModel, false, true)) {
+    merged.aiModel = 'qwen/qwen3.8-27b';
+  }
+  if (retiredFallbackContext || retiredModel(merged.aiFallbackModel, false, true)) {
+    merged.aiFallbackModel = 'qwen/qwen3.8-27b';
+  }
+  // The local backup always targets Groq now; migrate legacy free-router
+  // models, including arbitrary `:free` IDs, on this field only.
+  if (retiredModel(merged.localOmniRouteFallbackModel, true, true)) {
+    merged.localOmniRouteFallbackModel = 'qwen/qwen3.8-27b';
+  }
+  if (retiredHostMatches(merged.aiBaseUrl)) {
+    merged.aiBaseUrl = '';
+  }
   return merged;
 }

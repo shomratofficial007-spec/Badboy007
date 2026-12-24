@@ -47,9 +47,9 @@ Do not use Cloudflare Pages, Netlify, Express, Docker API deployment, or a secon
 Configure credentials as Cloudflare Worker secrets/bindings. Never commit them or include them in Expo public configuration or APK assets.
 
 - BADBOY_OWNER_TOKEN — required for owner-authenticated API access
-- OPENROUTER_API_KEY — assistant chat and optional Developer Agent fallback
-- GEMINI_API_KEY / GEMINI_MODEL — optional Developer Agent provider
-- GROQ_API_KEY — optional primary speech transcription provider
+- GROQ_API_KEY — primary chat, tool/multi-agent and speech transcription provider (optional rotation keys GROQ_API_KEY_2 / GROQ_API_KEY_3)
+- GEMINI_API_KEY / GEMINI_MODEL — optional Gemini chat and transcription fallback
+- GROQ_MODEL / GROQ_WHISPER_MODEL — optional Groq model overrides (defaults qwen/qwen3.8-27b and whisper-large-v3)
 - TAVILY_API_KEY — optional web research
 - Integration credentials such as Home Assistant, Slack, Discord, and Google Calendar remain server-side
 
