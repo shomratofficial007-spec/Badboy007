@@ -4,7 +4,7 @@ import type { AssistantSettings, ChatAttachmentReference } from '@/lib/assistant
 import { getTranscriptionLanguageCode } from './transcriptionLanguage';
 import { getOwnerToken } from './ownerAuth';
 import { AI_PROVIDER_PRESETS, getLocalOmniRouteApiKey, getProviderApiKey, normalizeProviderBaseUrl, type AIProviderId, type AIProviderPreset } from './providerSettings';
-import { evaluateSafeExpression, isFreeOpenRouterModel, LocalAgenticWorkflowError, normalizeLocalOmniRouteBaseUrl, runLocalAgenticWorkflow, type LocalAgentCompletion, type LocalAgentMessage, type LocalAgentStage } from './localOmniRouteCore';
+import { evaluateSafeExpression, isSupportedGroqFallbackModel, LocalAgenticWorkflowError, normalizeLocalOmniRouteBaseUrl, runLocalAgenticWorkflow, type LocalAgentCompletion, type LocalAgentMessage, type LocalAgentStage } from './localOmniRouteCore';
 
 // This repository deploys its own Worker; do not send native APK traffic to the
 // unrelated legacy Voice-Memory-Assistant Worker.
@@ -427,8 +427,7 @@ export async function streamGroqCompatibleResponse(
  * Ordered chat fallback chain with a first-response (first token) deadline
  * per stop: every stop shares one 5s first-token deadline.
  * Owner decision (2026-12-13): Groq qwen is attempted at 0s, 1s and 2s,
- * Gemini joins at 3s, and one final Groq retry joins at 5s. OpenRouter was
- * removed from the chain because the Owner has no OpenRouter key.
+ * Gemini joins at 3s, and one final Groq retry joins at 5s.
  * The deadline only applies until the first chunk is emitted;
  * once a provider starts answering, the stream runs to completion however
  * long it takes and no fallback happens. Providers without a saved key are
@@ -446,7 +445,7 @@ interface ChatChainStop {
 
 // Owner decision (2026-12-13): Groq primary (qwen/qwen3.8-27b) joined at 0s,
 // 1s and 2s, Gemini a single non-GPT fallback at 3s, then one final Groq retry
-// at 5s until the first token arrives. OpenRouter is not a stop (no Owner key).
+// at 5s until the first token arrives.
 // No GPT-named model and no retired-provider stop anywhere in the chain.
 export const CHAT_PROVIDER_CHAIN: readonly ChatChainStop[] = [
   { id: 'groq', model: 'qwen/qwen3.8-27b', staggerMs: 0, firstTokenTimeoutMs: 5_000 },
@@ -463,9 +462,29 @@ const AUTO_CHAIN_ROUTED_PROVIDER_IDS: ReadonlySet<string> = new Set<string>([
   ...CHAT_PROVIDER_CHAIN.map((provider) => provider.id),
   'groq',
 ]);
-async function hasAnyChatChainKey(): Promise<boolean> {
+
+/** True when the selected provider's saved endpoint is a custom proxy URL. */
+function hasCustomProviderEndpoint(
+  settings: Pick<AssistantSettings, 'aiProvider' | 'aiBaseUrl'>,
+  providerId?: string | null,
+): boolean {
+  if (!providerId || settings.aiProvider !== providerId) return false;
+  const configured = (settings.aiBaseUrl ?? '').trim();
+  if (!configured) return false;
+  const preset = AI_PROVIDER_PRESETS.find((item) => item.id === providerId);
+  if (!preset?.baseUrl) return true;
+  try {
+    return normalizeProviderBaseUrl(configured) !== normalizeProviderBaseUrl(preset.baseUrl);
+  } catch {
+    return true;
+  }
+}
+
+async function hasAnyChatChainKey(settings?: AssistantSettings): Promise<boolean> {
   for (const provider of CHAT_PROVIDER_CHAIN) {
-    if (await getProviderApiKey(provider.id)) return true;
+    const preset = AI_PROVIDER_PRESETS.find((item) => item.id === provider.id);
+    if (!preset || (settings && hasCustomProviderEndpoint(settings, provider.id))) continue;
+    if (await getProviderApiKey(provider.id, normalizeProviderBaseUrl(preset.baseUrl))) return true;
   }
   return false;
 }
@@ -500,13 +519,17 @@ function buildChainMessages(
   ];
 }
 
-/** Keep only the chain stops whose API key is saved. */
-async function collectAvailableChainStops(): Promise<AvailableChatChainStop[]> {
+/** Keep only the chain stops whose API key is saved for that official endpoint. */
+async function collectAvailableChainStops(
+  settings?: AssistantSettings,
+): Promise<AvailableChatChainStop[]> {
   const stops: AvailableChatChainStop[] = [];
   for (const stop of CHAT_PROVIDER_CHAIN) {
     const preset = AI_PROVIDER_PRESETS.find((item) => item.id === stop.id);
-    if (!preset) continue;
-    if (await getProviderApiKey(stop.id)) stops.push({ ...stop, preset });
+    if (!preset || (settings && hasCustomProviderEndpoint(settings, stop.id))) continue;
+    if (await getProviderApiKey(stop.id, normalizeProviderBaseUrl(preset.baseUrl))) {
+      stops.push({ ...stop, preset });
+    }
   }
   return stops;
 }
@@ -630,7 +653,7 @@ async function streamChainProvidersRace(
   onProgress?: (stage: ChainProgressStage) => void,
 ): Promise<void> {
   const messages = buildChainMessages(message, settings, history, memoryContext, skillContext);
-  const availableStops = await collectAvailableChainStops();
+  const availableStops = await collectAvailableChainStops(settings);
   if (availableStops.length === 0) {
     throw new Error('No chat provider API key is saved.');
   }
@@ -641,7 +664,8 @@ async function streamChainProvidersRace(
     // PRIORITY 9: report the running stop so the UI can show a live status.
     onStart: (stop, index) => onProgress?.({ provider: stop.id, attempt: index + 1, total: availableStops.length }),
     run: async (stop, controller, emit) => {
-      const apiKey = await getProviderApiKey(stop.id);
+      const expectedBaseUrl = normalizeProviderBaseUrl(stop.preset.baseUrl);
+      const apiKey = await getProviderApiKey(stop.id, expectedBaseUrl);
       if (!apiKey) { controller.abort(); return; }
       const response = await expoFetch(apiUrl('/assistant/provider-chat'), {
         method: 'POST',
@@ -686,7 +710,7 @@ async function streamConfiguredProviderReply(message: string, settings: Assistan
   // guess the current date or Bengali calendar date.
   const messages = buildChainMessages(message, settings, history, memoryContext, skillContext);
   const attempt = async (id: Exclude<typeof providerId, 'server'>, endpoint: string, selectedModel: string, onText: (chunk: string) => void, timeouts?: ProviderStreamTimeouts) => {
-    const apiKey = await getProviderApiKey(id);
+    const apiKey = await getProviderApiKey(id, endpoint);
     if (!apiKey) throw new Error('Provider ' + id + ' এর API Key Secure Storage-এ নেই।');
     // No AbortController deadline here — streamGroqCompatibleResponse handles
     // first-token deadline. AbortController kept only for user cancel (not used).
@@ -752,13 +776,17 @@ export async function streamReply(
   // user keeps its manual primary + fallback routing. Server AI and the four
   // chain providers always run the automatic Groq-first chain when at least
   // one chain key is saved; with no saved key they use the Worker (Server AI).
-  const isChainProvider = selectedProviderId && AUTO_CHAIN_ROUTED_PROVIDER_IDS.has(selectedProviderId);
+  const isChainProvider = Boolean(
+    selectedProviderId
+    && AUTO_CHAIN_ROUTED_PROVIDER_IDS.has(selectedProviderId)
+    && !hasCustomProviderEndpoint(settings, selectedProviderId),
+  );
   const isNonChainConfigured = Boolean(selectedProviderId && selectedProviderId !== 'server' && !isChainProvider);
   if (isNonChainConfigured) {
     await streamConfiguredProviderReply(message, settings, onChunk);
     return;
   }
-  if (await hasAnyChatChainKey()) {
+  if (await hasAnyChatChainKey(settings)) {
     await streamConfiguredProviderReply(message, settings, onChunk, [], '', '', true, onProgress);
     return;
   }
@@ -1007,7 +1035,7 @@ async function streamAgenticChainRace(
   externalSignal?: AbortSignal,
 ): Promise<void> {
   if (externalSignal?.aborted) throw createAbortError(externalSignal.reason);
-  const availableStops = await collectAvailableChainStops();
+  const availableStops = await collectAvailableChainStops(settings);
   if (externalSignal?.aborted) throw createAbortError(externalSignal.reason);
   if (availableStops.length === 0) {
     // Unchanged behaviour: no chain key saved → owner-managed Server AI route.
@@ -1022,11 +1050,12 @@ async function streamAgenticChainRace(
     signal: externalSignal,
     onStart: (stop) => onRouteStatus?.({ route: 'worker', provider: stop.preset.label }),
     run: async (stop, controller, emit) => {
-      const chainKey = await getProviderApiKey(stop.id);
+      const expectedBaseUrl = normalizeProviderBaseUrl(stop.preset.baseUrl);
+      const chainKey = await getProviderApiKey(stop.id, expectedBaseUrl);
       if (!chainKey) { controller.abort(); return; }
       await sendAgenticRequest?.(
         stop.id,
-        normalizeProviderBaseUrl(stop.preset.baseUrl),
+        expectedBaseUrl,
         stop.model,
         chainKey,
         emit,
@@ -1114,11 +1143,15 @@ export async function streamAgenticReply(
   // Server AI and the chain providers run the automatic Groq-first chain
   // in the Worker path below, whether or not the user selected them; a
   // non-chain provider keeps its manual selected-provider routing.
-  const useChatChain = !settings.developerMode && (!configuredProvider || AUTO_CHAIN_ROUTED_PROVIDER_IDS.has(configuredProvider));
+  const useChatChain = !settings.developerMode && (
+    !configuredProvider
+    || (AUTO_CHAIN_ROUTED_PROVIDER_IDS.has(configuredProvider)
+      && !hasCustomProviderEndpoint(settings, configuredProvider))
+  );
   const usesSelectedProvider = Boolean(configuredProvider && !settings.localOmniRouteEnabled && !settings.developerMode);
   const selectedBaseUrl = usesSelectedProvider && configuredProvider && !useChatChain ? normalizeProviderBaseUrl(settings.aiBaseUrl || selectedPreset?.baseUrl || '') : '';
   const selectedModel = (settings.aiModel ?? '').trim();
-  const selectedApiKey = usesSelectedProvider && configuredProvider && !useChatChain ? await getProviderApiKey(configuredProvider) : null;
+  const selectedApiKey = usesSelectedProvider && configuredProvider && !useChatChain ? await getProviderApiKey(configuredProvider, selectedBaseUrl) : null;
   const selectedProvider = configuredProvider;
   if (!useChatChain && usesSelectedProvider && selectedProvider && (!selectedModel || !selectedBaseUrl || !selectedApiKey)) {
     throw new Error(!selectedModel ? 'Settings থেকে একটি Model নির্বাচন করুন।' : !selectedApiKey ? 'নির্বাচিত Provider-এর API Key Secure Storage-এ নেই।' : 'Provider Base URL সঠিক নয়।');
@@ -1283,23 +1316,26 @@ export async function streamAgenticReply(
         onRouteStatus?.({ route: 'local', reason });
         throw localError;
       }
-      const fallbackModel = settings.localOmniRouteFallbackModel.trim() || 'openrouter/free';
-      if (!isFreeOpenRouterModel(fallbackModel)) {
-        throw new Error('Local OmniRoute failed (' + reason + '). Backup is restricted to OpenRouter free models (openrouter/free or a model ending in :free); paid models are blocked.');
+      const fallbackModel = settings.localOmniRouteFallbackModel.trim() || 'qwen/qwen3.8-27b';
+      if (!isSupportedGroqFallbackModel(fallbackModel)) {
+        throw new Error('Local OmniRoute failed (' + reason + '). Backup-এর জন্য শুধু সচল Groq Model ID (যেমন qwen/qwen3.8-27b) ব্যবহার করা যাবে; পুরোনো free বা retired Model গ্রহণ করা হবে না।');
       }
-      const fallbackKey = await getProviderApiKey('openrouter');
+      const fallbackPreset = AI_PROVIDER_PRESETS.find((item) => item.id === 'groq');
+      if (!fallbackPreset) throw new Error('Groq backup endpoint পাওয়া যাচ্ছে না।');
+      const backupBaseUrl = normalizeProviderBaseUrl(fallbackPreset.baseUrl);
+      const fallbackKey = hasCustomProviderEndpoint(settings, 'groq')
+        ? null
+        : await getProviderApiKey('groq', backupBaseUrl);
       if (!fallbackKey) {
-        throw new Error('Local OmniRoute failed (' + reason + '). Free OpenRouter backup is enabled, but its API Key is not saved in Secure Storage.');
+        throw new Error('Local OmniRoute failed (' + reason + '). Groq backup চালু আছে, কিন্তু official Groq endpoint-এর জন্য সংরক্ষিত Groq API Key Secure Storage-এ নেই; custom proxy-র Key Groq-এ পাঠানো হয় না।');
       }
-      const fallbackPreset = AI_PROVIDER_PRESETS.find((item) => item.id === 'openrouter');
-      if (!fallbackPreset) throw new Error('OpenRouter free backup endpoint is unavailable.');
-      onRouteStatus?.({ route: 'free-fallback', provider: 'OpenRouter', reason });
+      onRouteStatus?.({ route: 'free-fallback', provider: 'Groq', reason });
       try {
-        await sendAgenticRequest('openrouter', normalizeProviderBaseUrl(fallbackPreset.baseUrl), fallbackModel, fallbackKey, onChunk);
+        await sendAgenticRequest('groq', backupBaseUrl, fallbackModel, fallbackKey, onChunk);
       } catch (fallbackError) {
         if (signal?.aborted) throw createAbortError(signal.reason);
-        const fallbackReason = fallbackError instanceof Error ? fallbackError.message : 'OpenRouter free fallback failed.';
-        throw new Error('Local OmniRoute failed (' + reason + '). OpenRouter free fallback also failed: ' + fallbackReason);
+        const fallbackReason = fallbackError instanceof Error ? fallbackError.message : 'Groq backup failed.';
+        throw new Error('Local OmniRoute failed (' + reason + '). Groq backup-ও ব্যর্থ হয়েছে: ' + fallbackReason);
       }
       return;
     }
@@ -1331,9 +1367,9 @@ export async function streamAgenticReply(
     if (!selectedProvider || primaryEmitted || fallbackId === 'none' || fallbackId === selectedProvider || !fallbackPreset || !fallbackModel) {
       throw primaryError;
     }
-    const fallbackKey = await getProviderApiKey(fallbackId);
-    if (!fallbackKey) throw primaryError;
     const fallbackBaseUrl = normalizeProviderBaseUrl(fallbackPreset.baseUrl);
+    const fallbackKey = await getProviderApiKey(fallbackId, fallbackBaseUrl);
+    if (!fallbackKey) throw primaryError;
     await sendAgenticRequest(fallbackId, fallbackBaseUrl, fallbackModel, fallbackKey, onChunk);
   }
 }

@@ -51,7 +51,7 @@ export function ChatAgentStatusStrip({
             {agentRouteStatus.route === 'local'
               ? 'Local OmniRoute · on-device'
               : agentRouteStatus.route === 'free-fallback'
-                ? 'Free API backup · ' + (agentRouteStatus.reason ?? 'Local router unavailable')
+                ? (agentRouteStatus.provider ?? 'Groq') + ' backup · ' + (agentRouteStatus.reason ?? 'Local router unavailable')
                 : (agentRouteStatus.provider ?? 'Server AI')}
           </Text>
         </View>

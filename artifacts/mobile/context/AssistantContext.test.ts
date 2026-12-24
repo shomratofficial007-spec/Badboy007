@@ -168,12 +168,12 @@ test('AssistantProvider restores local messages, settings and memory and exposes
 });
 
 
-test('AssistantProvider preserves an explicitly saved server provider', async () => {
+test('AssistantProvider migrates retired saved provider and model values to Server AI with Groq qwen', async () => {
   resetHarness();
   await loadModule();
   loadedState = {
     messages: [],
-    settings: { aiProvider: 'server', aiModel: 'openrouter/free', aiBaseUrl: '' },
+    settings: { aiProvider: 'openrouter', aiModel: 'openrouter/free', aiBaseUrl: 'https://openrouter.ai/api/v1' },
     memories: [],
   };
   renderProvider();
@@ -181,7 +181,7 @@ test('AssistantProvider preserves an explicitly saved server provider', async ()
   const restored = renderProvider();
   assert.equal(restored.ready, true);
   assert.equal(restored.settings.aiProvider, 'server');
-  assert.equal(restored.settings.aiModel, 'openrouter/free');
+  assert.equal(restored.settings.aiModel, 'qwen/qwen3.8-27b');
   assert.equal(restored.settings.aiBaseUrl, '');
 });
 

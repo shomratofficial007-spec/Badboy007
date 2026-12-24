@@ -12,7 +12,6 @@ import { transcribeAudioWithGroq } from "../api/groqProvider.ts";
 const TEST_OWNER_TOKEN = "a".repeat(43);
 const AUDIO_BASE64 = Buffer.from("coverage-audio-bytes").toString("base64");
 const GROQ_TRANSCRIBE_URL = "https://api.groq.com/openai/v1/audio/transcriptions";
-const OPENROUTER_TRANSCRIBE_URL = "https://openrouter.ai/api/v1/audio/transcriptions";
 const GEMINI_TRANSCRIBE_URL_PREFIX = "https://generativelanguage.googleapis.com/v1beta/models/";
 
 const originalGlobalFetch = globalThis.fetch;
@@ -142,59 +141,49 @@ test("transcribe - missing language lets Groq Whisper detect the language actual
   assert.strictEqual(seen.prompt, null);
 });
 
-test("transcribe - Groq 429 returns upstream failure without any third whisper fallback", async () => {
-  const seen: { groqCalls: number; openrouterCalls: number } = { groqCalls: 0, openrouterCalls: 0 };
+test("transcribe - Groq 429 returns upstream failure without any third-provider fallback", async () => {
+  const seen: { groqCalls: number } = { groqCalls: 0 };
 
   globalThis.fetch = (async (url: string) => {
     if (url === GROQ_TRANSCRIBE_URL) {
       seen.groqCalls += 1;
       return providerJson({}, 429);
     }
-    if (url === OPENROUTER_TRANSCRIBE_URL) {
-      seen.openrouterCalls += 1;
-      return providerJson({ text: "must never be used", usage: { total_tokens: 42 } });
-    }
     throw new Error(`Unexpected URL called: ${url}`);
   }) as typeof globalThis.fetch;
 
   const response = await postTranscribe(
-    { GROQ_API_KEY: "test-groq-key", OPENROUTER_API_KEY: "test-openrouter-key" },
+    { GROQ_API_KEY: "test-groq-key" },
     transcribePayload(),
   );
   assert.strictEqual(response.status, 502);
   const json = (await response.json()) as Record<string, unknown>;
   assert.strictEqual(seen.groqCalls, 1);
-  assert.strictEqual(seen.openrouterCalls, 0);
   assert.strictEqual(json.code, "TRANSCRIPTION_UPSTREAM_FAILED");
 });
 
-test("transcribe - Groq network failure returns upstream failure without OpenRouter recovery", async () => {
-  const seen: { groqCalls: number; openrouterCalls: number } = { groqCalls: 0, openrouterCalls: 0 };
+test("transcribe - Groq network failure returns upstream failure without third-provider recovery", async () => {
+  const seen: { groqCalls: number } = { groqCalls: 0 };
 
   globalThis.fetch = (async (url: string) => {
     if (url === GROQ_TRANSCRIBE_URL) {
       seen.groqCalls += 1;
       throw new Error("connect ECONNREFUSED 127.0.0.1:443");
     }
-    if (url === OPENROUTER_TRANSCRIBE_URL) {
-      seen.openrouterCalls += 1;
-      return providerJson({ text: "must never be used" });
-    }
     throw new Error(`Unexpected URL called: ${url}`);
   }) as typeof globalThis.fetch;
 
   const response = await postTranscribe(
-    { GROQ_API_KEY: "test-groq-key", OPENROUTER_API_KEY: "test-openrouter-key" },
+    { GROQ_API_KEY: "test-groq-key" },
     transcribePayload({ language: "en" }),
   );
   assert.strictEqual(response.status, 502);
   const json = (await response.json()) as Record<string, unknown>;
   assert.strictEqual(seen.groqCalls, 1);
-  assert.strictEqual(seen.openrouterCalls, 0);
   assert.strictEqual(json.code, "TRANSCRIPTION_UPSTREAM_FAILED");
 });
 
-test("transcribe - without GROQ/GEMINI keys transcription is not configured (no OpenRouter-only path)", async () => {
+test("transcribe - without GROQ/GEMINI keys transcription is not configured (no third-provider fallback path)", async () => {
   let fetchCalls = 0;
   globalThis.fetch = (async (url: string) => {
     fetchCalls += 1;
@@ -202,7 +191,7 @@ test("transcribe - without GROQ/GEMINI keys transcription is not configured (no 
   }) as typeof globalThis.fetch;
 
   const response = await postTranscribe(
-    { OPENROUTER_API_KEY: "test-openrouter-key" },
+    {},
     transcribePayload({ language: "en" }),
   );
   assert.strictEqual(response.status, 503);
@@ -226,7 +215,7 @@ test("transcribe - client abort during the Groq call stops at 499 without any fu
   }) as typeof globalThis.fetch;
 
   const response = await postTranscribe(
-    { GROQ_API_KEY: "test-groq-key", OPENROUTER_API_KEY: "test-openrouter-key" },
+    { GROQ_API_KEY: "test-groq-key" },
     transcribePayload({ language: "en" }),
     controller.signal,
   );
@@ -236,7 +225,7 @@ test("transcribe - client abort during the Groq call stops at 499 without any fu
   assert.strictEqual(seen.groqCalls, 1);
 });
 
-test("transcribe - Groq 500 without an OpenRouter key returns TRANSCRIPTION_UPSTREAM_FAILED", async () => {
+test("transcribe - Groq 500 returns TRANSCRIPTION_UPSTREAM_FAILED", async () => {
   globalThis.fetch = (async (url: string) => {
     if (url === GROQ_TRANSCRIBE_URL) {
       return providerJson({}, 500);
@@ -250,7 +239,7 @@ test("transcribe - Groq 500 without an OpenRouter key returns TRANSCRIPTION_UPST
   assert.strictEqual(json.code, "TRANSCRIPTION_UPSTREAM_FAILED");
 });
 
-test("transcribe - Groq returns empty text body and falls through to 502 without OpenRouter", async () => {
+test("transcribe - Groq returns empty text body and falls through to 502 without third-provider fallback", async () => {
   globalThis.fetch = (async (url: string) => {
     if (url === GROQ_TRANSCRIBE_URL) {
       return providerJson({ text: "" }, 200);
@@ -337,86 +326,62 @@ test("transcribe - Bengali language prefers Gemini first when GEMINI_API_KEY is 
   assert.ok(!groqCalled, "Groq must not be called when Gemini handles Bengali");
 });
 
-test("transcribe - Groq failure returns upstream failure without calling OpenRouter", async () => {
-  let openrouterCalls = 0;
+test("transcribe - Groq failure returns upstream failure without calling any third provider", async () => {
   globalThis.fetch = (async (url: string) => {
     if (url === GROQ_TRANSCRIBE_URL) return providerJson({}, 500);
-    if (url === OPENROUTER_TRANSCRIBE_URL) {
-      openrouterCalls += 1;
-      return providerJson({}, 429);
-    }
     throw new Error(`Unexpected URL called: ${url}`);
   }) as typeof globalThis.fetch;
 
   const response = await postTranscribe(
-    { GROQ_API_KEY: "test-groq-key", OPENROUTER_API_KEY: "test-openrouter-key" },
+    { GROQ_API_KEY: "test-groq-key" },
     transcribePayload({ language: "en" }),
   );
   assert.strictEqual(response.status, 502);
   const json = (await response.json()) as Record<string, unknown>;
   assert.strictEqual(json.code, "TRANSCRIPTION_UPSTREAM_FAILED");
-  assert.strictEqual(openrouterCalls, 0);
 });
 
-test("transcribe - Groq non-ok status surfaces TRANSCRIPTION_UPSTREAM_FAILED without OpenRouter", async () => {
-  let openrouterCalls = 0;
+test("transcribe - Groq non-ok status surfaces TRANSCRIPTION_UPSTREAM_FAILED without third-provider fallback", async () => {
   globalThis.fetch = (async (url: string) => {
     if (url === GROQ_TRANSCRIBE_URL) return providerJson({}, 500);
-    if (url === OPENROUTER_TRANSCRIBE_URL) {
-      openrouterCalls += 1;
-      return providerJson({ error: "bad gateway" }, 502);
-    }
     throw new Error(`Unexpected URL called: ${url}`);
   }) as typeof globalThis.fetch;
 
   const response = await postTranscribe(
-    { GROQ_API_KEY: "test-groq-key", OPENROUTER_API_KEY: "test-openrouter-key" },
+    { GROQ_API_KEY: "test-groq-key" },
     transcribePayload({ language: "en" }),
   );
   assert.strictEqual(response.status, 502);
   const json = (await response.json()) as Record<string, unknown>;
   assert.strictEqual(json.code, "TRANSCRIPTION_UPSTREAM_FAILED");
-  assert.strictEqual(openrouterCalls, 0);
 });
 
 test("transcribe - Groq failure never reaches a third provider for empty-text handling", async () => {
-  let openrouterCalls = 0;
   globalThis.fetch = (async (url: string) => {
     if (url === GROQ_TRANSCRIBE_URL) return providerJson({}, 500);
-    if (url === OPENROUTER_TRANSCRIBE_URL) {
-      openrouterCalls += 1;
-      return providerJson({ usage: { total_tokens: 1 } }, 200);
-    }
     throw new Error(`Unexpected URL called: ${url}`);
   }) as typeof globalThis.fetch;
 
   const response = await postTranscribe(
-    { GROQ_API_KEY: "test-groq-key", OPENROUTER_API_KEY: "test-openrouter-key" },
+    { GROQ_API_KEY: "test-groq-key" },
     transcribePayload({ language: "en" }),
   );
   assert.strictEqual(response.status, 502);
   const json = (await response.json()) as Record<string, unknown>;
   assert.strictEqual(json.code, "TRANSCRIPTION_UPSTREAM_FAILED");
-  assert.strictEqual(openrouterCalls, 0);
 });
 
 test("transcribe - Groq failure returns upstream failure without a network fallback call", async () => {
-  let openrouterCalls = 0;
   globalThis.fetch = (async (url: string) => {
     if (url === GROQ_TRANSCRIBE_URL) return providerJson({}, 500);
-    if (url === OPENROUTER_TRANSCRIBE_URL) {
-      openrouterCalls += 1;
-      throw new Error("socket hang up");
-    }
     throw new Error(`Unexpected URL called: ${url}`);
   }) as typeof globalThis.fetch;
 
   const response = await postTranscribe(
-    { GROQ_API_KEY: "test-groq-key", OPENROUTER_API_KEY: "test-openrouter-key" },
+    { GROQ_API_KEY: "test-groq-key" },
     transcribePayload({ language: "en" }),
   );
   assert.strictEqual(response.status, 502);
   const json = (await response.json()) as Record<string, unknown>;
   assert.strictEqual(json.code, "TRANSCRIPTION_UPSTREAM_FAILED");
-  assert.strictEqual(openrouterCalls, 0);
 });

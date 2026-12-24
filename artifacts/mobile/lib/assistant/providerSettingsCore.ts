@@ -64,13 +64,22 @@ export interface SecureKeyStorageAdapter {
   deleteItemAsync(key: string): Promise<void>;
 }
 
+export function normalizeProviderApiKey(apiKey: string): string {
+  const clean = apiKey.trim();
+  if (!clean) throw new Error('API Key ফাঁকা রাখা যাবে না।');
+  if (clean.length > 4096 || /[\r\n]/.test(clean)) throw new Error('API Key-এর ফরম্যাট সঠিক নয়।');
+  return clean;
+}
+
+export function providerApiKeyStorageName(providerId: string): string {
+  return `badboy-ai-provider-key-v1-${providerId}`;
+}
+
 export function createProviderKeyStore(adapter: SecureKeyStorageAdapter) {
-  const keyFor = (providerId: string) => `badboy-ai-provider-key-v1-${providerId}`;
+  const keyFor = providerApiKeyStorageName;
   return {
     async save(providerId: string, apiKey: string): Promise<void> {
-      const clean = apiKey.trim();
-      if (!clean) throw new Error('API Key ফাঁকা রাখা যাবে না।');
-      if (clean.length > 4096 || /[\r\n]/.test(clean)) throw new Error('API Key-এর ফরম্যাট সঠিক নয়।');
+      const clean = normalizeProviderApiKey(apiKey);
       if (!(await adapter.isAvailableAsync())) throw new Error('এই ডিভাইসে Secure Storage পাওয়া যাচ্ছে না; API Key সংরক্ষণ করা হয়নি।');
       await adapter.setItemAsync(keyFor(providerId), clean);
     },

@@ -15,7 +15,7 @@ describe('ChatAgentStatusStrip', () => {
       />,
     );
 
-    expect(screen.queryByText(/Tool Calling|Local OmniRoute|Free API backup|Server AI/)).toBeNull();
+    expect(screen.queryByText(/Tool Calling|Local OmniRoute|Groq backup|Server AI/)).toBeNull();
   });
 
   it('labels a started tool-calling stage', async () => {
@@ -66,19 +66,19 @@ describe('ChatAgentStatusStrip', () => {
     expect(screen.getByText('Local OmniRoute · on-device')).toBeOnTheScreen();
   });
 
-  it('shows a free-fallback reason when one is given', async () => {
+  it('shows a Groq backup fallback reason when one is given', async () => {
     await render(
       <ChatAgentStatusStrip
         mutedForeground="#aaa"
         agentStageStatus={null}
-        agentRouteStatus={{ route: 'free-fallback', reason: 'quota' }}
+        agentRouteStatus={{ route: 'free-fallback', provider: 'Groq', reason: 'quota' }}
       />,
     );
 
-    expect(screen.getByText('Free API backup · quota')).toBeOnTheScreen();
+    expect(screen.getByText('Groq backup · quota')).toBeOnTheScreen();
   });
 
-  it('uses the default free-fallback reason when none is given', async () => {
+  it('uses the default backup fallback reason when none is given', async () => {
     await render(
       <ChatAgentStatusStrip
         mutedForeground="#aaa"
@@ -87,7 +87,7 @@ describe('ChatAgentStatusStrip', () => {
       />,
     );
 
-    expect(screen.getByText('Free API backup · Local router unavailable')).toBeOnTheScreen();
+    expect(screen.getByText('Groq backup · Local router unavailable')).toBeOnTheScreen();
   });
 
   it('shows the server provider name', async () => {

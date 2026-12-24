@@ -66,6 +66,80 @@ test('mergeAssistantSettings migrates retired OpenAI provider and GPT models to 
   assert.equal(invalidUrl.aiBaseUrl, 'not a url');
 });
 
+test('mergeAssistantSettings migrates retired OpenRouter provider, models and host to Server AI/Groq', () => {
+  const merged = mergeAssistantSettings({
+    aiProvider: 'openrouter' as any,
+    aiModel: 'openrouter/free',
+    aiBaseUrl: 'https://openrouter.ai/api/v1',
+    aiFallbackProvider: 'openrouter' as any,
+    aiFallbackModel: 'nvidia/nemotron-3.5-lightning:free',
+    localOmniRouteFallbackModel: 'openrouter/free',
+  });
+  assert.equal(merged.aiProvider, 'server');
+  assert.equal(merged.aiModel, 'qwen/qwen3.8-27b');
+  assert.equal(merged.aiBaseUrl, '');
+  assert.equal(merged.aiFallbackProvider, 'groq');
+  assert.equal(merged.aiFallbackModel, 'qwen/qwen3.8-27b');
+  assert.equal(merged.localOmniRouteFallbackModel, 'qwen/qwen3.8-27b');
+
+  // Explicit retired catalog IDs on the current Server AI provider map to Groq qwen.
+  const retiredModel = mergeAssistantSettings({
+    aiProvider: 'server',
+    aiModel: 'nvidia/nemotron-3.5-lightning:free',
+    aiBaseUrl: 'https://api.groq.com/openai/v1',
+  });
+  assert.equal(retiredModel.aiModel, 'qwen/qwen3.8-27b');
+  assert.equal(retiredModel.aiBaseUrl, 'https://api.groq.com/openai/v1');
+
+  // The retired host is cleared even when the selected provider is current.
+  const retiredHost = mergeAssistantSettings({
+    aiProvider: 'groq',
+    aiModel: 'qwen/qwen3.8-27b',
+    aiBaseUrl: 'https://openrouter.ai/api/v1',
+  });
+  assert.equal(retiredHost.aiBaseUrl, '');
+  assert.equal(retiredHost.aiProvider, 'groq');
+  assert.equal(retiredHost.aiModel, 'qwen/qwen3.8-27b');
+});
+
+test('mergeAssistantSettings preserves valid custom proxy models on load and save', () => {
+  const customGroqNamespace = mergeAssistantSettings({
+    aiProvider: 'custom',
+    aiBaseUrl: 'https://proxy.example.com/v1',
+    aiModel: 'groq/llama-3.3-70b-versatile',
+    aiFallbackProvider: 'groq',
+    aiFallbackModel: 'my-provider/model:free',
+  });
+  assert.equal(customGroqNamespace.aiProvider, 'custom');
+  assert.equal(customGroqNamespace.aiBaseUrl, 'https://proxy.example.com/v1');
+  assert.equal(customGroqNamespace.aiModel, 'groq/llama-3.3-70b-versatile');
+  assert.equal(customGroqNamespace.aiFallbackModel, 'my-provider/model:free');
+
+  const customFreeModel = mergeAssistantSettings({
+    aiProvider: 'custom',
+    aiBaseUrl: 'https://proxy.example.com/v1',
+    aiModel: 'proxy/model:free',
+  });
+  assert.equal(customFreeModel.aiModel, 'proxy/model:free');
+
+  // The exact retired alias still migrates even when the provider is custom.
+  const exactRetired = mergeAssistantSettings({
+    aiProvider: 'custom',
+    aiBaseUrl: 'https://proxy.example.com/v1',
+    aiModel: 'groq/free',
+  });
+  assert.equal(exactRetired.aiModel, 'qwen/qwen3.8-27b');
+
+  // The local backup is Groq-only, so legacy free model IDs still migrate there.
+  const localFree = mergeAssistantSettings({
+    aiProvider: 'custom',
+    aiBaseUrl: 'https://proxy.example.com/v1',
+    aiModel: 'proxy/model',
+    localOmniRouteFallbackModel: 'legacy/model:free',
+  });
+  assert.equal(localFree.localOmniRouteFallbackModel, 'qwen/qwen3.8-27b');
+});
+
 test('legacy developer engine selections migrate to Badboy Native', () => {
   assert.equal(mergeAssistantSettings({ developerEngine: 'copilot' }).developerEngine, 'native');
   assert.equal(mergeAssistantSettings({ developerEngine: 'auto' }).developerEngine, 'native');

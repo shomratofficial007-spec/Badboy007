@@ -27,8 +27,8 @@ const groqSse = (text: string) => new Response(
 
 async function run(): Promise<void> {
   // Groq-only route (Owner decision, 2026-12-14): only the three server
-  // Groq keys are tried, in rotated order. OpenRouter/Gemini env keys must
-  // never be consulted by this function anymore.
+  // Groq keys are tried, in rotated order. Gemini env keys must never be
+  // consulted by this function.
   await withFetch(async (input, init) => {
     const url = new URL(String(input));
     if (url.hostname === "api.groq.com") {
@@ -41,7 +41,6 @@ async function run(): Promise<void> {
     throw new Error("Unexpected provider host: " + url.hostname);
   }, async () => {
     const routed = await fetchChatWithProviderFallbacks({
-      OPENROUTER_API_KEY: "test-openrouter-key",
       GEMINI_API_KEY: "test-gemini-key",
       GROQ_API_KEY: "test-groq-key",
       GROQ_MODEL: "invalid model name",
@@ -115,7 +114,6 @@ async function run(): Promise<void> {
 
   await assert.rejects(
     fetchChatWithProviderFallbacks({
-      OPENROUTER_API_KEY: "test-openrouter-key",
       GEMINI_API_KEY: "test-gemini-key",
     } as never, messages),
     /No Groq chat AI provider is configured/,

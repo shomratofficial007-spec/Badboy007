@@ -4,7 +4,7 @@ import {
   LocalAgenticWorkflowError,
   buildSelectedLanguageInstruction,
   evaluateSafeExpression,
-  isFreeOpenRouterModel,
+  isSupportedGroqFallbackModel,
   normalizeLocalOmniRouteBaseUrl,
   resolveLocalResponseLanguage,
   runLocalAgenticWorkflow,
@@ -37,13 +37,17 @@ test('local calculator evaluates safe arithmetic and rejects code or division by
   assert.throws(() => evaluateSafeExpression('1 / 0'));
 });
 
-test('free fallback accepts only explicit OpenRouter free model identifiers', () => {
-  assert.equal(isFreeOpenRouterModel('openrouter/free'), true);
-  assert.equal(isFreeOpenRouterModel('nvidia/nemotron-3-ultra-550b-a55b:free'), true);
-  assert.equal(isFreeOpenRouterModel('nvidia/nemotron-3.5-lightning:free'), true);
-  assert.equal(isFreeOpenRouterModel('paid/qwen/qwen3.8-27b'), false);
-  assert.equal(isFreeOpenRouterModel('openrouter/auto'), false);
-  assert.equal(isFreeOpenRouterModel(''), false);
+test('Groq backup accepts only live plain Groq model IDs and rejects retired or free-router IDs', () => {
+  assert.equal(isSupportedGroqFallbackModel('qwen/qwen3.8-27b'), true);
+  assert.equal(isSupportedGroqFallbackModel('llama-3.3-70b-versatile'), true);
+  assert.equal(isSupportedGroqFallbackModel('openrouter/free'), false);
+  assert.equal(isSupportedGroqFallbackModel('nvidia/nemotron-3-ultra-550b-a55b:free'), false);
+  assert.equal(isSupportedGroqFallbackModel('nvidia/nemotron-3.5-lightning:free'), false);
+  assert.equal(isSupportedGroqFallbackModel('recursive/flint-v1.1:free'), false);
+  assert.equal(isSupportedGroqFallbackModel('groq/free'), false);
+  assert.equal(isSupportedGroqFallbackModel('gpt-4o-mini'), false);
+  assert.equal(isSupportedGroqFallbackModel('openrouter/auto'), false);
+  assert.equal(isSupportedGroqFallbackModel(''), false);
 });
 
 test('selected locale names the response language and keeps one pure language', () => {

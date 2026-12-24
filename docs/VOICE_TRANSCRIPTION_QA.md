@@ -9,9 +9,9 @@ The Worker route is `POST /api/assistant/transcribe`. It accepts `audioBase64`, 
 ## Verified provider and language behavior
 
 - Language tags are normalized to ISO-639-1: `bn-BD` becomes `bn`, and `en-US` becomes `en`.
-- When `GROQ_API_KEY` is configured, Groq Whisper Large-V3 is attempted first.
-- If the Groq request fails, returns a non-success response, or returns no usable transcript, the Worker attempts OpenRouter Whisper (`openai/whisper-large-v3`) when `OPENROUTER_API_KEY` is configured.
-- An OpenRouter 429 is returned as `OPENROUTER_RATE_LIMIT`; other upstream failures are returned as a transcription error. The Worker does not currently route this transcription endpoint to Gemini.
+- When the language is `bn` and `GEMINI_API_KEY` is configured, Gemini multimodal audio is attempted first, then each configured Groq Whisper key is tried in rotated order.
+- For other languages, or when Gemini is absent, each configured Groq Whisper key is attempted first; Gemini is attempted afterward when `GEMINI_API_KEY` is configured.
+- There is no third transcription provider. All provider attempts share one 45 s total budget; timeouts return HTTP 504 `TRANSCRIPTION_TIMEOUT`, client cancellation returns 499 `TRANSCRIPTION_CANCELLED`, and exhausted/failed attempts return HTTP 502 `TRANSCRIPTION_UPSTREAM_FAILED`.
 - The separate HTTP 502-to-Gemini regression test in PR #139 exercises **chat streaming** at `/api/assistant/chat`; it is not evidence of Gemini audio-transcription fallback.
 
 Provider credentials must remain in Cloudflare Worker secrets. Never paste API keys, owner tokens, or production credentials into test notes or issue comments.
@@ -52,9 +52,9 @@ Run provider-failure scenarios only in local tests or a dedicated non-production
 | Scenario | Expected observable result |
 |---|---|
 | Groq configured and successful | Response reports `provider: "groq"` and `model: "whisper-large-v3"` |
-| Groq returns a retryable failure; OpenRouter configured and successful | Worker attempts OpenRouter Whisper and reports `provider: "openrouter"` |
-| OpenRouter returns HTTP 429 | Worker returns HTTP 429 with `OPENROUTER_RATE_LIMIT` |
-| OpenRouter returns another non-success response | Worker returns a transcription upstream error; no fabricated transcript |
+| Groq returns a retryable failure; Gemini configured and successful | Worker attempts Gemini and reports `provider: "gemini"` (for Bengali with Gemini configured, Gemini is attempted first) |
+| All configured transcription providers fail | Worker returns HTTP 502 with `TRANSCRIPTION_UPSTREAM_FAILED`; no fabricated transcript |
+| Provider attempts consume the 45 s total budget | Worker returns HTTP 504 with `TRANSCRIPTION_TIMEOUT` |
 | No usable provider is configured | Worker returns a configuration/upstream error; record the exact status and code |
 | Client cancels the request | Worker does not start another provider attempt after cancellation |
 

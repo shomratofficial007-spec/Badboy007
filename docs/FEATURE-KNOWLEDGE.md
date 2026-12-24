@@ -33,8 +33,8 @@ permission only. Owner merges by hand; agents open draft PRs only.
   0s/1s/2s, Gemini `gemini-2.5-flash` at 3s, final Groq retry at 5s; every
   stop has a 5s first-token deadline measured from its own start. Stops race
   in parallel (`raceStaggeredProviders`); first token wins, others abort.
-  OpenRouter is **not** a chain stop (Owner has no key). Settings-selected
-  single provider is bypassed in chain mode by design.
+  No retired provider is a chain stop. Settings-selected single provider is
+  bypassed in chain mode by design.
 - **Agentic chat** uses the same chain inside `streamAgenticReply`
   (worker route with `providerId` + validated attachments; no saved key →
   Server AI worker route).
@@ -43,12 +43,14 @@ permission only. Owner merges by hand; agents open draft PRs only.
   text or provider names.
 - **Server AI / Worker** — `functions/api/[[path]].ts`
   `fetchChatWithProviderFallbacks`: **Groq only** (Owner decision
-  2026-12-14 — this deployment has no OpenRouter key; the three Groq
-  server keys rotate, see below), switching keys only before any
-  response bytes reach the client.
+  2026-12-14 — the three Groq server keys rotate, see below),
+  switching keys only before any response bytes reach the client.
   `functions/api/agenticAssistant.ts` `buildFinalAnswerCandidates`:
-  Groq → Gemini → OpenRouter-free for ordinary agentic turns;
-  tool/multi-agent modes still require OpenRouter. The mobile app's
+  Groq `qwen/qwen3.8-27b` → Gemini for ordinary agentic turns;
+  server-managed tool/multi-agent planner, executor and reviewer stages use
+  the Groq completions endpoint with the server Groq key and
+  `max_completion_tokens`, and those modes require a configured Groq key.
+  Personal provider and Badboy Native paths are unchanged. The mobile app's
   own provider selection/proxy routing is unchanged by this.
 - **Groq key pool (3 keys)** — `functions/api/groqProvider.ts`:
   `groqApiKeys()`, `hasGroqApiKey()`, `rotatedGroqApiKeys()`,
@@ -305,8 +307,8 @@ migrated on load (`types.ts`) — that migration is intentional, keep it.
   uses the static `colors.themes.badboy` palette so a startup error is shown
   instead of throwing a second provider error that masks it.
 - No OpenAI/GPT provider or model anywhere — runtime, presets, CI, docs.
-  (`/openai/v1` compatible-API paths for Groq/Gemini/OpenRouter are a
-  different provider and allowed; never route to a GPT-hosted model.)
+  (`/openai/v1` compatible-API paths for Groq/Gemini are a different
+  provider and allowed; never route to a GPT-hosted model.)
 
 ## 11. AI auto-knowledge — Badboy's own brain (Owner mandate, 2026-12-14)
 
@@ -375,3 +377,4 @@ ones automatically — without anyone hand-writing prompt text per feature:
 | 2026-12-16 | feat/screen-monitoring-2026-12-14 | Mandatory `screen_context_type` (`multi`\|`single`) deep-link provenance contract + fail-loud drop on absent/invalid/legacy `screen_context_keep` links (§5); `appendScreenContextToDraft` full-boundary guard and explicit `keepPolicy` on append |
 | 2026-12-16 | fix/mobile-startup-fallback | Capability-check native `window` before listening to page lifecycle (§10), and render `ErrorFallback` with a static palette outside `AssistantProvider` so startup errors are no longer masked (§10) |
 | 2026-12-17 | fix/main-security-ci-batch | Terminal hardening (§4): server-side command allowlist/denylist in Worker + Node mirror, redacted command/payload logs, `redirectOutputToLogcat:false`, app-local IPC shutdown (no cleartext/token HTTP), loopback-only `network_security_config` + backup exclusion plugin, preview per-PR D1 provisioning/API cleanup |
+| 2026-12-23 | #252 | Removed OpenRouter and promoted Groq: server-managed agentic stages/final answers use Groq `qwen/qwen3.8-27b` with Gemini fallback, tool/multi modes require Groq, mobile Local OmniRoute backup uses the Groq provider key/model, and retired provider/model/host settings migrate to Server AI + Groq |
