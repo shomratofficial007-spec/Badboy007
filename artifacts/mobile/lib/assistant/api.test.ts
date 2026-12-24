@@ -1143,11 +1143,11 @@ test('serializeLocalToolResult reserves the first calendar link on a busy calend
   const events = Array.from({ length: 20 }, (_, index) => {
     const number = String(index + 1).padStart(2, '0');
     return {
-      id: `event-id-${number}`,
-      summary: `Event ${number} `.padEnd(59, 's'),
+      id: `event-${number}-${'i'.repeat(20)}`,
+      summary: `Meeting ${number}: project sync `.padEnd(67, 's').slice(0, 67),
       start: `2026-12-${number}T10:00:00Z`,
       end: `2026-12-${number}T11:00:00Z`,
-      location: `Room ${number} `.padEnd(52, 'l'),
+      location: `Room ${100 + index}`,
       htmlLink: `https://calendar.google.com/calendar/event?eid=${number}${'x'.repeat(80)}`.slice(0, 116),
     };
   });
@@ -1171,9 +1171,12 @@ test('serializeLocalToolResult reserves the first calendar link on a busy calend
   assert.equal(includedEvents[0]?.htmlLink, events[0].htmlLink, 'the first complete calendar link is reserved before filling text budget');
   for (const [index, event] of includedEvents.entries()) {
     assert.equal(event.id, events[index].id);
+    const summaryText = event.summary?.replace(/\.\.\.\[truncated\]\.\.\.$/, '') ?? '';
+    assert.ok(summaryText.length > 0);
+    assert.ok(events[index].summary.startsWith(summaryText));
     assert.equal(event.start, events[index].start);
     assert.equal(event.end, events[index].end);
-    assert.ok(event.summary && event.summary.length > 0);
+    assert.equal(event.location, events[index].location, 'short room details survive beside the reserved link');
   }
 });
 

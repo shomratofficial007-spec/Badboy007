@@ -432,14 +432,14 @@ function serializeCalendarEvents(
     }
   };
 
-  const maximizeStrings = (includeFirstLink: boolean): { best: string; stringLimit: number } | null => {
+  const maximizeStrings = (includeFirstLink: boolean, locationLimit: number): { best: string; stringLimit: number } | null => {
     let low = 0;
     let high = maxChars;
     let stringLimit = 0;
     let best: string | null = null;
     while (low <= high) {
       const mid = Math.floor((low + high) / 2);
-      const candidate = build(mid, 0, includeFirstLink);
+      const candidate = build(mid, locationLimit, includeFirstLink);
       if (candidate !== null && candidate.length <= maxChars) {
         best = candidate;
         stringLimit = mid;
@@ -452,14 +452,15 @@ function serializeCalendarEvents(
   };
 
   // Reserve the first complete event link before spending the remaining
-  // budget on summaries/titles, then restore location text and any further
-  // complete links within what is left. This keeps a usable calendar link for
-  // the first event even when a busy calendar fills the tool result budget.
+  // budget on summaries/titles, keeping a small location allowance so busy
+  // calendars never lose short room details. Any leftover budget then expands
+  // locations and restores further complete links.
+  const LOCATION_RESERVE = 24;
   let reservedFirstLink = true;
-  let stringStage = maximizeStrings(true);
+  let stringStage = maximizeStrings(true, LOCATION_RESERVE);
   if (stringStage === null) {
     reservedFirstLink = false;
-    stringStage = maximizeStrings(false);
+    stringStage = maximizeStrings(false, LOCATION_RESERVE);
   }
   if (stringStage === null) return null;
 
