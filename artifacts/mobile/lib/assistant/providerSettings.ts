@@ -19,11 +19,33 @@ export {
   type ProviderModelEntry,
 } from './providerSettingsCore';
 
-export type AIProviderId = 'server' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia' | 'custom';
-export interface AIProviderPreset { id: Exclude<AIProviderId, 'server'>; label: string; baseUrl: string; }
+export type AIProviderId =
+  | 'server'
+  | 'gemini'
+  | 'groq'
+  | 'together'
+  | 'cerebras'
+  | 'sambanova'
+  | 'mistral'
+  | 'cloudflare'
+  | 'cohere'
+  | 'nvidia'
+  | 'custom';
+
+export interface AIProviderPreset {
+  id: Exclude<AIProviderId, 'server'>;
+  label: string;
+  baseUrl: string;
+}
+
+/** Official upstreams only. No retired consumer-facing vendors in this list. */
 export const AI_PROVIDER_PRESETS: AIProviderPreset[] = [
   { id: 'groq', label: 'Groq', baseUrl: 'https://api.groq.com/openai/v1' },
-  { id: 'gemini', label: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' },
+  {
+    id: 'gemini',
+    label: 'Google Gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+  },
   { id: 'together', label: 'Together AI', baseUrl: 'https://api.together.xyz/v1' },
   { id: 'cerebras', label: 'Cerebras', baseUrl: 'https://api.cerebras.ai/v1' },
   { id: 'sambanova', label: 'SambaNova', baseUrl: 'https://api.sambanova.ai/v1' },
@@ -39,7 +61,8 @@ const PROVIDER_LEGACY_CREDENTIAL_RECORD_PREFIX = 'bbcred:v2:';
 const PROVIDER_CREDENTIAL_RECORD_MARKER = 'bbcred:';
 const MAX_STORED_PROVIDER_CREDENTIALS = 8;
 const PROVIDER_LEGACY_BASE_KEY_PREFIX = 'badboy-ai-provider-base-v1-';
-const providerLegacyBaseKey = (providerId: AIProviderId) => PROVIDER_LEGACY_BASE_KEY_PREFIX + providerId;
+const providerLegacyBaseKey = (providerId: AIProviderId) =>
+  PROVIDER_LEGACY_BASE_KEY_PREFIX + providerId;
 
 interface StoredProviderCredential {
   apiKey: string;
@@ -54,7 +77,8 @@ function parseCredentialEntry(value: unknown): StoredProviderCredential | null {
   try {
     return {
       apiKey: normalizeProviderApiKey(candidate.apiKey),
-      baseUrl: candidate.baseUrl === null ? null : normalizeProviderBaseUrl(candidate.baseUrl),
+      baseUrl:
+        candidate.baseUrl === null ? null : normalizeProviderBaseUrl(candidate.baseUrl),
     };
   } catch {
     return null;
@@ -73,7 +97,10 @@ function enqueueProviderCredentialOperation<T>(
 ): Promise<T> {
   const previous = providerCredentialOperationQueues.get(providerId) ?? Promise.resolve();
   const result = previous.then(operation, operation);
-  const tail = result.then(() => undefined, () => undefined);
+  const tail = result.then(
+    () => undefined,
+    () => undefined,
+  );
   providerCredentialOperationQueues.set(providerId, tail);
   void tail.then(() => {
     if (providerCredentialOperationQueues.get(providerId) === tail) {
@@ -86,7 +113,9 @@ function enqueueProviderCredentialOperation<T>(
 function parseStoredCredentialRecord(value: string): StoredProviderCredential[] | null {
   if (value.startsWith(PROVIDER_LEGACY_CREDENTIAL_RECORD_PREFIX)) {
     try {
-      const parsed = JSON.parse(value.slice(PROVIDER_LEGACY_CREDENTIAL_RECORD_PREFIX.length)) as unknown;
+      const parsed = JSON.parse(
+        value.slice(PROVIDER_LEGACY_CREDENTIAL_RECORD_PREFIX.length),
+      ) as unknown;
       const credential = parseCredentialEntry(parsed);
       return credential ? [credential] : null;
     } catch {
@@ -95,7 +124,9 @@ function parseStoredCredentialRecord(value: string): StoredProviderCredential[] 
   }
   if (!value.startsWith(PROVIDER_CREDENTIAL_RECORD_PREFIX)) return null;
   try {
-    const parsed = JSON.parse(value.slice(PROVIDER_CREDENTIAL_RECORD_PREFIX.length)) as unknown;
+    const parsed = JSON.parse(
+      value.slice(PROVIDER_CREDENTIAL_RECORD_PREFIX.length),
+    ) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const list = (parsed as { credentials?: unknown }).credentials;
     if (!Array.isArray(list) || list.length === 0) return null;
@@ -148,7 +179,8 @@ function credentialMatchesEndpoint(
   if (official !== null) {
     return official === normalizedExpectedBaseUrl ? credential.apiKey : null;
   }
-  // custom / cloudflare: unbound legacy key may resolve against the active endpoint.
+  // custom / cloudflare: no official preset URL — unbound legacy key may
+  // resolve against the active settings endpoint (then auto-bound on get).
   return credential.apiKey;
 }
 
@@ -172,7 +204,9 @@ async function readLegacyCredential(
   }
 }
 
-async function readStoredCredentials(providerId: AIProviderId): Promise<StoredProviderCredential[] | null> {
+async function readStoredCredentials(
+  providerId: AIProviderId,
+): Promise<StoredProviderCredential[] | null> {
   const stored = await SecureStore.getItemAsync(providerApiKeyStorageName(providerId));
   if (!stored) return null;
   if (stored.startsWith(PROVIDER_CREDENTIAL_RECORD_MARKER)) {
@@ -194,7 +228,9 @@ export async function saveProviderApiKey(
     }
     const cleanApiKey = normalizeProviderApiKey(apiKey);
     if (!(await SecureStore.isAvailableAsync())) {
-      throw new Error('এই ডিভাইসে Secure Storage পাওয়া যাচ্ছে না; API Key সংরক্ষণ করা হয়নি।');
+      throw new Error(
+        'এই ডিভাইসে Secure Storage পাওয়া যাচ্ছে না; API Key সংরক্ষণ করা হয়নি।',
+      );
     }
     const existing = (await readStoredCredentials(providerId)) ?? [];
     const retained = existing.filter((credential) => {
@@ -337,7 +373,9 @@ export async function saveLocalOmniRouteApiKey(apiKey: string): Promise<void> {
     throw new Error('Local OmniRoute API Key-এর ফরম্যাট সঠিক নয়।');
   }
   if (!(await SecureStore.isAvailableAsync())) {
-    throw new Error('এই ডিভাইসে Secure Storage পাওয়া যাচ্ছে না; Local OmniRoute Key সংরক্ষণ করা হয়নি।');
+    throw new Error(
+      'এই ডিভাইসে Secure Storage পাওয়া যাচ্ছে না; Local OmniRoute Key সংরক্ষণ করা হয়নি।',
+    );
   }
   await SecureStore.setItemAsync(LOCAL_OMNIROUTE_KEY, clean);
 }
@@ -378,12 +416,14 @@ export async function fetchProviderModelEntries(
     },
     body: JSON.stringify({ providerId, baseUrl: normalizedBaseUrl }),
   });
-  const payload = await response.json().catch(() => ({})) as {
+  const payload = (await response.json().catch(() => ({}))) as {
     data?: unknown;
     error?: string;
   };
   if (!response.ok) {
-    throw new Error(payload.error ?? 'Provider model list failed (HTTP ' + response.status + ').');
+    throw new Error(
+      payload.error ?? 'Provider model list failed (HTTP ' + response.status + ').',
+    );
   }
   return parseProviderModels(payload);
 }
