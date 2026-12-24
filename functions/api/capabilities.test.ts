@@ -1078,6 +1078,17 @@ test("authenticated chat capability bridge lists pages and runs only read-only o
   assert.equal(invalidOffset.status, 400);
   const blankOwner = await handleCapabilityRequest(listRequest, "/api/capabilities/chat/list", { AGENT_DB: db }, "   ", unusedFetch);
   assert.equal(blankOwner.status, 401);
+  const missingOwner = await handleCapabilityRequest(
+    listRequest,
+    "/api/capabilities/chat/list",
+    { AGENT_DB: db },
+    undefined as unknown as string,
+    unusedFetch,
+  );
+  assert.equal(missingOwner.status, 401);
+  assert.deepEqual(await listCapabilitiesForChat(db, undefined as unknown as string), []);
+  const missingOwnerRun = await runReadOnlyCapabilityForChat(db, undefined as unknown as string, {});
+  assert.equal(missingOwnerRun.ok, false);
   const otherOwnerResponse = await handleCapabilityRequest(listRequest, "/api/capabilities/chat/list", { AGENT_DB: db }, "owner-b", unusedFetch);
   assert.equal(otherOwnerResponse.status, 200);
   assert.equal(((await otherOwnerResponse.json()) as { total: number }).total, 0);

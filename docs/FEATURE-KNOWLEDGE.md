@@ -46,11 +46,6 @@ permission only. Owner merges by hand; agents open draft PRs only.
   2026-12-14 — the three Groq server keys rotate, see below),
   switching keys only before any response bytes reach the client.
   `functions/api/agenticAssistant.ts` `buildFinalAnswerCandidates`:
-  Groq → Gemini → OpenRouter-free for ordinary agentic turns;
-  tool/multi-agent modes use the configured tool-capable Groq chat model
-  (OpenRouter remains only as a legacy fallback when no Groq key is set;
-  Gemini-only deployments still reject those modes with 503). The mobile app's own
-  provider selection/proxy routing is unchanged by this.
   Groq `qwen/qwen3.8-27b` → Gemini for ordinary agentic turns;
   server-managed tool/multi-agent planner, executor and reviewer stages use
   the Groq completions endpoint with the server Groq key and

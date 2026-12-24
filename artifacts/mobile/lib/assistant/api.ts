@@ -1154,6 +1154,37 @@ function trimTokenPunctuation(token: string): string {
   return token.slice(start, end);
 }
 
+const CAPABILITY_WORD_PATTERN = /\b(?:capabilities|capability)\b/gi;
+const CAPABILITY_ACTION_PATTERN = /\b(?:list|show|find|search|run|use|execute|call)\b/gi;
+const BANGLA_CAPABILITY_PATTERN = /(?:ক্যাপাবিলিট(?:ি|িগুলো|গুলি|িস)|আমার|সংরক্ষিত|সেভ করা)/g;
+const BANGLA_ACTION_PATTERN = /(?:দেখাও|দেখান|দেখো|তালিকা|চালাও|চালান|চালিয়ে|রান|খুঁজে|খোঁজো)/g;
+const ARITHMETIC_INTENT_PATTERN = /\d\s*[+*/%-]\s*\d/;
+
+function collectMatchPositions(text: string, pattern: RegExp): number[] {
+  const positions: number[] = [];
+  pattern.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    positions.push(match.index);
+    if (match[0].length === 0) pattern.lastIndex += 1;
+  }
+  pattern.lastIndex = 0;
+  return positions;
+}
+
+function hasNearbyMatches(text: string, left: RegExp, right: RegExp): boolean {
+  const leftPositions = collectMatchPositions(text, left);
+  if (leftPositions.length === 0) return false;
+  const rightPositions = collectMatchPositions(text, right);
+  if (rightPositions.length === 0) return false;
+  let rightIndex = 0;
+  for (const leftPosition of leftPositions) {
+    while (rightIndex < rightPositions.length && rightPositions[rightIndex] < leftPosition - 80) rightIndex += 1;
+    if (rightIndex < rightPositions.length && rightPositions[rightIndex] <= leftPosition + 80) return true;
+  }
+  return false;
+}
+
 function isIpv4Token(token: string): boolean {
   if (token.length < 7 || token.length > 15) return false;
   const parts = token.split('.');
@@ -1176,29 +1207,11 @@ export function isToolIntentMessage(
   const normalized = message.toLocaleLowerCase();
   if (TOOL_INTENT_PHRASES.some((phrase) => normalized.includes(phrase))) return true;
   if (enabledPluginIds.includes("capabilities") && normalized.length <= 20_000) {
-    const capabilityWord = /\b(?:capabilities|capability)\b/i;
-    const capabilityAction = /\b(?:list|show|find|search|run|use|execute|call)\b/i;
-    const banglaCapability = /(?:ক্যাপাবিলিট(?:ি|িগুলো|গুলি|িস)|আমার|সংরক্ষিত|সেভ করা)/;
-    const banglaAction = /(?:দেখাও|দেখান|দেখো|তালিকা|চালাও|চালান|চালিয়ে|রান|খুঁজে|খোঁজো)/;
-    const matchPositions = (pattern: RegExp): number[] => {
-      const globalPattern = new RegExp(pattern.source, `${pattern.flags}g`);
-      const positions: number[] = [];
-      let match: RegExpExecArray | null;
-      while ((match = globalPattern.exec(normalized)) !== null) positions.push(match.index);
-      return positions;
-    };
-    const hasNearbyMatches = (left: RegExp, right: RegExp): boolean => {
-      const leftPositions = matchPositions(left);
-      const rightPositions = matchPositions(right);
-      return leftPositions.some((leftPosition) =>
-        rightPositions.some((rightPosition) => Math.abs(leftPosition - rightPosition) <= 80),
-      );
-    };
-    const capabilityIntent = hasNearbyMatches(capabilityWord, capabilityAction)
-      || hasNearbyMatches(banglaCapability, banglaAction);
+    const capabilityIntent = hasNearbyMatches(normalized, CAPABILITY_WORD_PATTERN, CAPABILITY_ACTION_PATTERN)
+      || hasNearbyMatches(normalized, BANGLA_CAPABILITY_PATTERN, BANGLA_ACTION_PATTERN);
     if (capabilityIntent) return true;
   }
-  if (/\d\s*[+*/%-]\s*\d/.test(message)) return true;
+  if (ARITHMETIC_INTENT_PATTERN.test(message)) return true;
   return message.split(/\s+/).some((rawToken) => {
     const token = trimTokenPunctuation(rawToken);
     return isIpv4Token(token) || isEmailToken(token);

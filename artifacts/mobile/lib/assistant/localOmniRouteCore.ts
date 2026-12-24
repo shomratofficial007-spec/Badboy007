@@ -391,7 +391,12 @@ function serializeCalendarEvents(
   events: Array<Record<string, unknown>>,
   maxChars: number,
 ): string | null {
-  const buildWithoutLinks = (stringLimit: number): string | null => {
+  const linkIndexes = events.flatMap((event, index) =>
+    typeof event.htmlLink === 'string' && event.htmlLink.length > 0 ? [index] : [],
+  );
+  const firstLinkIndex = linkIndexes[0] ?? -1;
+
+  const build = (stringLimit: number, locationLimit: number, includeFirstLink: boolean): string | null => {
     try {
       const cloned = cloneBoundedValue(wrapped, {
         stringLimit,
@@ -400,18 +405,70 @@ function serializeCalendarEvents(
         depthLimit: 6,
       }, 0, new WeakSet<object>(), false, true);
       if (cloned === null || typeof cloned !== 'object' || Array.isArray(cloned)) return null;
-      return JSON.stringify({ ...(cloned as Record<string, unknown>), truncated: true });
+      const record = cloned as Record<string, unknown>;
+      const clonedEvents = record[eventKey];
+      if (Array.isArray(clonedEvents)) {
+        for (let index = 0; index < events.length && index < clonedEvents.length; index += 1) {
+          const event = clonedEvents[index];
+          if (event === null || typeof event !== 'object' || Array.isArray(event)) continue;
+          const originalLocation = events[index].location;
+          if (typeof originalLocation === 'string') {
+            (event as Record<string, unknown>).location = truncateBoundedString(
+              originalLocation,
+              Math.min(stringLimit, locationLimit),
+            );
+          }
+        }
+        if (includeFirstLink && firstLinkIndex >= 0) {
+          const firstEvent = clonedEvents[firstLinkIndex];
+          if (firstEvent !== null && typeof firstEvent === 'object' && !Array.isArray(firstEvent)) {
+            (firstEvent as Record<string, unknown>).htmlLink = events[firstLinkIndex].htmlLink;
+          }
+        }
+      }
+      return JSON.stringify({ ...record, truncated: true });
     } catch {
       return null;
     }
   };
 
+  const maximizeStrings = (includeFirstLink: boolean): { best: string; stringLimit: number } | null => {
+    let low = 0;
+    let high = maxChars;
+    let stringLimit = 0;
+    let best: string | null = null;
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      const candidate = build(mid, 0, includeFirstLink);
+      if (candidate !== null && candidate.length <= maxChars) {
+        best = candidate;
+        stringLimit = mid;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    return best === null ? null : { best, stringLimit };
+  };
+
+  // Reserve the first complete event link before spending the remaining
+  // budget on summaries/titles, then restore location text and any further
+  // complete links within what is left. This keeps a usable calendar link for
+  // the first event even when a busy calendar fills the tool result budget.
+  let reservedFirstLink = true;
+  let stringStage = maximizeStrings(true);
+  if (stringStage === null) {
+    reservedFirstLink = false;
+    stringStage = maximizeStrings(false);
+  }
+  if (stringStage === null) return null;
+
   let low = 0;
   let high = maxChars;
-  let best: string | null = null;
+  let best = stringStage.best;
   while (low <= high) {
     const mid = Math.floor((low + high) / 2);
-    const candidate = buildWithoutLinks(mid);
+    const candidate = build(stringStage.stringLimit, mid, reservedFirstLink);
     if (candidate !== null && candidate.length <= maxChars) {
       best = candidate;
       low = mid + 1;
@@ -419,17 +476,22 @@ function serializeCalendarEvents(
       high = mid - 1;
     }
   }
-  if (best === null) return null;
 
   const parsed = JSON.parse(best) as Record<string, unknown>;
   const outputEvents = parsed[eventKey];
   if (!Array.isArray(outputEvents)) return null;
-  for (let index = 0; index < events.length; index += 1) {
+  for (const index of linkIndexes) {
     const link = events[index].htmlLink;
     const event = outputEvents[index];
     if (typeof link !== 'string' || event === null || typeof event !== 'object' || Array.isArray(event)) continue;
-    outputEvents[index] = { ...(event as Record<string, unknown>), htmlLink: link };
-    if (JSON.stringify(parsed).length > maxChars) outputEvents[index] = event;
+    const record = event as Record<string, unknown>;
+    if (record.htmlLink === link) continue;
+    const previous = record.htmlLink;
+    record.htmlLink = link;
+    if (JSON.stringify(parsed).length > maxChars) {
+      if (previous === undefined) delete record.htmlLink;
+      else record.htmlLink = previous;
+    }
   }
   return JSON.stringify(parsed);
 }

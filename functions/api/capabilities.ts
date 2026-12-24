@@ -914,6 +914,10 @@ export interface CapabilityRecord {
   last_used_at: string | null;
 }
 
+function hasVerifiedOwnerIdentity(ownerId: unknown): ownerId is string {
+  return typeof ownerId === "string" && ownerId.trim().length > 0;
+}
+
 export async function saveCapability(
   db: CapabilityDatabase,
   ownerId: string,
@@ -921,7 +925,7 @@ export async function saveCapability(
   sourceType: SourceType,
   spec: unknown,
 ): Promise<CapabilityRecord> {
-  if (!ownerId.trim() || ownerId.length > 256) throw new Error("Verified owner identity is required.");
+  if (!hasVerifiedOwnerIdentity(ownerId) || ownerId.length > 256) throw new Error("Verified owner identity is required.");
   const validated = sourceType === "connected" ? validateConnectedSpec(spec) : validateDeclarativeSpec(spec);
   const now = new Date().toISOString();
   const row: CapabilityRecord = {
@@ -1448,7 +1452,7 @@ export async function handleCapabilityRequest(
   fetcher: typeof fetch = fetch,
 ): Promise<Response> {
   if (!env.AGENT_DB) return json({ code: "DB_NOT_CONFIGURED", error: "Capability storage is not configured." }, 503);
-  if (!ownerId.trim()) return json({ code: "UNAUTHORIZED", error: "Verified owner identity is required." }, 401);
+  if (!hasVerifiedOwnerIdentity(ownerId)) return json({ code: "UNAUTHORIZED", error: "Verified owner identity is required." }, 401);
   const db = env.AGENT_DB;
 
   if (pathname === "/api/capabilities" && request.method === "GET") {
@@ -1784,7 +1788,7 @@ export async function listCapabilitiesForChat(
   db: CapabilityDatabase,
   ownerId: string,
 ): Promise<CapabilityChatSummary[]> {
-  if (!ownerId.trim()) return [];
+  if (!hasVerifiedOwnerIdentity(ownerId)) return [];
   const rows = await listCapabilities(db, ownerId);
   const out: CapabilityChatSummary[] = [];
   for (const row of rows) {
@@ -1854,7 +1858,7 @@ export async function runReadOnlyCapabilityForChat(
   args: Record<string, unknown>,
   fetcher: typeof fetch = fetch,
 ): Promise<{ ok: boolean; result: Record<string, unknown> }> {
-  if (!ownerId.trim()) return { ok: false, result: { error: "Verified owner identity is required." } };
+  if (!hasVerifiedOwnerIdentity(ownerId)) return { ok: false, result: { error: "Verified owner identity is required." } };
   const capabilityId = typeof args.capabilityId === "string" ? args.capabilityId.trim() : "";
   if (!capabilityId || capabilityId.length > 200) {
     return { ok: false, result: { error: "capabilityId is required." } };

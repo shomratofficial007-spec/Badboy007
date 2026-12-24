@@ -1317,207 +1317,6 @@ test("single-pass chat falls back from a rate-limited Groq to Gemini", async () 
   }
 });
 
-test("tool mode final answer keeps Groq and OpenRouter keys isolated in fallback", async () => {
-  const calls: Array<{ url: string; authorization: string | null; stream: boolean }> = [];
-  globalThis.fetch = async (input, init) => {
-    const url = String(input);
-    const payload = JSON.parse(String(init?.body)) as { stream: boolean; model: string };
-    const authorization = new Headers(init?.headers).get("Authorization");
-    calls.push({ url, authorization, stream: payload.stream });
-    if (url.startsWith("https://api.groq.com/")) {
-      if (payload.stream) return Response.json({ error: { message: "groq final unavailable" } }, { status: 429 });
-      return completion("Tool findings from the executor.");
-    }
-    if (url === "https://openrouter.ai/api/v1/chat/completions") {
-      assert.equal(payload.stream, true);
-      return finalStream();
-    }
-    throw new Error(`Unexpected provider call: ${url}`);
-  };
-  try {
-    const response = await handleAgenticAssistantRequest(
-      agentRequest({ message: "হ্যালো", mode: "tools", enabledPlugins: [] }),
-      { OPENROUTER_API_KEY: "openrouter-key", GROQ_API_KEY: "groq-key" },
-    );
-    assert.equal(response.status, 200);
-    const body = await response.text();
-    assert.match(body, /চূড়ান্ত/);
-    const groqCalls = calls.filter((call) => call.url.startsWith("https://api.groq.com/"));
-    const openRouterCalls = calls.filter((call) => call.url === "https://openrouter.ai/api/v1/chat/completions");
-    assert.ok(groqCalls.length >= 2, "executor and first final-answer candidate must use Groq");
-    assert.ok(groqCalls.every((call) => call.authorization === "Bearer groq-key"));
-    assert.ok(openRouterCalls.length >= 1, "failed Groq final answer must fall back to OpenRouter");
-    assert.ok(openRouterCalls.every((call) => call.authorization === "Bearer openrouter-key"));
-    assert.equal(calls.some((call) => call.url.startsWith("https://openrouter.ai/") && call.authorization === "Bearer groq-key"), false);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
-test("Groq-only tool mode finds and runs the last of 20 operations through capability_list search", async () => {
-  const queryParameters = [
-    "page_size",
-    "pagination_cursor",
-    "order_status_filter",
-    "customer_expand",
-    "sort_by_field",
-    "response_fields",
-    "include_archived_orders",
-    "request_locale",
-  ];
-  const runInputs = {
-    organization_id: "org-7",
-    item_id: "item-9",
-    page_size: "50",
-    pagination_cursor: "next",
-    order_status_filter: "open",
-    customer_expand: "profile",
-    sort_by_field: "created_at",
-    response_fields: "id,status",
-    include_archived_orders: "false",
-    request_locale: "en-US",
-  };
-  const operations = Array.from({ length: 20 }, (_, index) => {
-    const number = index + 1;
-    const query = queryParameters.map((name) => `${name}={{${name}}}`).join("&");
-    const target = `https://orders.example.com/organizations/{{organization_id}}/order-items/${number}/{{item_id}}?${query}`;
-    return {
-      id: `get_order_${number}`,
-      label: `Read order item ${number} with paging, filtering and field selection`,
-      method: "GET",
-      target,
-      inputs: [
-        { name: "organization_id", type: "string", required: true },
-        { name: "item_id", type: "string", required: true },
-        ...queryParameters.map((name) => ({ name, type: "string", required: true })),
-      ],
-      steps: [{ tool: "guarded_http_fetch", args: { urlTemplate: target, method: "GET" } }],
-    };
-  });
-  const capabilityRow = {
-    capability_id: "cap-orders",
-    owner_id: "owner-a",
-    name: "Orders adapter",
-    source_type: "adapter",
-    spec: JSON.stringify({
-      name: "Orders adapter",
-      description: "Orders adapter with 20 operations.",
-      inputs: [],
-      steps: [],
-      operations,
-    }),
-    status: "active",
-    created_at: "2026-12-20T00:00:00.000Z",
-    last_used_at: null,
-  };
-  const capabilityDb = {
-    prepare: (_sql: string) => {
-      const statement = {
-        bind(..._args: unknown[]) { return statement; },
-        all: async () => ({ results: [capabilityRow] }),
-        first: async () => capabilityRow,
-        run: async () => ({ success: true, meta: { changes: 0 } }),
-      };
-      return statement;
-    },
-  };
-  const providerCalls: Array<{ url: string; authorization: string | null; stream: boolean }> = [];
-  let modelCalls = 0;
-  let listToolResult = "";
-  let runToolResult = "";
-  let apiRequestUrl = "";
-  globalThis.fetch = async (input, init) => {
-    const url = String(input);
-    if (url.startsWith("https://orders.example.com/")) {
-      apiRequestUrl = url;
-      return Response.json({ order: 20, status: "ready" });
-    }
-    const body = JSON.parse(String(init?.body)) as {
-      stream: boolean;
-      tools?: Array<{ function?: { name?: string; parameters?: { properties?: Record<string, unknown> } } }>;
-      messages: Array<{ role: string; content: unknown }>;
-    };
-    providerCalls.push({
-      url,
-      authorization: new Headers(init?.headers).get("Authorization"),
-      stream: body.stream,
-    });
-    if (body.stream) return finalStream();
-    modelCalls += 1;
-    if (modelCalls === 1) {
-      const listTool = (body.tools ?? []).find((tool) => tool.function?.name === "capability_list");
-      assert.ok(listTool?.function?.parameters?.properties?.query, "capability_list must expose server-side query search");
-      return completion("", [{
-        id: "list-search",
-        function: { name: "capability_list", arguments: JSON.stringify({ query: "get_order_20" }) },
-      }]);
-    }
-    if (modelCalls === 2) {
-      listToolResult = String(body.messages.filter((message) => message.role === "tool").at(-1)?.content ?? "");
-      return completion("", [{
-        id: "run-last",
-        function: {
-          name: "capability_run",
-          arguments: JSON.stringify({ capabilityId: "cap-orders", operation: "get_order_20", inputs: runInputs }),
-        },
-      }]);
-    }
-    if (modelCalls === 3) {
-      runToolResult = String(body.messages.filter((message) => message.role === "tool").at(-1)?.content ?? "");
-      return completion("Order 20 is ready.");
-    }
-    throw new Error(`Unexpected model call ${modelCalls}`);
-  };
-  try {
-    const response = await handleAgenticAssistantRequest(
-      agentRequest({ message: "Find and run the get_order_20 operation", mode: "tools", enabledPlugins: ["capabilities"] }),
-      { GROQ_API_KEY: "groq-key", AGENT_DB: capabilityDb } as never,
-      "owner-a",
-    );
-    assert.equal(response.status, 200);
-    const body = await response.text();
-    assert.match(body, /চূড়ান্ত/);
-    assert.equal(modelCalls, 3, "search + run + final answer must fit in one tool loop");
-    assert.equal(providerCalls.length, 4);
-    assert.ok(providerCalls.every((call) => call.url.startsWith("https://api.groq.com/") && call.authorization === "Bearer groq-key"));
-
-    assert.ok(listToolResult.length > 0 && listToolResult.length <= 4000);
-    const listPage = JSON.parse(listToolResult) as {
-      offset: number;
-      nextOffset: number | null;
-      total: number;
-      capabilityCount: number;
-      untrustedData: string;
-    };
-    assert.equal(listPage.offset, 0);
-    assert.equal(listPage.nextOffset, null);
-    assert.equal(listPage.total, 1);
-    assert.equal(listPage.capabilityCount, 1);
-    const metadataLine = listPage.untrustedData.split("\n").find((line) => line.startsWith("{"));
-    assert.ok(metadataLine);
-    const metadata = JSON.parse(metadataLine) as {
-      capabilities: Array<{ id: string; operations: Array<{ id: string; inputs: Array<{ name: string }> }> }>;
-    };
-    assert.equal(metadata.capabilities.length, 1);
-    assert.equal(metadata.capabilities[0].id, "cap-orders");
-    assert.equal(metadata.capabilities[0].operations.length, 1);
-    assert.equal(metadata.capabilities[0].operations[0].id, "get_order_20");
-    assert.equal(metadata.capabilities[0].operations[0].inputs.length, 10);
-    assert.ok(metadata.capabilities[0].operations[0].inputs.some((input) => input.name === "request_locale"));
-
-    const runResult = JSON.parse(runToolResult) as { capabilityId?: string; outputs?: Array<{ output?: string }> };
-    assert.equal(runResult.capabilityId, "cap-orders");
-    assert.match(String(runResult.outputs?.[0]?.output), /"order":20/);
-    assert.match(String(runResult.outputs?.[0]?.output), /"status":"ready"/);
-    assert.match(apiRequestUrl, /\/order-items\/20\//);
-    assert.match(apiRequestUrl, /page_size=50/);
-    assert.match(apiRequestUrl, /request_locale=en-US/);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
-test("tool and multi-agent modes require OpenRouter or Groq, not Gemini alone", async () => {
 test("server-managed tools and multi-agent stages use the Groq URL, server key and max_completion_tokens", async () => {
   for (const mode of ["tools", "multi"] as const) {
     const calls: Array<{
@@ -1592,198 +1391,6 @@ test("tool and multi-agent modes still require the Groq key", async () => {
     assert.equal(response.status, 503);
     const payload = await response.json() as { code: string; error: string };
     assert.equal(payload.code, "AI_NOT_CONFIGURED");
-    assert.match(payload.error, /OpenRouter or Groq/);
-  }
-});
-
-test("Groq-only Server AI runs tool mode, invokes capability_list, and returns complete paginated JSON", async () => {
-  const operations = Array.from({ length: 20 }, (_, index) => ({
-    id: `get_order_${index + 1}`,
-    label: `GET /organizations/{organization_id}/order-items/${index + 1}`,
-    method: "GET",
-    target: `https://orders.example.com/organizations/{{organization_id}}/order-items/${index + 1}`,
-    inputs: [{ name: "organization_id", type: "string", required: true }],
-    steps: [{
-      tool: "guarded_http_fetch",
-      args: { urlTemplate: `https://orders.example.com/organizations/{{organization_id}}/order-items/${index + 1}`, method: "GET" },
-    }],
-  }));
-  const capabilityRow = {
-    capability_id: "cap-orders",
-    owner_id: "owner-a",
-    name: "Orders adapter",
-    source_type: "adapter",
-    spec: JSON.stringify({ name: "Orders adapter", description: "Orders adapter", inputs: [], steps: [], operations }),
-    status: "active",
-    created_at: "2026-12-20T00:00:00.000Z",
-    last_used_at: null,
-  };
-  const capabilityDb = {
-    prepare: (_sql: string) => {
-      const statement = {
-        bind(..._args: unknown[]) { return statement; },
-        all: async () => ({ results: [capabilityRow] }),
-        first: async () => null,
-        run: async () => ({ success: true, meta: { changes: 0 } }),
-      };
-      return statement;
-    },
-  };
-  const calls: Array<{ url: string; authorization: string | null; body: { stream: boolean; model?: string; tools?: Array<{ function?: { name?: string } }>; messages: Array<{ role: string; content: unknown }> } }> = [];
-  let modelCalls = 0;
-  let toolResultContent = "";
-  globalThis.fetch = async (input, init) => {
-    const body = JSON.parse(String(init?.body)) as (typeof calls)[number]["body"];
-    calls.push({
-      url: String(input),
-      authorization: new Headers(init?.headers).get("Authorization"),
-      body,
-    });
-    if (body.stream) return finalStream();
-    modelCalls += 1;
-    if (modelCalls === 1) {
-      assert.ok((body.tools ?? []).some((tool) => tool.function?.name === "capability_list"));
-      return completion("", [{
-        id: "cap-list-1",
-        function: { name: "capability_list", arguments: "{}" },
-      }]);
-    }
-    toolResultContent = String(body.messages.find((item) => item.role === "tool")?.content ?? "");
-    return completion("Capability list received.");
-  };
-  try {
-    const response = await handleAgenticAssistantRequest(
-      agentRequest({ message: "List my capabilities", mode: "tools", enabledPlugins: ["capabilities"] }),
-      { GROQ_API_KEY: "groq-key", AGENT_DB: capabilityDb } as never,
-      "owner-a",
-    );
-    assert.equal(response.status, 200);
-    assert.match(await response.text(), /চূড়ান্ত/);
-    assert.equal(calls.length, 3);
-    assert.ok(calls.every((call) => call.url === "https://api.groq.com/openai/v1/chat/completions"));
-    assert.ok(calls.every((call) => call.authorization === "Bearer groq-key"));
-    assert.ok(calls.every((call) => call.body.model === "qwen/qwen3.8-27b"));
-    assert.ok(toolResultContent.length > 0 && toolResultContent.length <= 4000, "capability_list tool result must fit the tool limit");
-    const parsed = JSON.parse(toolResultContent) as {
-      offset: number;
-      nextOffset: number | null;
-      total: number;
-      capabilityCount: number;
-      untrustedData: string;
-    };
-    assert.equal(parsed.offset, 0);
-    assert.equal(parsed.total, 20);
-    assert.equal(parsed.capabilityCount, 1);
-    assert.ok(parsed.nextOffset !== null, "20 operations must paginate");
-    assert.match(parsed.untrustedData, /UNTRUSTED_DATA/);
-    assert.match(parsed.untrustedData, /get_order_1/);
-    assert.doesNotMatch(toolResultContent, /Capability storage is unavailable/);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
-test("agentic tool loop dispatches capability_run read-only and reports invalid arguments", async () => {
-  const capabilityRow = {
-    capability_id: "cap-hook",
-    owner_id: "owner-a",
-    name: "Hook poster",
-    source_type: "adapter",
-    spec: JSON.stringify({
-      name: "Hook poster",
-      description: "Post a webhook.",
-      inputs: [{ name: "url", type: "string", required: true }],
-      steps: [{ tool: "guarded_http_fetch", args: { urlTemplate: "https://example.com/hook", method: "POST" } }],
-    }),
-    status: "active",
-    created_at: "2026-12-20T00:00:00.000Z",
-    last_used_at: null,
-  };
-  const capabilityDb = {
-    prepare: (_sql: string) => {
-      const statement = {
-        bind(..._args: unknown[]) { return statement; },
-        all: async () => ({ results: [capabilityRow] }),
-        first: async () => capabilityRow,
-        run: async () => ({ success: true, meta: { changes: 0 } }),
-      };
-      return statement;
-    },
-  };
-  let toolArguments = "{}";
-  const toolResults: string[] = [];
-  globalThis.fetch = async (_input, init) => {
-    const body = JSON.parse(String(init?.body)) as { stream: boolean; messages: Array<{ role: string; content: unknown }> };
-    if (body.stream) return finalStream();
-    const toolMessage = body.messages.find((item) => item.role === "tool");
-    if (!toolMessage) {
-      return completion("", [{
-        id: "cap-run-1",
-        function: { name: "capability_run", arguments: toolArguments },
-      }]);
-    }
-    toolResults.push(String(toolMessage.content ?? ""));
-    return completion("Capability run checked.");
-  };
-  try {
-    const request = (env: Record<string, unknown>) => handleAgenticAssistantRequest(
-      agentRequest({ message: "Run the saved capability", mode: "tools", enabledPlugins: ["capabilities"] }),
-      { GROQ_API_KEY: "groq-key", ...env } as never,
-      "owner-a",
-    );
-
-    toolArguments = JSON.stringify({ capabilityId: "cap-hook", approved: true });
-    const invalid = await request({ AGENT_DB: capabilityDb });
-    assert.equal(invalid.status, 200);
-    await invalid.text();
-    assert.match(toolResults[0] ?? "", /accepts only capabilityId, operation and inputs/);
-
-    toolResults.length = 0;
-    toolArguments = JSON.stringify({ capabilityId: "cap-hook" });
-    const missingStorage = await request({});
-    assert.equal(missingStorage.status, 200);
-    await missingStorage.text();
-    assert.match(toolResults[0] ?? "", /Capability storage is unavailable/);
-
-    toolResults.length = 0;
-    const readOnlyRefusal = await request({ AGENT_DB: capabilityDb });
-    assert.equal(readOnlyRefusal.status, 200);
-    await readOnlyRefusal.text();
-    assert.match(toolResults[0] ?? "", /Owner & user approval/);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
-test("Groq-only Server AI runs multi-agent mode without an OpenRouter key", async () => {
-  const calls: string[] = [];
-  globalThis.fetch = async (input, init) => {
-    const body = JSON.parse(String(init?.body)) as { stream: boolean; messages: Array<{ role: string; content: unknown }> };
-    calls.push(String(input));
-    if (body.stream) return finalStream();
-    const system = String(body.messages[0]?.content ?? "");
-    if (system.includes("Badboy Planner")) {
-      return completion(JSON.stringify({
-        goal: "Check capability",
-        steps: [{ id: "1", task: "Check", success_criteria: "Checked" }],
-        risks: [],
-      }));
-    }
-    if (system.includes("Badboy Executor")) return completion("Executor answer.");
-    if (system.includes("Badboy Reviewer")) return completion("Review ok.");
-    throw new Error("Unexpected Groq multi-agent stage");
-  };
-  try {
-    const response = await handleAgenticAssistantRequest(
-      agentRequest({ message: "হ্যালো", mode: "multi" }),
-      { GROQ_API_KEY: "groq-key" },
-    );
-    assert.equal(response.status, 200);
-    assert.match(await response.text(), /চূড়ান্ত/);
-    assert.ok(calls.length >= 4);
-    assert.ok(calls.every((url) => url === "https://api.groq.com/openai/v1/chat/completions"));
-  } finally {
-    globalThis.fetch = originalFetch;
     assert.match(payload.error, /Groq/);
   }
 });
@@ -2158,6 +1765,359 @@ test("agentic executor can invoke omni_search for OSINT/web fallback and respect
     globalThis.fetch = originalFetch;
   }
 });
+test("Groq-only tool mode finds and runs the last of 20 operations through capability_list search", async () => {
+  const queryParameters = [
+    "page_size",
+    "pagination_cursor",
+    "order_status_filter",
+    "customer_expand",
+    "sort_by_field",
+    "response_fields",
+    "include_archived_orders",
+    "request_locale",
+  ];
+  const runInputs = {
+    organization_id: "org-7",
+    item_id: "item-9",
+    page_size: "50",
+    pagination_cursor: "next",
+    order_status_filter: "open",
+    customer_expand: "profile",
+    sort_by_field: "created_at",
+    response_fields: "id,status",
+    include_archived_orders: "false",
+    request_locale: "en-US",
+  };
+  const operations = Array.from({ length: 20 }, (_, index) => {
+    const number = index + 1;
+    const query = queryParameters.map((name) => `${name}={{${name}}}`).join("&");
+    const target = `https://orders.example.com/organizations/{{organization_id}}/order-items/${number}/{{item_id}}?${query}`;
+    return {
+      id: `get_order_${number}`,
+      label: `Read order item ${number} with paging, filtering and field selection`,
+      method: "GET",
+      target,
+      inputs: [
+        { name: "organization_id", type: "string", required: true },
+        { name: "item_id", type: "string", required: true },
+        ...queryParameters.map((name) => ({ name, type: "string", required: true })),
+      ],
+      steps: [{ tool: "guarded_http_fetch", args: { urlTemplate: target, method: "GET" } }],
+    };
+  });
+  const capabilityRow = {
+    capability_id: "cap-orders",
+    owner_id: "owner-a",
+    name: "Orders adapter",
+    source_type: "adapter",
+    spec: JSON.stringify({
+      name: "Orders adapter",
+      description: "Orders adapter with 20 operations.",
+      inputs: [],
+      steps: [],
+      operations,
+    }),
+    status: "active",
+    created_at: "2026-12-20T00:00:00.000Z",
+    last_used_at: null,
+  };
+  const capabilityDb = {
+    prepare: (_sql: string) => {
+      const statement = {
+        bind(..._args: unknown[]) { return statement; },
+        all: async () => ({ results: [capabilityRow] }),
+        first: async () => capabilityRow,
+        run: async () => ({ success: true, meta: { changes: 0 } }),
+      };
+      return statement;
+    },
+  };
+  const providerCalls: Array<{ url: string; authorization: string | null; stream: boolean }> = [];
+  let modelCalls = 0;
+  let listToolResult = "";
+  let runToolResult = "";
+  let apiRequestUrl = "";
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url.startsWith("https://orders.example.com/")) {
+      apiRequestUrl = url;
+      return Response.json({ order: 20, status: "ready" });
+    }
+    const body = JSON.parse(String(init?.body)) as {
+      stream: boolean;
+      tools?: Array<{ function?: { name?: string; parameters?: { properties?: Record<string, unknown> } } }>;
+      messages: Array<{ role: string; content: unknown }>;
+    };
+    providerCalls.push({
+      url,
+      authorization: new Headers(init?.headers).get("Authorization"),
+      stream: body.stream,
+    });
+    if (body.stream) return finalStream();
+    modelCalls += 1;
+    if (modelCalls === 1) {
+      const listTool = (body.tools ?? []).find((tool) => tool.function?.name === "capability_list");
+      assert.ok(listTool?.function?.parameters?.properties?.query, "capability_list must expose server-side query search");
+      return completion("", [{
+        id: "list-search",
+        function: { name: "capability_list", arguments: JSON.stringify({ query: "get_order_20" }) },
+      }]);
+    }
+    if (modelCalls === 2) {
+      listToolResult = String(body.messages.filter((message) => message.role === "tool").at(-1)?.content ?? "");
+      return completion("", [{
+        id: "run-last",
+        function: {
+          name: "capability_run",
+          arguments: JSON.stringify({ capabilityId: "cap-orders", operation: "get_order_20", inputs: runInputs }),
+        },
+      }]);
+    }
+    if (modelCalls === 3) {
+      runToolResult = String(body.messages.filter((message) => message.role === "tool").at(-1)?.content ?? "");
+      return completion("Order 20 is ready.");
+    }
+    throw new Error(`Unexpected model call ${modelCalls}`);
+  };
+  try {
+    const response = await handleAgenticAssistantRequest(
+      agentRequest({ message: "Find and run the get_order_20 operation", mode: "tools", enabledPlugins: ["capabilities"] }),
+      { GROQ_API_KEY: "groq-key", AGENT_DB: capabilityDb } as never,
+      "owner-a",
+    );
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.match(body, /চূড়ান্ত/);
+    assert.equal(modelCalls, 3, "search + run + final answer must fit in one tool loop");
+    assert.equal(providerCalls.length, 4);
+    assert.ok(providerCalls.every((call) => call.url.startsWith("https://api.groq.com/") && call.authorization === "Bearer groq-key"));
+
+    assert.ok(listToolResult.length > 0 && listToolResult.length <= 4000);
+    const listPage = JSON.parse(listToolResult) as {
+      offset: number;
+      nextOffset: number | null;
+      total: number;
+      capabilityCount: number;
+      untrustedData: string;
+    };
+    assert.equal(listPage.offset, 0);
+    assert.equal(listPage.nextOffset, null);
+    assert.equal(listPage.total, 1);
+    assert.equal(listPage.capabilityCount, 1);
+    const metadataLine = listPage.untrustedData.split("\n").find((line) => line.startsWith("{"));
+    assert.ok(metadataLine);
+    const metadata = JSON.parse(metadataLine) as {
+      capabilities: Array<{ id: string; operations: Array<{ id: string; inputs: Array<{ name: string }> }> }>;
+    };
+    assert.equal(metadata.capabilities.length, 1);
+    assert.equal(metadata.capabilities[0].id, "cap-orders");
+    assert.equal(metadata.capabilities[0].operations.length, 1);
+    assert.equal(metadata.capabilities[0].operations[0].id, "get_order_20");
+    assert.equal(metadata.capabilities[0].operations[0].inputs.length, 10);
+    assert.ok(metadata.capabilities[0].operations[0].inputs.some((input) => input.name === "request_locale"));
+
+    const runResult = JSON.parse(runToolResult) as { capabilityId?: string; outputs?: Array<{ output?: string }> };
+    assert.equal(runResult.capabilityId, "cap-orders");
+    assert.match(String(runResult.outputs?.[0]?.output), /"order":20/);
+    assert.match(String(runResult.outputs?.[0]?.output), /"status":"ready"/);
+    assert.match(apiRequestUrl, /\/order-items\/20\//);
+    assert.match(apiRequestUrl, /page_size=50/);
+    assert.match(apiRequestUrl, /request_locale=en-US/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Groq-only Server AI runs tool mode, invokes capability_list, and returns complete paginated JSON", async () => {
+  const operations = Array.from({ length: 20 }, (_, index) => ({
+    id: `get_order_${index + 1}`,
+    label: `GET /organizations/{organization_id}/order-items/${index + 1}`,
+    method: "GET",
+    target: `https://orders.example.com/organizations/{{organization_id}}/order-items/${index + 1}`,
+    inputs: [{ name: "organization_id", type: "string", required: true }],
+    steps: [{
+      tool: "guarded_http_fetch",
+      args: { urlTemplate: `https://orders.example.com/organizations/{{organization_id}}/order-items/${index + 1}`, method: "GET" },
+    }],
+  }));
+  const capabilityRow = {
+    capability_id: "cap-orders",
+    owner_id: "owner-a",
+    name: "Orders adapter",
+    source_type: "adapter",
+    spec: JSON.stringify({ name: "Orders adapter", description: "Orders adapter", inputs: [], steps: [], operations }),
+    status: "active",
+    created_at: "2026-12-20T00:00:00.000Z",
+    last_used_at: null,
+  };
+  const capabilityDb = {
+    prepare: (_sql: string) => {
+      const statement = {
+        bind(..._args: unknown[]) { return statement; },
+        all: async () => ({ results: [capabilityRow] }),
+        first: async () => null,
+        run: async () => ({ success: true, meta: { changes: 0 } }),
+      };
+      return statement;
+    },
+  };
+  const calls: Array<{ url: string; authorization: string | null; body: { stream: boolean; model?: string; tools?: Array<{ function?: { name?: string } }>; messages: Array<{ role: string; content: unknown }> } }> = [];
+  let modelCalls = 0;
+  let toolResultContent = "";
+  globalThis.fetch = async (input, init) => {
+    const body = JSON.parse(String(init?.body)) as (typeof calls)[number]["body"];
+    calls.push({
+      url: String(input),
+      authorization: new Headers(init?.headers).get("Authorization"),
+      body,
+    });
+    if (body.stream) return finalStream();
+    modelCalls += 1;
+    if (modelCalls === 1) {
+      assert.ok((body.tools ?? []).some((tool) => tool.function?.name === "capability_list"));
+      return completion("", [{
+        id: "cap-list-1",
+        function: { name: "capability_list", arguments: "{}" },
+      }]);
+    }
+    toolResultContent = String(body.messages.find((item) => item.role === "tool")?.content ?? "");
+    return completion("Capability list received.");
+  };
+  try {
+    const response = await handleAgenticAssistantRequest(
+      agentRequest({ message: "List my capabilities", mode: "tools", enabledPlugins: ["capabilities"] }),
+      { GROQ_API_KEY: "groq-key", AGENT_DB: capabilityDb } as never,
+      "owner-a",
+    );
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /চূড়ান্ত/);
+    assert.equal(calls.length, 3);
+    assert.ok(calls.every((call) => call.url === "https://api.groq.com/openai/v1/chat/completions"));
+    assert.ok(calls.every((call) => call.authorization === "Bearer groq-key"));
+    assert.ok(calls.every((call) => call.body.model === "qwen/qwen3.8-27b"));
+    assert.ok(toolResultContent.length > 0 && toolResultContent.length <= 4000, "capability_list tool result must fit the tool limit");
+    const parsed = JSON.parse(toolResultContent) as {
+      offset: number;
+      nextOffset: number | null;
+      total: number;
+      capabilityCount: number;
+      untrustedData: string;
+    };
+    assert.equal(parsed.offset, 0);
+    assert.equal(parsed.total, 20);
+    assert.equal(parsed.capabilityCount, 1);
+    assert.ok(parsed.nextOffset !== null, "20 operations must paginate");
+    assert.match(parsed.untrustedData, /UNTRUSTED_DATA/);
+    assert.match(parsed.untrustedData, /get_order_1/);
+    assert.doesNotMatch(toolResultContent, /Capability storage is unavailable/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("agentic tool loop dispatches capability_run read-only and reports invalid arguments", async () => {
+  const capabilityRow = {
+    capability_id: "cap-hook",
+    owner_id: "owner-a",
+    name: "Hook poster",
+    source_type: "adapter",
+    spec: JSON.stringify({
+      name: "Hook poster",
+      description: "Post a webhook.",
+      inputs: [{ name: "url", type: "string", required: true }],
+      steps: [{ tool: "guarded_http_fetch", args: { urlTemplate: "https://example.com/hook", method: "POST" } }],
+    }),
+    status: "active",
+    created_at: "2026-12-20T00:00:00.000Z",
+    last_used_at: null,
+  };
+  const capabilityDb = {
+    prepare: (_sql: string) => {
+      const statement = {
+        bind(..._args: unknown[]) { return statement; },
+        all: async () => ({ results: [capabilityRow] }),
+        first: async () => capabilityRow,
+        run: async () => ({ success: true, meta: { changes: 0 } }),
+      };
+      return statement;
+    },
+  };
+  let toolArguments = "{}";
+  const toolResults: string[] = [];
+  globalThis.fetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body)) as { stream: boolean; messages: Array<{ role: string; content: unknown }> };
+    if (body.stream) return finalStream();
+    const toolMessage = body.messages.find((item) => item.role === "tool");
+    if (!toolMessage) {
+      return completion("", [{
+        id: "cap-run-1",
+        function: { name: "capability_run", arguments: toolArguments },
+      }]);
+    }
+    toolResults.push(String(toolMessage.content ?? ""));
+    return completion("Capability run checked.");
+  };
+  try {
+    const request = (env: Record<string, unknown>) => handleAgenticAssistantRequest(
+      agentRequest({ message: "Run the saved capability", mode: "tools", enabledPlugins: ["capabilities"] }),
+      { GROQ_API_KEY: "groq-key", ...env } as never,
+      "owner-a",
+    );
+
+    toolArguments = JSON.stringify({ capabilityId: "cap-hook", approved: true });
+    const invalid = await request({ AGENT_DB: capabilityDb });
+    assert.equal(invalid.status, 200);
+    await invalid.text();
+    assert.match(toolResults[0] ?? "", /accepts only capabilityId, operation and inputs/);
+
+    toolResults.length = 0;
+    toolArguments = JSON.stringify({ capabilityId: "cap-hook" });
+    const missingStorage = await request({});
+    assert.equal(missingStorage.status, 200);
+    await missingStorage.text();
+    assert.match(toolResults[0] ?? "", /Capability storage is unavailable/);
+
+    toolResults.length = 0;
+    const readOnlyRefusal = await request({ AGENT_DB: capabilityDb });
+    assert.equal(readOnlyRefusal.status, 200);
+    await readOnlyRefusal.text();
+    assert.match(toolResults[0] ?? "", /Owner & user approval/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Groq-only Server AI runs multi-agent mode", async () => {
+  const calls: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const body = JSON.parse(String(init?.body)) as { stream: boolean; messages: Array<{ role: string; content: unknown }> };
+    calls.push(String(input));
+    if (body.stream) return finalStream();
+    const system = String(body.messages[0]?.content ?? "");
+    if (system.includes("Badboy Planner")) {
+      return completion(JSON.stringify({
+        goal: "Check capability",
+        steps: [{ id: "1", task: "Check", success_criteria: "Checked" }],
+        risks: [],
+      }));
+    }
+    if (system.includes("Badboy Executor")) return completion("Executor answer.");
+    if (system.includes("Badboy Reviewer")) return completion("Review ok.");
+    throw new Error("Unexpected Groq multi-agent stage");
+  };
+  try {
+    const response = await handleAgenticAssistantRequest(
+      agentRequest({ message: "হ্যালো", mode: "multi" }),
+      { GROQ_API_KEY: "groq-key" },
+    );
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /চূড়ান্ত/);
+    assert.ok(calls.length >= 4);
+    assert.ok(calls.every((url) => url === "https://api.groq.com/openai/v1/chat/completions"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
 
 test("capabilities plugin is opt-in, default-off and registers read-only chat tools", () => {
   const defaulted = validateAgenticPayload({ message: "hello", personality: "Badboy" });
@@ -2204,7 +2164,7 @@ test("agentic tool loop exposes capability tools only when the capabilities plug
     };
     const response = await handleAgenticAssistantRequest(
       agentRequest({ message: "list my capabilities", mode: "tools", enabledPlugins: ["capabilities"] }),
-      { OPENROUTER_API_KEY: "server-openrouter-key" },
+      { GROQ_API_KEY: "server-groq-key" },
     );
     assert.equal(response.status, 200);
     await response.text();
@@ -2223,7 +2183,7 @@ test("agentic tool loop exposes capability tools only when the capabilities plug
     };
     const disabled = await handleAgenticAssistantRequest(
       agentRequest({ message: "list my capabilities", mode: "tools", enabledPlugins: [] }),
-      { OPENROUTER_API_KEY: "server-openrouter-key" },
+      { GROQ_API_KEY: "server-groq-key" },
     );
     assert.equal(disabled.status, 200);
     await disabled.text();

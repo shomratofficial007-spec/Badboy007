@@ -1138,6 +1138,45 @@ test('serializeLocalToolResult preserves complete calendar event links within bu
   assert.ok(includedEvents.some((event) => event.htmlLink === events[0].htmlLink), 'complete links are retained when budget allows');
 });
 
+test('serializeLocalToolResult reserves the first calendar link on a busy calendar', async () => {
+  const { serializeLocalToolResult } = await import('./localOmniRouteCore');
+  const events = Array.from({ length: 20 }, (_, index) => {
+    const number = String(index + 1).padStart(2, '0');
+    return {
+      id: `event-id-${number}`,
+      summary: `Event ${number} `.padEnd(59, 's'),
+      start: `2026-12-${number}T10:00:00Z`,
+      end: `2026-12-${number}T11:00:00Z`,
+      location: `Room ${number} `.padEnd(52, 'l'),
+      htmlLink: `https://calendar.google.com/calendar/event?eid=${number}${'x'.repeat(80)}`.slice(0, 116),
+    };
+  });
+  assert.ok(JSON.stringify(events).length > 4000);
+  const output = serializeLocalToolResult(events);
+  assert.ok(output.length <= 4000);
+  const parsed = JSON.parse(output) as {
+    truncated?: boolean;
+    result?: Array<{
+      id?: string;
+      summary?: string;
+      start?: string;
+      end?: string;
+      location?: string;
+      htmlLink?: string;
+    }>;
+  };
+  assert.equal(parsed.truncated, true);
+  const includedEvents = parsed.result ?? [];
+  assert.equal(includedEvents.length, events.length, 'all calendar events remain present on a busy calendar');
+  assert.equal(includedEvents[0]?.htmlLink, events[0].htmlLink, 'the first complete calendar link is reserved before filling text budget');
+  for (const [index, event] of includedEvents.entries()) {
+    assert.equal(event.id, events[index].id);
+    assert.equal(event.start, events[index].start);
+    assert.equal(event.end, events[index].end);
+    assert.ok(event.summary && event.summary.length > 0);
+  }
+});
+
 test('serializeLocalToolResult keeps many long chat messages with bounded content', async () => {
   const { serializeLocalToolResult } = await import('./localOmniRouteCore');
   const messages = Array.from({ length: 20 }, (_, index) => ({

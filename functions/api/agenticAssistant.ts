@@ -1409,7 +1409,7 @@ async function requestCompletion(
   return jsonResponse({ code: "AGENT_MODELS_UNAVAILABLE", error: `No configured Groq model returned a response (last HTTP ${lastStatus}).` }, lastStatus === 429 ? 429 : lastStatus === 504 ? 504 : 502);
 }
 
-async function completeText(apiKey: string, messages: ChatMessage[], tools = false, toolDefinitions?: readonly unknown[], responseFormat?: "json_object", signal?: AbortSignal, provider?: AgenticPayload["provider"], fastMode = false, nativeEnv?: NativeEngineEnv, groqModel?: string): Promise<{ content: string; messages: ChatMessage[] }> {
+async function completeText(apiKey: string, messages: ChatMessage[], tools = false, toolDefinitions?: readonly unknown[], responseFormat?: "json_object", signal?: AbortSignal, provider?: AgenticPayload["provider"], fastMode = false, nativeEnv?: NativeEngineEnv): Promise<{ content: string; messages: ChatMessage[] }> {
   const response = await requestCompletion(apiKey, messages, {
     tools,
     toolDefinitions,
@@ -1418,7 +1418,6 @@ async function completeText(apiKey: string, messages: ChatMessage[], tools = fal
     signal,
     timeoutMs: fastMode ? 8_000 : 20_000,
     ...(fastMode ? { maxAttempts: 2 } : {}),
-    ...(groqModel ? { groq: true, modelOverride: groqModel } : {}),
     // Server-managed planner/executor/reviewer calls run on the Groq chain
     // (Groq URL, Groq bearer key, max_completion_tokens). Personal provider
     // and native engine paths keep their own request shape.
@@ -1533,7 +1532,6 @@ async function runToolAgent(
   ownerId = "",
   developerMode = false,
   githubToken: string | null = null,
-  groqModel?: string,
 ): Promise<string> {
   const enabledToolDefinitions = TOOL_DEFINITIONS.filter((definition) => {
     if (DEVELOPER_ONLY_TOOL_NAMES.has(definition.function.name) && !developerMode) return false;
@@ -1543,7 +1541,7 @@ async function runToolAgent(
   let current = [...messages];
   let totalCalls = 0;
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
-    const result = await completeText(apiKey, current, true, enabledToolDefinitions, undefined, signal, provider, fastMode, nativeEnv, groqModel);
+    const result = await completeText(apiKey, current, true, enabledToolDefinitions, undefined, signal, provider, fastMode, nativeEnv);
     current = result.messages;
     const assistant = current[current.length - 1];
     const calls = assistant.tool_calls ?? [];
@@ -1666,9 +1664,6 @@ function parseChatDeltas(event: string): {
 export interface FinalAnswerProviders {
   groq?: { apiKey: string; model: string };
   gemini?: { apiKey: string; model: string };
-  openRouter?: { apiKey: string };
-  /** False when the deployment has no OpenRouter key, so OpenRouter candidates are skipped. */
-  openRouterEnabled?: boolean;
   /** False when the deployment has no Groq key, so Groq fallback candidates are skipped. */
   groqFallbackEnabled?: boolean;
 }
@@ -1758,15 +1753,6 @@ async function requestFinalAnswerCandidate(
       groq.apiKey,
       context.messages,
       { stream: true, maxTokens: context.maxTokens, signal: context.signal, timeoutMs: 4_000, modelOverride: candidate.model, groq: true },
-    );
-  }
-  if (context.answerProviders) {
-    const openRouter = context.answerProviders.openRouter;
-    if (!openRouter) return jsonResponse({ error: "OpenRouter is not configured." }, 503);
-    return requestCompletion(
-      openRouter.apiKey,
-      context.messages,
-      { stream: true, maxTokens: context.maxTokens, signal: context.signal, timeoutMs: 8_000, modelOverride: candidate.model },
     );
   }
   return requestCompletion(
@@ -2003,20 +1989,10 @@ export async function handleAgenticAssistantRequest(request: Request, env: Agent
   // consecutive turns spread across the independent rate-limit buckets.
   const groqKey = nextGroqApiKey(env);
   const geminiKey = env.GEMINI_API_KEY?.trim() ?? "";
-  // Tool/multi-agent turns need a tool-capable provider. This deployment is
-  // Groq-only (Groq key pool + optional Gemini for ordinary chat), so use the
-  // configured Groq chat model first; OpenRouter stays only as a legacy
-  // fallback for deployments that still configure it without Groq. An explicit
-  // client provider always wins over both server-side routes.
-  const useGroqForToolMode = !provider && Boolean(groqKey) && validation.value.mode !== "single";
-  const toolGroqModel = useGroqForToolMode ? getGroqChatModel(env.GROQ_MODEL) : undefined;
-  const apiKey = provider ? suppliedProviderKey : useGroqForToolMode ? groqKey : openRouterKey;
   const apiKey = provider ? suppliedProviderKey : groqKey;
   if (!useNative && !apiKey && !groqKey && !geminiKey) {
     return jsonResponse({ code: "AI_NOT_CONFIGURED", error: "Configure at least one server-side AI provider (Groq or Gemini)." }, 503);
   }
-  if (!useNative && !apiKey && validation.value.mode !== "single") {
-    return jsonResponse({ code: "AI_NOT_CONFIGURED", error: "OpenRouter or Groq is required for tool and multi-agent modes." }, 503);
   if (!useNative && !apiKey && !groqKey && validation.value.mode !== "single") {
     // Planner/executor/reviewer and tool calling run on the Groq chain, so
     // those modes require a Groq key; ordinary chat can also use Gemini.
@@ -2027,8 +2003,6 @@ export async function handleAgenticAssistantRequest(request: Request, env: Agent
     : {
         ...(groqKey ? { groq: { apiKey: groqKey, model: getGroqChatModel(env.GROQ_MODEL) } } : {}),
         ...(geminiKey ? { gemini: { apiKey: geminiKey, model: getGeminiModel(env.GEMINI_MODEL) } } : {}),
-        ...(openRouterKey ? { openRouter: { apiKey: openRouterKey } } : {}),
-        openRouterEnabled: Boolean(openRouterKey),
         groqFallbackEnabled: Boolean(groqKey),
       };
 
@@ -2128,13 +2102,13 @@ export async function handleAgenticAssistantRequest(request: Request, env: Agent
           ];
           let planned: { content: string; messages: ChatMessage[] };
           try {
-            planned = await completeText(apiKey, plannerMessages, false, undefined, "json_object", requestSignal, provider, false, nativeEnv, toolGroqModel);
+            planned = await completeText(apiKey, plannerMessages, false, undefined, "json_object", requestSignal, provider, false, nativeEnv);
           } catch {
             // Provider/model may not support JSON mode; retry with an explicit JSON-only prompt.
             planned = await completeText(apiKey, [
               ...plannerMessages,
               { role: "system", content: "Fallback: return only valid JSON. Do not use Markdown fences." },
-            ], false, undefined, undefined, requestSignal, provider, false, nativeEnv, toolGroqModel);
+            ], false, undefined, undefined, requestSignal, provider, false, nativeEnv);
           }
           let structuredPlan = normalizeStructuredAgentPlan(planned.content);
           if (!structuredPlan) {
@@ -2143,7 +2117,7 @@ export async function handleAgenticAssistantRequest(request: Request, env: Agent
                 ...plannerMessages,
                 { role: "assistant", content: planned.content.slice(0, 3000) },
                 { role: "user", content: "Your previous plan was not valid structured JSON. Return a valid JSON object with goal, steps (1-8 task/success_criteria objects), and risks only." },
-              ], false, undefined, "json_object", requestSignal, provider, false, nativeEnv, toolGroqModel);
+              ], false, undefined, "json_object", requestSignal, provider, false, nativeEnv);
               structuredPlan = normalizeStructuredAgentPlan(repaired.content);
               send({ type: "recovery", reason: "invalid_structured_plan", recovered: Boolean(structuredPlan) });
             } catch {
@@ -2162,7 +2136,7 @@ export async function handleAgenticAssistantRequest(request: Request, env: Agent
             ...baseMessages.slice(1),
             ...(mode === "multi" && plan ? [{ role: "assistant" as const, content: "Plan:\n" + plan }] : []),
           ];
-          execution = await runToolAgent(apiKey, executorMessages, send, env, enabledPlugins, requestSignal, provider, mode === "tools", responseLanguage, nativeEnv, ownerId, developerMode, normalizeGithubTokenHeader(request.headers.get("x-github-token")), toolGroqModel);
+          execution = await runToolAgent(apiKey, executorMessages, send, env, enabledPlugins, requestSignal, provider, mode === "tools", responseLanguage, nativeEnv, ownerId, developerMode, normalizeGithubTokenHeader(request.headers.get("x-github-token")));
           send({ type: "agent", agent: "executor", status: "completed" });
         }
 
@@ -2171,7 +2145,7 @@ export async function handleAgenticAssistantRequest(request: Request, env: Agent
           const reviewed = await completeText(apiKey, [
             { role: "system", content: `You are Badboy Reviewer. Check the proposed answer for correctness, missing requirements, unsupported claims, and safety. Return concise review notes in ${responseLanguage} (${selectedLanguage}). Do not invent facts.` },
             { role: "user", content: "User request:\n" + message + "\n\nPlan:\n" + plan + "\n\nExecutor result:\n" + execution + "\n\nList any corrections needed." },
-          ], false, undefined, undefined, requestSignal, provider, false, nativeEnv, toolGroqModel);
+          ], false, undefined, undefined, requestSignal, provider, false, nativeEnv);
           review = reviewed.content.slice(0, 3000);
           send({ type: "agent", agent: "reviewer", status: "completed" });
         }
@@ -2193,11 +2167,6 @@ export async function handleAgenticAssistantRequest(request: Request, env: Agent
           requestSignal,
           provider,
           mode === "single" ? 1400 : mode === "tools" ? 1800 : 2400,
-          // Fast/quiet chat and Voice may use Groq → Gemini → OpenRouter.
-          // A Groq-only tool/multi-agent turn uses the same configured
-          // providers for its final answer; OpenRouter-only deployments keep
-          // their existing chain. Developer Mode (native) never uses it.
-          useNative ? undefined : mode === "single" || useGroqForToolMode ? answerProviders : undefined,
           // Server-managed fast/quiet chat, voice, tool and multi-agent
           // synthesis may use Groq → Gemini. Personal providers carry their
           // own answerProviders (undefined). Developer Mode (native engine)
