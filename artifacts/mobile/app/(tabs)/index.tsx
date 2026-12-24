@@ -1586,11 +1586,16 @@ export default function ChatScreen() {
     if (settings.voiceInputEnabled && settings.voiceProcessingConsent) return;
     clearPendingVoiceRetry();
     if (voiceCaptureStartingRef.current || transcriptionInFlightRef.current) {
-      // Invalidate queued starts that are waiting for transcription or a
-      // permission prompt so they cannot open the microphone after consent ends.
+      // Invalidate queued starts and any in-flight transcription so they cannot
+      // open the microphone, update the UI, or resume a session after consent ends.
       voiceSessionEpochRef.current += 1;
       voiceCaptureStartingRef.current = false;
       setVoiceSession(null);
+      // The cancelled transcription's stale finally block skips its own UI and
+      // audio cleanup, so release listening state and recording audio mode here.
+      // The epoch guard keeps that late completion from touching a newer session.
+      setListening(false);
+      void setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
     }
   }, [clearPendingVoiceRetry, setVoiceSession, settings.voiceInputEnabled, settings.voiceProcessingConsent]);
 

@@ -564,6 +564,117 @@ describe('ChatScreen UI', () => {
     }
   }, 15_000);
 
+  it('restarts live voice after consent is revoked during transcription and restored', async () => {
+    const originalOS = Platform.OS;
+    let resolveTranscription!: (value: string) => void;
+    const pendingTranscription = new Promise<string>((resolve) => {
+      resolveTranscription = resolve;
+    });
+    const recordingUri = 'file:///cache/voice-consent-transcription.m4a';
+    let assistant: ReturnType<typeof useAssistant> | undefined;
+    function CaptureAssistant() {
+      assistant = useAssistant();
+      return null;
+    }
+    (Platform as { OS: string }).OS = 'android';
+    try {
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(true);
+      jest.mocked(shouldUseNativeAndroidDictation).mockReturnValue(false);
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockResolvedValue({ granted: true } as never);
+      jest.mocked(transcribeRecordedAudio).mockReturnValue(pendingTranscription);
+      jest.mocked(updateVoiceRecordingLifecycle).mockReturnValue(true);
+      jest.mocked(isVoiceActivityFrame).mockReturnValue(true);
+      jest.mocked(updateVoiceActivityWindow).mockReturnValue({
+        frameCount: 3,
+        startedAt: Date.now() - 100,
+        confirmed: true,
+      });
+      mockAudioRecorder.uri = recordingUri;
+      mockAudioRecorder.record.mockClear();
+
+      const renderScreen = () => (
+        <AssistantMockProvider
+          initialSettings={{
+            voiceProcessingConsent: true,
+            voiceInputEnabled: true,
+            voiceOutputEnabled: true,
+          }}
+        >
+          <CaptureAssistant />
+          <ChatScreen />
+        </AssistantMockProvider>
+      );
+      const view = await render(renderScreen());
+      await fireEvent.press(screen.getByLabelText('লাইভ ভয়েস কথোপকথন শুরু করুন'));
+      await waitFor(() => expect(mockAudioRecorder.record).toHaveBeenCalledTimes(1));
+
+      mockAudioRecorderState = { metering: -20, isRecording: true };
+      await act(async () => view.rerender(renderScreen()));
+      jest.mocked(isVoiceActivityFrame).mockReturnValue(false);
+      jest.mocked(shouldStopVoiceRecordingForSilence).mockReturnValue(true);
+      mockAudioRecorderState = { metering: -60, isRecording: true };
+      await act(async () => view.rerender(renderScreen()));
+      await waitFor(() => expect(transcribeRecordedAudio).toHaveBeenCalledTimes(1));
+
+      jest.mocked(ExpoAudio.setAudioModeAsync).mockClear();
+      await act(async () => {
+        assistant!.updateSettings({ voiceProcessingConsent: false });
+        await Promise.resolve();
+      });
+      await waitFor(() =>
+        expect(ExpoAudio.setAudioModeAsync).toHaveBeenCalledWith({ allowsRecording: false }),
+      );
+
+      // The cancelled transcription finishes later; it must not update the UI,
+      // audio mode, or draft after the consent cancellation already handled it.
+      jest.mocked(ExpoAudio.setAudioModeAsync).mockClear();
+      await act(async () => {
+        resolveTranscription('বাতিল হওয়া কণ্ঠ');
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await waitFor(() =>
+        expect(FileSystem.deleteAsync).toHaveBeenCalledWith(recordingUri, { idempotent: true }),
+      );
+      await waitFor(() =>
+        expect(screen.getByLabelText('ভয়েস অন করুন')).toBeOnTheScreen(),
+      );
+      expect(ExpoAudio.setAudioModeAsync).not.toHaveBeenCalled();
+      expect(screen.getByTestId('chat-input').props.value).toBe('');
+
+      await act(async () => {
+        assistant!.updateSettings({ voiceProcessingConsent: true });
+        await Promise.resolve();
+      });
+      await fireEvent.press(screen.getByLabelText('লাইভ ভয়েস কথোপকথন শুরু করুন'));
+      await waitFor(() => expect(mockAudioRecorder.record).toHaveBeenCalledTimes(2));
+      expect(ExpoAudio.setAudioModeAsync).toHaveBeenLastCalledWith({
+        allowsRecording: true,
+        playsInSilentMode: true,
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+      expect(ExpoAudio.setAudioModeAsync).toHaveBeenLastCalledWith({
+        allowsRecording: true,
+        playsInSilentMode: true,
+      });
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+      jest.mocked(shouldContinueVoiceConversation).mockReset();
+      jest.mocked(shouldUseNativeAndroidDictation).mockReset();
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockReset().mockResolvedValue({ granted: false } as never);
+      jest.mocked(transcribeRecordedAudio).mockReset().mockResolvedValue('');
+      jest.mocked(updateVoiceRecordingLifecycle).mockReset();
+      jest.mocked(isVoiceActivityFrame).mockReset();
+      jest.mocked(updateVoiceActivityWindow).mockReset();
+      jest.mocked(shouldStopVoiceRecordingForSilence).mockReset();
+      mockAudioRecorderState = { metering: undefined, isRecording: false };
+      mockAudioRecorder.isRecording = false;
+      mockAudioRecorder.uri = null;
+    }
+  }, 15_000);
+
   it('deletes a wake follow-up clip if the session closes while the recorder is stopping', async () => {
     const originalOS = Platform.OS;
     let resolveRecorderStop!: () => void;
