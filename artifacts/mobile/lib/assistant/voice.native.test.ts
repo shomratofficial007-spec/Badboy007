@@ -15,6 +15,8 @@ let availableServices: string[] = [
 ];
 let defaultServicePackage = 'com.google.android.tts';
 let permissionGranted = true;
+let permissionCheckCount = 0;
+let permissionRequestCount = 0;
 let localeError: Error | null = null;
 let permissionError: Error | null = null;
 let voiceError: Error | null = null;
@@ -24,12 +26,14 @@ let nativeStopCount = 0;
 let stopEmitsError = false;
 let abortEmitsError = false;
 let hangStart = false;
+const wakePlaybackCalls: boolean[] = [];
 
 const nativeModule = {
   isRecognitionAvailable: () => true,
   getPermissionsAsync: async () => {
+    permissionCheckCount += 1;
     if (permissionError) throw permissionError;
-    return { status: permissionGranted ? 'granted' : 'denied' };
+    return { granted: permissionGranted, status: permissionGranted ? 'granted' : 'denied' };
   },
   getSupportedLocales: async (options?: { androidRecognitionServicePackage?: string }) => {
     const packageName = options?.androidRecognitionServicePackage;
@@ -40,7 +44,10 @@ const nativeModule = {
   },
   getSpeechRecognitionServices: () => availableServices,
   getDefaultRecognitionService: () => ({ packageName: defaultServicePackage }),
-  requestPermissionsAsync: async () => ({ granted: permissionGranted }),
+  requestPermissionsAsync: async () => {
+    permissionRequestCount += 1;
+    return { granted: permissionGranted, status: permissionGranted ? 'granted' : 'denied' };
+  },
   addListener: (event: string, listener: (payload: any) => void) => {
     listeners.set(event, listener);
     calls.push({ name: 'addListener', value: event });
@@ -85,6 +92,17 @@ mock.module('expo-speech', {
     stop: () => { nativeStopCount += 1; },
   },
 });
+mock.module('expo-modules-core', {
+  namedExports: {
+    requireNativeModule: (name: string) => {
+      if (name !== 'BadboyWakeWord') throw new Error(`Unexpected native module: ${name}`);
+      return {
+        isSupported: () => true,
+        setPlaybackActive: (active: boolean) => { wakePlaybackCalls.push(active); },
+      };
+    },
+  },
+});
 mock.module('./api', {
   namedExports: {
     requestSpeech: async () => { throw new Error('No verified cloud TTS voice for this locale.'); },
@@ -107,6 +125,8 @@ function reset() {
   ];
   defaultServicePackage = 'com.google.android.tts';
   permissionGranted = true;
+  permissionCheckCount = 0;
+  permissionRequestCount = 0;
   localeError = null;
   permissionError = null;
   voiceError = null;
@@ -116,6 +136,7 @@ function reset() {
   stopEmitsError = false;
   abortEmitsError = false;
   hangStart = false;
+  wakePlaybackCalls.length = 0;
 }
 function startCalls() {
   return calls.filter((call) => call.name === 'start');
@@ -133,11 +154,12 @@ async function flush() {
   await Promise.resolve();
 }
 
-test('native Android dictation selects a compatible locale, requests permission and streams results', async () => {
+test('native Android dictation reuses an existing permission grant without opening the permission dialog', async () => {
   reset();
   const voice = await voicePromise;
   assert.equal(voice.isDictationAvailable(), true);
   assert.equal(await voice.checkMicrophonePermission(), 'granted');
+  permissionCheckCount = 0;
   const transcripts: Array<[string, boolean]> = [];
   const errors: string[] = [];
   let done = 0;
@@ -148,6 +170,8 @@ test('native Android dictation selects a compatible locale, requests permission 
     onDone: () => { done += 1; },
   });
   await waitForStart(1);
+  assert.equal(permissionCheckCount, 1);
+  assert.equal(permissionRequestCount, 0);
   assert.deepEqual(calls.find((call) => call.name === 'start')?.value, {
     lang: 'bn',
     interimResults: true,
@@ -205,9 +229,29 @@ test('native dictation attempts the selected locale even when the provider list 
     onDone: () => { permissionDone += 1; },
   });
   await flush();
+  assert.equal(permissionCheckCount, 1);
+  assert.equal(permissionRequestCount, 1);
   assert.deepEqual(permissionErrors, ['permission-denied']);
   assert.equal(permissionDone, 1);
   assert.equal(calls.some((call) => call.name === 'start'), false);
+});
+
+test('native dictation falls back to the permission request when the permission check fails', async () => {
+  reset();
+  const voice = await voicePromise;
+  permissionError = new Error('permission check unavailable');
+  const errors: string[] = [];
+  const cancel = voice.dictateOnce({
+    lang: 'bn-BD',
+    onTranscript: () => {},
+    onError: (error) => errors.push(error ?? ''),
+  });
+  await waitForStart(1);
+  assert.equal(permissionCheckCount, 1);
+  assert.equal(permissionRequestCount, 1);
+  assert.deepEqual(errors, []);
+  assert.equal(startCalls().length, 1);
+  cancel();
 });
 
 test('native locale and permission provider failures fall back or report unsupported status', async () => {
@@ -560,6 +604,71 @@ test('a new utterance settles the previous one with onStopped before it starts',
   assert.deepEqual(events, ['first-stopped', 'second-done']);
 });
 
+test('native TTS suppresses wake-word playback detection and releases it on finish or stop', async () => {
+  reset();
+  const voice = await voicePromise;
+  const events: string[] = [];
+  assert.equal(voice.isSpeechActive(), false);
+  assert.equal(voice.speak('হ্যালো Badboy', 'bn-BD', {
+    onStopped: () => events.push('stopped'),
+  }), true);
+  await flush();
+  assert.equal(voice.isSpeechActive(), true);
+  assert.deepEqual(wakePlaybackCalls, [true]);
+
+  // Replacing an active utterance settles the old one (release) before the
+  // new utterance suppresses detection again.
+  assert.equal(voice.speak('আবার বলছি', 'bn-BD', {}), true);
+  await flush();
+  assert.equal(voice.isSpeechActive(), true);
+  assert.deepEqual(wakePlaybackCalls, [true, false, true]);
+
+  voice.stopSpeaking();
+  assert.equal(voice.isSpeechActive(), false);
+  assert.deepEqual(wakePlaybackCalls, [true, false, true, false]);
+  assert.deepEqual(events, ['stopped']);
+
+  // Stopping when nothing is playing must not emit extra suppression changes.
+  voice.stopSpeaking();
+  assert.deepEqual(wakePlaybackCalls, [true, false, true, false]);
+});
+
+test('finishing or failing native TTS releases wake-word suppression exactly once', async () => {
+  reset();
+  const voice = await voicePromise;
+  const errors: string[] = [];
+  assert.equal(voice.speak('শেষ বার্তা', 'bn-BD', {
+    onError: (error) => errors.push(String(error)),
+  }), true);
+  await flush();
+  assert.deepEqual(wakePlaybackCalls, [true]);
+  nativeTtsOptions.onDone();
+  assert.equal(voice.isSpeechActive(), false);
+  assert.deepEqual(wakePlaybackCalls, [true, false]);
+  // Late error callbacks from a settled run are ignored.
+  nativeTtsOptions.onError(new Error('late'));
+  assert.deepEqual(wakePlaybackCalls, [true, false]);
+  assert.deepEqual(errors, []);
+
+  reset();
+  assert.equal(voice.speak('ত্রুটি', 'bn-BD', {
+    onError: (error) => errors.push(String(error)),
+  }), true);
+  await flush();
+  nativeTtsOptions.onError(new Error('provider failed'));
+  assert.equal(voice.isSpeechActive(), false);
+  assert.deepEqual(wakePlaybackCalls, [true, false]);
+  assert.match(errors[0], /provider failed/);
+});
+
+test('blank native speech never toggles wake-word playback suppression', async () => {
+  reset();
+  const voice = await voicePromise;
+  voice.speak('   ', 'bn-BD', {});
+  assert.equal(voice.isSpeechActive(), false);
+  assert.deepEqual(wakePlaybackCalls, []);
+});
+
 test('native transcript selection prefers the highest-confidence Bengali alternative', async () => {
   reset();
   const voice = await voicePromise;
@@ -572,4 +681,123 @@ test('native transcript selection prefers the highest-confidence Bengali alterna
     { transcript: 'প্রথম বিকল্প' },
     { transcript: 'দ্বিতীয় বিকল্প' },
   ]), 'প্রথম বিকল্প');
+});
+
+test('stopped live conversation does not restart continuous recognition after an error or end', async () => {
+  reset();
+  const voice = await voicePromise;
+  let active = true;
+  const errors: string[] = [];
+  let done = 0;
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const cancel = voice.dictateOnce({
+      lang: 'bn-BD',
+      continuous: true,
+      shouldContinue: () => active,
+      onTranscript: () => {},
+      onError: (error) => errors.push(error ?? ''),
+      onDone: () => { done += 1; },
+    });
+    for (let attempt = 0; attempt < 20 && startCalls().length === 0; attempt += 1) {
+      await flush();
+    }
+    assert.equal(startCalls().length, 1);
+
+    // Session inactive before the provider error arrives: no restart.
+    active = false;
+    listeners.get('error')?.({ error: 'no-speech' });
+    mock.timers.tick(500);
+    await flush();
+    assert.equal(startCalls().length, 1);
+    assert.deepEqual(errors, []);
+    assert.equal(done, 1);
+    cancel();
+  } finally {
+    mock.timers.reset();
+  }
+
+  reset();
+  let activeSecond = true;
+  let doneSecond = 0;
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const cancel = voice.dictateOnce({
+      lang: 'bn-BD',
+      continuous: true,
+      shouldContinue: () => activeSecond,
+      onTranscript: () => {},
+      onError: () => {},
+      onDone: () => { doneSecond += 1; },
+    });
+    for (let attempt = 0; attempt < 20 && startCalls().length === 0; attempt += 1) {
+      await flush();
+    }
+    // End schedules a restart, but Stop happens before the 350ms timer fires.
+    listeners.get('end')?.();
+    activeSecond = false;
+    mock.timers.tick(350);
+    await flush();
+    assert.equal(startCalls().length, 1);
+    assert.equal(doneSecond, 1);
+    cancel();
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('live continuous recognition still restarts while the session remains active', async () => {
+  reset();
+  const voice = await voicePromise;
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const cancel = voice.dictateOnce({
+      lang: 'bn-BD',
+      continuous: true,
+      shouldContinue: () => true,
+      onTranscript: () => {},
+      onError: () => {},
+    });
+    for (let attempt = 0; attempt < 20 && startCalls().length === 0; attempt += 1) {
+      await flush();
+    }
+    assert.equal(startCalls().length, 1);
+    listeners.get('error')?.({ error: 'no-speech' });
+    mock.timers.tick(350);
+    await flush();
+    assert.equal(startCalls().length, 2);
+    cancel();
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('a stopped session cancels a pending provider fallback retry', async () => {
+  reset();
+  const voice = await voicePromise;
+  let active = true;
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const cancel = voice.dictateOnce({
+      lang: 'bn-BD',
+      shouldContinue: () => active,
+      onTranscript: () => {},
+      onError: () => {},
+    });
+    for (let attempt = 0; attempt < 20 && startCalls().length === 0; attempt += 1) {
+      await flush();
+    }
+    assert.equal(startCalls().length, 1);
+    supportedLocales = ['en-US', 'bn'];
+    localesByPackage['com.google.android.as'] = { locales: ['bn-BD'], installedLocales: [] };
+    // First locale error schedules a 300ms provider retry; Stop lands first.
+    listeners.get('error')?.({ error: 'language-not-supported' });
+    active = false;
+    mock.timers.tick(400);
+    await flush();
+    assert.equal(startCalls().length, 1);
+    cancel();
+  } finally {
+    mock.timers.reset();
+  }
 });

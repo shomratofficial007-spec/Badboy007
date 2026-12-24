@@ -43,6 +43,20 @@ class WakeWordFiltersTest {
   }
 
   @Test
+  fun resetClearsFilterHistoryBeforeWakeDetectionResumes() {
+    val input = testTone(64)
+    val chain = WakeWordFilters.create(sampleRate)
+    runChain(chain, input)
+    chain.forEach(Biquad::reset)
+
+    val resetOutput = runChain(chain, input)
+    val freshOutput = runChain(WakeWordFilters.create(sampleRate), input)
+    for (i in input.indices) {
+      assertEquals(freshOutput[i], resetOutput[i], 0.0f)
+    }
+  }
+
+  @Test
   fun voiceBandGateKeepsTheTestToneAboveTheGateAfterRestarts() {
     // A single chain leaves the 100 Hz tone near 0.42 of its input energy.
     // Before the fix the service's shared list accumulated 7 filters per

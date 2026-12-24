@@ -3,10 +3,9 @@ import { mock, test } from 'node:test';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const currentWorkingDirectory = process.cwd().endsWith('/')
-  ? process.cwd().slice(0, -1)
-  : process.cwd();
-const mobileRoot = currentWorkingDirectory.endsWith('/artifacts/mobile')
+const currentWorkingDirectory = resolve(process.cwd());
+const normalizedWorkingDirectory = currentWorkingDirectory.replace(/\\/g, '/');
+const mobileRoot = normalizedWorkingDirectory.endsWith('/artifacts/mobile')
   ? currentWorkingDirectory
   : resolve(currentWorkingDirectory, 'artifacts/mobile');
 const mobileModule = (path: string) => pathToFileURL(resolve(mobileRoot, path)).href;

@@ -8,11 +8,18 @@ import kotlin.math.sin
  * Biquad filter used by the offline wake-word front-end. Instances are
  * stateful, so every detection run must get a fresh chain.
  */
-internal class Biquad(val b0: Double, val b1: Double, val b2: Double, val a1: Double, val a2: Double) {
+class Biquad(val b0: Double, val b1: Double, val b2: Double, val a1: Double, val a2: Double) {
   private var x1 = 0.0
   private var x2 = 0.0
   private var y1 = 0.0
   private var y2 = 0.0
+  fun reset() {
+    x1 = 0.0
+    x2 = 0.0
+    y1 = 0.0
+    y2 = 0.0
+  }
+
   fun run(f: Float): Float {
     val x = f.toDouble()
     val y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
@@ -56,7 +63,7 @@ internal class Biquad(val b0: Double, val b1: Double, val b2: Double, val a1: Do
  * seven filters again after each wake stop/start cycle and attenuated the
  * voice band until frames were dropped before reaching the model.
  */
-internal object WakeWordFilters {
+object WakeWordFilters {
   private val HIGH_PASS_CUTOFFS = listOf(0.5098, 0.6013, 0.8999, 2.5629)
 
   fun create(sampleRate: Double): List<Biquad> {

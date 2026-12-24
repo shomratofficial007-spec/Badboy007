@@ -246,13 +246,19 @@ class BadboyWakeWordService : Service() {
    running=true
    BadboyWakeWordBridge.update("listening",true)
    val pcm=ShortArray(hop)
+   var detectionSuppressed=false
    while(running && !stopRequested){val n=rec.read(pcm,0,hop,AudioRecord.READ_BLOCKING);if(n<=0)error("AudioRecord read failed: $n")
+    // Keep draining AudioRecord while Badboy speaks so its buffer cannot hold
+    // stale echo, but never feed playback audio into the wake-word model.
+    val suppress=BadboyWakeWordBridge.playbackGate.isSuppressed()
+    if(suppress!=detectionSuppressed){detectionSuppressed=suppress;resetDetector(filters)}
+    if(suppress)continue
     var inputEnergy=0.0;var voiceBandEnergy=0.0
     for(i in 0 until n){var v=pcm[i]/32768f;inputEnergy+=v.toDouble()*v;filters.forEach{v=it.run(v)};voiceBandEnergy+=v.toDouble()*v;ring[pos]=v;pos=(pos+1)%size}
     filled=min(size,filled+n)
     val voiceBandFraction=voiceBandEnergy/inputEnergy.coerceAtLeast(1e-12)
     if(voiceBandFraction<0.15){streak=0;continue}
-    if(filled==size)infer()
+    if(filled==size)infer(filters)
    }
   }catch(e:Exception){
    if(!stopRequested){
@@ -263,7 +269,12 @@ class BadboyWakeWordService : Service() {
   }
   finally{running=false;try{audio?.stop()}catch(_:Exception){};audio?.release();audio=null;releaseAudioEffects();model?.close();model=null}
  }
- private fun infer(){
+ private fun resetDetector(filters: List<Biquad>){
+  ring.fill(0f);pos=0;filled=0;last=0L;streak=0;ema=0.0
+  filters.forEach{it.reset()}
+ }
+ private fun infer(filters: List<Biquad>){
+  if(BadboyWakeWordBridge.playbackGate.isSuppressed()){resetDetector(filters);return}
   val x=FloatArray(size);var peak=0f;var energy=0.0
   for(i in 0 until size){val v=ring[(pos+i)%size];x[i]=v;peak=max(peak,abs(v));energy+=v.toDouble()*v}
   if(20*log10(sqrt(energy/size).coerceAtLeast(1e-10)) < -55 || peak<1e-5f){streak=0;return}

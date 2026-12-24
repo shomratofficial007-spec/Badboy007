@@ -24,6 +24,7 @@ type NativeWakeWordModule = {
   start(options?: { threshold?: number }): Promise<WakeWordStatus>;
   stop(): Promise<WakeWordStatus>;
   clearUserStoppedWake?(): Promise<WakeWordStatus>;
+  setPlaybackActive?(active: boolean): void;
 };
 type NativeWakeWordEventMap = {
   onWakeWordDetected(event: WakeWordEvent): void;
@@ -106,6 +107,21 @@ export function createWakeWordBridge(dependencies: WakeWordBridgeDependencies) {
       if (!native?.clearUserStoppedWake) return false;
       await native.clearUserStoppedWake();
       return true;
+    },
+
+    /**
+     * Tells the native wake detector that Badboy TTS is playing so it ignores
+     * its own echo until playback ends (plus its short re-arm cooldown).
+     * Safe no-op on unsupported platforms, older native builds and tests.
+     */
+    setWakeWordPlaybackActive(active: boolean): void {
+      try {
+        const native = nativeModule();
+        if (!native || native.isSupported?.() === false) return;
+        native.setPlaybackActive?.(Boolean(active));
+      } catch {
+        // The wake-word module is optional; playback must never fail because of it.
+      }
     },
 
     subscribeToWakeWordStatus(listener: (status: WakeWordStatus) => void): Subscription {
@@ -210,5 +226,6 @@ export const getOfflineWakeWordStatus = bridge.getOfflineWakeWordStatus;
 export const startOfflineWakeWord = bridge.startOfflineWakeWord;
 export const stopOfflineWakeWord = bridge.stopOfflineWakeWord;
 export const clearOfflineWakeWordUserStop = bridge.clearOfflineWakeWordUserStop;
+export const setWakeWordPlaybackActive = bridge.setWakeWordPlaybackActive;
 export const subscribeToWakeWordStatus = bridge.subscribeToWakeWordStatus;
 export const subscribeToWakeWord = bridge.subscribeToWakeWord;

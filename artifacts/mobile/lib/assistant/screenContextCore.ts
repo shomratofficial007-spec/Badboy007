@@ -1,6 +1,7 @@
 const EMAIL_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
-const CARD_NUMBER_PATTERN = /\b(?:\d[ -]?){13,19}\b/g;
-const PHONE_OR_ACCOUNT_PATTERN = /\+?\d(?:[\s().-]{0,4}\d){9,}/g;
+// One pass for 10+ digit identifiers so phone-like numbers never get
+// mislabeled as cards just because they fall in the 13-19 digit card range.
+const CARD_LIKE_SPAN_PATTERN = /^[\d -]+$/;
 const OTP_PATTERN = /\b(OTP|one[- ]time code|verification code|security code|2FA code)(?:\s*[:=]\s*|\s+)\d{4,8}\b/gi;
 const CVV_PATTERN = /\b(cvv|cvc|card security code)\s*[:=]\s*\d{3,4}\b/gi;
 const ACCOUNT_PATTERN = /\b(account number|bank account|routing number|national id|ssn)\s*[:=]\s*[A-Z0-9 -]{6,34}\b/gi;
@@ -13,6 +14,69 @@ const URL_SECRET_PATTERN = /([?&](?:access_token|api_key|token|key|secret|passwo
 const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
 const SECRET_TOKEN_PATTERN = /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|cf_[A-Za-z0-9_-]{20,}|sbp_[A-Za-z0-9_-]{20,}|\d{8,10}:[A-Za-z0-9_-]{30,})\b/g;
 const ISO_DATE_PATTERN = /\b\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?\b/g;
+
+function isCardNumber(span: string): boolean {
+  if (!CARD_LIKE_SPAN_PATTERN.test(span)) return false;
+  const digits = span.replace(/\D/g, '');
+  if (digits.length < 13 || digits.length > 19) return false;
+  // A 13-digit number that is also a phone number must stay labeled as phone.
+  // Bangladesh E.164 numbers are exactly 13 digits (880 + 10 digits).
+  return !(digits.length === 13 && digits.startsWith('880'));
+}
+
+function redactPhoneAndCardNumbers(value: string): string {
+  const output: string[] = [];
+  let index = 0;
+  while (index < value.length) {
+    if (value[index] !== '+' && !/\d/.test(value[index])) {
+      output.push(value[index]);
+      index += 1;
+      continue;
+    }
+
+    let end = index;
+    if (value[index] === '+') {
+      end += 1;
+      if (end >= value.length || !/\d/.test(value[end])) {
+        output.push(value[index]);
+        index += 1;
+        continue;
+      }
+    }
+
+    let digits = 0;
+    while (end < value.length) {
+      if (!/\d/.test(value[end])) break;
+      digits += 1;
+      end += 1;
+    }
+
+    while (end < value.length && digits > 0) {
+      const separatorStart = end;
+      while (end < value.length && end - separatorStart < 4 && /[\s().-]/.test(value[end])) {
+        end += 1;
+      }
+      if (end === separatorStart || end >= value.length || !/\d/.test(value[end])) {
+        end = separatorStart;
+        break;
+      }
+      while (end < value.length && /\d/.test(value[end])) {
+        digits += 1;
+        end += 1;
+      }
+    }
+
+    if (digits >= 10) {
+      const span = value.slice(index, end);
+      output.push(isCardNumber(span) ? '[card number]' : '[phone/account number]');
+      index = end;
+    } else {
+      output.push(value[index]);
+      index += 1;
+    }
+  }
+  return output.join('');
+}
 
 export function redactSensitiveScreenText(value: string): string {
   if (typeof value !== 'string') return '';
@@ -33,10 +97,12 @@ export function redactSensitiveScreenText(value: string): string {
     .replace(COOKIE_PATTERN, '$1[redacted]')
     .replace(URL_SECRET_PATTERN, '$1[redacted]')
     .replace(JWT_PATTERN, '[token]')
-    .replace(SECRET_TOKEN_PATTERN, '[secret token]')
-    .replace(CARD_NUMBER_PATTERN, '[card number]')
-    .replace(PHONE_OR_ACCOUNT_PATTERN, '[phone/account number]');
-  return redacted.replace(/__BADBOY_DATE_(\d+)__/g, (_placeholder, index: string) => preservedDates[Number(index)] ?? '');
+    .replace(SECRET_TOKEN_PATTERN, '[secret token]');
+  const withPhoneAndCardRedaction = redactPhoneAndCardNumbers(redacted);
+  return withPhoneAndCardRedaction.replace(
+    /__BADBOY_DATE_(\d+)__/g,
+    (_placeholder, index: string) => preservedDates[Number(index)] ?? '',
+  );
 }
 
 export const SCREEN_CONTEXT_PROMPT_PREFIX =

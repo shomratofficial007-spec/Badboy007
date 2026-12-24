@@ -30,6 +30,25 @@ test('redacts emails, phone/account numbers, card numbers and contextual OTP cod
   ].join('\n'));
 });
 
+test('labels 13-digit Bangla phone numbers as phone/account while keeping cards as card numbers', () => {
+  const result = normalizeVisibleScreenText([
+    'Phone BD: +8801712345678',
+    'Phone BD plain: 8801712345678',
+    'Phone US: +1 (415) 555-2671',
+    'Card spaced: 4111 1111 1111 1111',
+    'Card plain: 4111111111111111',
+    'Card 13-digit: 4222222222222',
+  ].join('\n'));
+  assert.equal(result, [
+    'Phone BD: [phone/account number]',
+    'Phone BD plain: [phone/account number]',
+    'Phone US: [phone/account number]',
+    'Card spaced: [card number]',
+    'Card plain: [card number]',
+    'Card 13-digit: [card number]',
+  ].join('\n'));
+});
+
 test('redacts credentials, authorization headers, cookies, JWTs and URL secrets', () => {
   const result = redactSensitiveScreenText([
     'Password: hunter2',
@@ -57,6 +76,13 @@ test('preserves dates and ordinary text while redacting long numeric identifiers
   const result = normalizeVisibleScreenText('Meeting: 2026-11-20 04:30\nReference: 123456789012');
   assert.match(result, /Meeting: 2026-11-20 04:30/);
   assert.match(result, /Reference: \[phone\/account number\]/);
+});
+
+test('phone/card redaction handles separator-heavy input without catastrophic matching', () => {
+  const separatorHeavy = `Number: 1234567890${' -'.repeat(2_500)} tail`;
+  const result = redactSensitiveScreenText(separatorHeavy);
+  assert.doesNotMatch(result, /1234567890/);
+  assert.match(result, /\[phone\/account number\]/);
 });
 
 test('removes control characters and bounds screen context', () => {

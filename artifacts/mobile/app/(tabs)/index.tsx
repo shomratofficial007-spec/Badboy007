@@ -50,6 +50,7 @@ import {
   getVoiceErrorMessage,
   getVoiceLanguageLabel,
   isDictationAvailable,
+  isSpeechActive,
   speak,
   stopSpeaking,
   shouldFallbackToRecordedDictation,
@@ -216,6 +217,7 @@ export default function ChatScreen() {
   const audioRecorderState = useAudioRecorderState(audioRecorder, 250);
   const audioRecordingStartedRef = useRef(false);
   const transcriptionInFlightRef = useRef(false);
+  const voiceTurnFinalizationRef = useRef<Promise<void> | null>(null);
   const voiceTurnFinalizingRef = useRef(false);
   const voiceCaptureStartingRef = useRef(false);
   // Set when native Android dictation cannot serve this device/locale; the next
@@ -232,6 +234,12 @@ export default function ChatScreen() {
   const voiceActivityWindowStartedAtRef = useRef(0);
   const voiceSessionActiveRef = useRef(false);
   const voiceSessionModeRef = useRef<'wake' | 'manual' | 'live' | null>(null);
+  // Monotonic session token. Every explicit stop and every new session bumps
+  // it; delayed recognition callbacks/timers compare it before mutating state
+  // or reopening the microphone.
+  const voiceSessionEpochRef = useRef(0);
+  const voiceCaptureAllowedRef = useRef(settings.voiceInputEnabled && settings.voiceProcessingConsent);
+  voiceCaptureAllowedRef.current = settings.voiceInputEnabled && settings.voiceProcessingConsent;
   const suppressAutoSpeakForNextReplyRef = useRef(false);
   const wakeFollowupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wakeFollowupTokenRef = useRef(0);
@@ -454,6 +462,13 @@ export default function ChatScreen() {
     setSpeakingMessageId(owner);
   }, []);
 
+  const stopCurrentSpeechPlayback = useCallback(() => {
+    stopSpeaking();
+    speakingOwnerRef.current = null;
+    setSpeakingMessageId(null);
+    setSpeakingText('');
+  }, []);
+
   const speakVoiceReply = useCallback(async (text: string, voiceSessionAtEntry = false) => {
     // A voice turn can lose its active flag while the reply streams (user
     // stop / session-end cleanup sets it false). The entry capture keeps
@@ -567,6 +582,7 @@ export default function ChatScreen() {
       });
 
       if (outcome.status === 'listening') {
+        if (voiceSessionModeRef.current !== null) return;
         voiceSessionActiveRef.current = false;
         setWakeWordReady(true);
         setWakeDetected(false);
@@ -580,6 +596,9 @@ export default function ChatScreen() {
         // its state or let this old retry continue.
         return;
       }
+      // A voice session that started while retries were in flight owns the
+      // active flag now; never clear it behind that session.
+      if (voiceSessionModeRef.current !== null) return;
       if (outcome.status === 'cancelled') {
         voiceSessionActiveRef.current = false;
         setWakeWordReady(false);
@@ -620,6 +639,12 @@ export default function ChatScreen() {
   }, []);
 
   const setVoiceSession = useCallback((mode: 'wake' | 'manual' | 'live' | null) => {
+    const previousMode = voiceSessionModeRef.current;
+    // Starting a session (or switching wake -> live) invalidates callbacks and
+    // timers from the previous ownership generation. Natural onDone/session-end
+    // paths keep the epoch so the same native callback pair (done -> error)
+    // can still complete its fallback handling.
+    if (mode !== null && previousMode !== mode) voiceSessionEpochRef.current += 1;
     voiceSessionModeRef.current = mode;
     setVoiceSessionMode(mode);
     if (mode !== null) setVoiceStandbyOffline(false);
@@ -681,7 +706,21 @@ export default function ChatScreen() {
   }, []);
 
   const startVoiceCapture = useCallback(async (mode: 'wake' | 'manual' | 'live') => {
+    // Every delayed continuation below belongs to this session token. An
+    // explicit stop (or a newer session) bumps it, so a permission prompt,
+    // recorder preparation or recognizer retry that finishes late cannot open
+    // the microphone or overwrite the newer session's state.
+    const sessionEpoch = voiceSessionEpochRef.current;
+    const isSessionCurrent = () => (
+      voiceSessionEpochRef.current === sessionEpoch
+      && voiceSessionModeRef.current === mode
+      && voiceCaptureAllowedRef.current
+    );
     const forceRecorded = forceRecordedVoiceRef.current;
+    if (!voiceCaptureAllowedRef.current) {
+      forceRecordedVoiceRef.current = false;
+      return;
+    }
     // A native-recognition failure can end the original session while the
     // wake listener is re-armed. The forced recorded fallback is allowed to
     // continue that same session, but only if the user has not stopped it.
@@ -693,6 +732,12 @@ export default function ChatScreen() {
     }
     forceRecordedVoiceRef.current = false;
     if (forceRecorded) voiceSessionActiveRef.current = true;
+    if (transcriptionInFlightRef.current) {
+      const pendingVoiceTurn = voiceTurnFinalizationRef.current;
+      if (!pendingVoiceTurn) return;
+      await pendingVoiceTurn;
+      if (!isSessionCurrent()) return;
+    }
     if (
       voiceCaptureStartingRef.current ||
       transcriptionInFlightRef.current ||
@@ -710,11 +755,23 @@ export default function ChatScreen() {
       // (reported on device, 2026-12-14). Now recording can start the
       // instant the wake AudioRecord releases.
       const permissionGranted = await ensureVoiceMicrophonePermission();
+      if (!isSessionCurrent()) return;
       if (!permissionGranted) throw new Error(getVoiceErrorMessage('permission_denied'));
+      // Live capture takes over the audio session/microphone. Stop any ongoing
+      // reply playback only after permission is granted and this session is
+      // still current, so denying permission leaves the reply playing.
+      if (mode === 'live') stopCurrentSpeechPlayback();
       const useNativeDictation = !forceRecorded && shouldUseNativeAndroidDictation(Platform.OS, selectedLang, isDictationAvailable());
       if (!useNativeDictation) {
         await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
         await audioRecorder.prepareToRecordAsync();
+      }
+      if (!isSessionCurrent()) {
+        // Only release the audio session when no newer session owns it.
+        if (voiceSessionModeRef.current === null) {
+          await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
+        }
+        return;
       }
       if (mode !== 'wake' || forceRecorded) {
         // The offline wake listener owns an AudioRecord; stop it before the
@@ -723,6 +780,12 @@ export default function ChatScreen() {
         // A wake-triggered turn that fell back from native dictation also needs
         // this stop because onDone may have re-armed the wake listener.
         await wakeWordLifecycle.enqueueStop().catch(() => undefined);
+      }
+      if (!isSessionCurrent()) {
+        if (voiceSessionModeRef.current === null) {
+          await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
+        }
+        return;
       }
       // Any new capture replaces an older failed recording kept for retry.
       clearPendingVoiceRetry();
@@ -737,8 +800,12 @@ export default function ChatScreen() {
         stopDictationRef.current = dictateOnce({
           lang: selectedLang,
           continuous: mode === 'live',
+          // Native continuous mode restarts itself after silence/provider ends;
+          // never let that timer outlive an explicit Stop.
+          shouldContinue: () => voiceSessionEpochRef.current === sessionEpoch,
           onConfidence: (confidence) => { voiceConfidenceRef.current = confidence; },
           onTranscript: (transcript, isFinal) => {
+            if (voiceSessionEpochRef.current !== sessionEpoch) return;
             const cleanTranscript = transcript.trim().slice(0, 4000);
             if (!cleanTranscript) return;
             setLiveTranscript(cleanTranscript);
@@ -756,6 +823,7 @@ export default function ChatScreen() {
             // preventing overlapping recognizers and assistant-audio feedback.
             if (activeMode === 'live') stopDictationRef.current?.();
             void resolveVoiceSubmission(() => sendMessageRef.current(cleanTranscript)).then((result) => {
+              if (voiceSessionEpochRef.current !== sessionEpoch) return;
               if (result.status === 'sent') return;
               // sendMessage clears the composer before its network path; restore the
               // transcript when it declines or fails so the user can retry/edit it.
@@ -776,6 +844,7 @@ export default function ChatScreen() {
                 });
               }
             }).catch((cause) => {
+              if (voiceSessionEpochRef.current !== sessionEpoch) return;
               // Keep unexpected recovery/callback failures from becoming an unhandled rejection.
               voiceTranscriptSubmittedRef.current = false;
               setDraft((current) => current.trim() ? current : cleanTranscript);
@@ -790,16 +859,20 @@ export default function ChatScreen() {
             });
           },
           onError: (errorType) => {
+            // An explicit stop/newer session invalidates this recognizer.
+            if (voiceSessionEpochRef.current !== sessionEpoch) return;
             if (shouldFallbackToRecordedDictation(errorType)) {
               // Native Android dictation cannot handle this locale/service on
               // this device. Restore the active session and reuse the recorded
               // cloud path so the user gets a transcript instead of an error.
               forceRecordedVoiceRef.current = true;
               setVoiceSession(mode);
+              const retryEpoch = voiceSessionEpochRef.current;
               setError(null);
               if (forceRecordedRetryTimerRef.current) clearTimeout(forceRecordedRetryTimerRef.current);
               forceRecordedRetryTimerRef.current = setTimeout(() => {
                 forceRecordedRetryTimerRef.current = null;
+                if (voiceSessionEpochRef.current !== retryEpoch || voiceSessionModeRef.current !== mode) return;
                 void startVoiceCapture(mode);
               }, 400);
               return;
@@ -817,6 +890,9 @@ export default function ChatScreen() {
             });
           },
           onDone: () => {
+            // Late completion from a session the user already stopped must not
+            // clear the newer session's listener ref or re-arm wake behind it.
+            if (voiceSessionEpochRef.current !== sessionEpoch) return;
             setListening(false);
             stopDictationRef.current = null;
             setLiveTranscript('');
@@ -845,6 +921,7 @@ export default function ChatScreen() {
         const token = wakeFollowupTokenRef.current;
         wakeFollowupTimerRef.current = setTimeout(() => {
           if (token !== wakeFollowupTokenRef.current) return;
+          if (voiceSessionEpochRef.current !== sessionEpoch) return;
           if (voiceSessionModeRef.current !== 'wake' || !shouldExpireWakeWordFollowup(mode, speechDetectedRef.current) || !audioRecordingStartedRef.current) return;
           wakeFollowupTimerRef.current = null;
           audioRecordingStartedRef.current = false;
@@ -852,6 +929,7 @@ export default function ChatScreen() {
             try {
               await audioRecorder.stop();
             } catch (cause) {
+              if (voiceSessionEpochRef.current !== sessionEpoch) return;
               setError(cause instanceof Error ? cause.message : 'মাইক্রোফোন বন্ধ করা যায়নি।');
               setListening(false);
               setVoiceSession(null);
@@ -860,6 +938,11 @@ export default function ChatScreen() {
             const recordingUri = audioRecorder.uri;
             if (recordingUri) {
               await FileSystem.deleteAsync(recordingUri, { idempotent: true }).catch(() => undefined);
+            }
+            if (voiceSessionEpochRef.current !== sessionEpoch || voiceSessionModeRef.current !== 'wake') {
+              // The user stopped/replaced this session while the recorder was
+              // closing; its stop path owns the UI and audio-mode cleanup.
+              return;
             }
             setListening(false);
             await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
@@ -871,6 +954,11 @@ export default function ChatScreen() {
       }
     } catch (cause) {
       audioRecordingStartedRef.current = false;
+      if (voiceSessionEpochRef.current !== sessionEpoch || voiceSessionModeRef.current !== mode) {
+        // The user stopped while permission/recorder startup was pending; the
+        // stop path already restored audio mode and wake standby.
+        return;
+      }
       setListening(false);
       await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
       setError(cause instanceof Error ? cause.message : 'মাইক্রোফোন চালু করা যায়নি।');
@@ -878,9 +966,11 @@ export default function ChatScreen() {
       voiceSessionActiveRef.current = true;
       await resumeWakeWord();
     } finally {
-      voiceCaptureStartingRef.current = false;
+      // Do not clear a newer session's start lock when this stale invocation
+      // finishes after the user stopped and immediately restarted voice.
+      if (voiceSessionEpochRef.current === sessionEpoch) voiceCaptureStartingRef.current = false;
     }
-  }, [audioRecorder, clearPendingVoiceRetry, clearWakeFollowupTimer, ensureVoiceMicrophonePermission, resumeWakeWord, selectedLang, settings.autoSubmitVoice, setVoiceSession, wakeWordLifecycle]);
+  }, [audioRecorder, clearPendingVoiceRetry, clearWakeFollowupTimer, ensureVoiceMicrophonePermission, resumeWakeWord, selectedLang, settings.autoSubmitVoice, setVoiceSession, stopCurrentSpeechPlayback, wakeWordLifecycle]);
 
   const pickChatAttachment = useCallback(async () => {
     if (attachmentBusy || (pendingAttachments?.length ?? 0) >= 4) return;
@@ -1256,6 +1346,12 @@ export default function ChatScreen() {
 
   const finishRecordedVoice = useCallback(async () => {
     if (!audioRecordingStartedRef.current || transcriptionInFlightRef.current) return;
+    let resolveVoiceTurnFinalization = () => {};
+    const voiceTurnFinalization = new Promise<void>((resolve) => {
+      resolveVoiceTurnFinalization = resolve;
+    });
+    voiceTurnFinalizationRef.current = voiceTurnFinalization;
+    const sessionEpoch = voiceSessionEpochRef.current;
     transcriptionInFlightRef.current = true;
     voiceTurnFinalizingRef.current = true;
     audioRecordingStartedRef.current = false;
@@ -1268,6 +1364,9 @@ export default function ChatScreen() {
       if (audioRecorder.isRecording) await audioRecorder.stop();
       recordingUri = audioRecorder.uri;
       if (!recordingUri) throw new Error('অডিও রেকর্ডিং সম্পূর্ণ হয়নি। আবার চেষ্টা করুন।');
+      // The user stopped (or a newer session started) while the recorder was
+      // closing; discard this turn instead of transcribing it into their draft.
+      if (voiceSessionEpochRef.current !== sessionEpoch) return;
       if (!speechDetectedRef.current && voiceSessionModeRef.current !== null) throw new Error('পর্যাপ্ত স্পষ্ট কণ্ঠ শনাক্ত হয়নি। মাইক্রোফোনের কাছে থেকে আবার বলুন।');
 
       if (!settings.voiceInputEnabled) {
@@ -1290,6 +1389,9 @@ export default function ChatScreen() {
         throw cause;
       }
       if (!transcript.trim()) throw new Error('কোনো কথা শনাক্ত করা যায়নি। আবার চেষ্টা করুন।');
+      // A stop during the network transcription must not overwrite the
+      // composer or auto-submit the stale transcript.
+      if (voiceSessionEpochRef.current !== sessionEpoch) return;
       await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
       setListening(false);
       setDraft(transcript);
@@ -1297,6 +1399,12 @@ export default function ChatScreen() {
         turnSubmitted = await sendMessage(transcript);
       }
     } catch (cause) {
+      // Stopped while the provider was working: keep the newer session's
+      // error/draft state untouched and let finally discard the recording.
+      if (voiceSessionEpochRef.current !== sessionEpoch) {
+        keepRecordingForRetry = false;
+        return;
+      }
       const message =
         cause instanceof Error
           ? cause.message
@@ -1309,33 +1417,45 @@ export default function ChatScreen() {
         setError(message);
       }
     } finally {
-      if (recordingUri) {
-        if (keepRecordingForRetry) {
-          retainVoiceRecordingForRetry(recordingUri);
-        } else {
-          await FileSystem.deleteAsync(recordingUri, { idempotent: true }).catch(() => undefined);
+      try {
+        if (recordingUri) {
+          if (keepRecordingForRetry) {
+            retainVoiceRecordingForRetry(recordingUri);
+          } else {
+            await FileSystem.deleteAsync(recordingUri, { idempotent: true }).catch(() => undefined);
+          }
         }
-      }
-      await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
-      setListening(false);
-      setTranscribing(false);
-      transcriptionInFlightRef.current = false;
-      voiceTurnFinalizingRef.current = false;
-      const activeMode = voiceSessionModeRef.current;
-      if (
-        turnSubmitted &&
-        activeMode &&
-        voiceSessionActiveRef.current &&
-        shouldContinueVoiceSession(activeMode, settings.autoSubmitVoice)
-      ) {
-        await startVoiceCapture(activeMode);
-      } else {
-        if (activeMode) setVoiceSession(null);
-        // A completed turn that was not submitted (auto-submit off, busy, or a
-        // transcription failure) must not leave the microphone open and overwrite
-        // the draft. Return to wake-word standby instead.
-        voiceSessionActiveRef.current = true;
-        await resumeWakeWord();
+        const stale = voiceSessionEpochRef.current !== sessionEpoch;
+        if (!stale) {
+          await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
+          setListening(false);
+        }
+        setTranscribing(false);
+        transcriptionInFlightRef.current = false;
+        voiceTurnFinalizingRef.current = false;
+        if (!stale) {
+          const activeMode = voiceSessionModeRef.current;
+          if (
+            turnSubmitted &&
+            activeMode &&
+            voiceSessionActiveRef.current &&
+            shouldContinueVoiceSession(activeMode, settings.autoSubmitVoice)
+          ) {
+            await startVoiceCapture(activeMode);
+          } else {
+            if (activeMode) setVoiceSession(null);
+            // A completed turn that was not submitted (auto-submit off, busy, or a
+            // transcription failure) must not leave the microphone open and overwrite
+            // the draft. Return to wake-word standby instead.
+            voiceSessionActiveRef.current = true;
+            await resumeWakeWord();
+          }
+        }
+      } finally {
+        if (voiceTurnFinalizationRef.current === voiceTurnFinalization) {
+          voiceTurnFinalizationRef.current = null;
+        }
+        resolveVoiceTurnFinalization();
       }
     }
   }, [audioRecorder, resumeWakeWord, retainVoiceRecordingForRetry, sendMessage, setVoiceSession, settings.autoSubmitVoice, settings.voiceInputEnabled, settings.voiceProcessingConsent, startVoiceCapture]);
@@ -1436,6 +1556,9 @@ export default function ChatScreen() {
         forceRecordedRetryTimerRef.current = null;
       }
       forceRecordedVoiceRef.current = false;
+      // Unmount invalidates any in-flight capture/permission continuation.
+      voiceSessionEpochRef.current += 1;
+      voiceCaptureStartingRef.current = false;
       voiceSessionModeRef.current = null;
       voiceSessionActiveRef.current = false;
       if (!audioRecordingStartedRef.current) return;
@@ -1462,7 +1585,19 @@ export default function ChatScreen() {
     // cached failed recording instead of keeping it available for resend.
     if (settings.voiceInputEnabled && settings.voiceProcessingConsent) return;
     clearPendingVoiceRetry();
-  }, [clearPendingVoiceRetry, settings.voiceInputEnabled, settings.voiceProcessingConsent]);
+    if (voiceCaptureStartingRef.current || transcriptionInFlightRef.current) {
+      // Invalidate queued starts and any in-flight transcription so they cannot
+      // open the microphone, update the UI, or resume a session after consent ends.
+      voiceSessionEpochRef.current += 1;
+      voiceCaptureStartingRef.current = false;
+      setVoiceSession(null);
+      // The cancelled transcription's stale finally block skips its own UI and
+      // audio cleanup, so release listening state and recording audio mode here.
+      // The epoch guard keeps that late completion from touching a newer session.
+      setListening(false);
+      void setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
+    }
+  }, [clearPendingVoiceRetry, setVoiceSession, settings.voiceInputEnabled, settings.voiceProcessingConsent]);
 
   useEffect(() => {
     // Release the web MediaRecorder microphone on unmount; the 30s cap would
@@ -1472,6 +1607,40 @@ export default function ChatScreen() {
       stopDictationRef.current = null;
     };
   }, []);
+
+  const stopActiveVoiceSession = useCallback(async () => {
+    // Single authoritative stop path: invalidate all delayed capture/restart
+    // work BEFORE teardown so nothing can reopen the microphone or revive the
+    // session after the user pressed stop.
+    voiceSessionEpochRef.current += 1;
+    voiceCaptureStartingRef.current = false;
+    // Sync the bubble immediately: the stop path below awaits recorder/audio
+    // teardown, and without this the widget keeps showing শুনছি…/বলছি… until
+    // state-driven effects eventually settle.
+    if (Platform.OS === 'android') {
+      void setFloatingAssistantStatus('Badboy প্রস্তুত').catch(() => undefined);
+    }
+    setVoiceSession(null);
+    setVoiceStandbyOffline(true);
+    voiceSessionActiveRef.current = false;
+    if (busy) suppressAutoSpeakForNextReplyRef.current = true;
+    stopSpeaking();
+    speakingOwnerRef.current = null;
+    setSpeakingMessageId(null);
+    setSpeakingText('');
+    stopDictationRef.current?.();
+    stopDictationRef.current = null;
+
+    if (audioRecordingStartedRef.current) {
+      await finishRecordedVoice();
+    }
+    setListening(false);
+    await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
+    // Closing the conversation must leave the low-power Hey Badboy listener
+    // available so the user can reactivate the floating voice experience.
+    voiceSessionActiveRef.current = true;
+    await resumeWakeWord();
+  }, [busy, finishRecordedVoice, resumeWakeWord, setVoiceSession]);
 
   const toggleVoice = useCallback(async () => {
     if (!settings.voiceInputEnabled) {
@@ -1484,28 +1653,7 @@ export default function ChatScreen() {
     }
 
     if (voiceSessionModeRef.current === 'manual' && (!listening || transcribing)) {
-      if (Platform.OS === 'android') {
-        void setFloatingAssistantStatus('Badboy প্রস্তুত').catch(() => undefined);
-      }
-      setVoiceSession(null);
-      voiceSessionActiveRef.current = false;
-      if (audioRecordingStartedRef.current) {
-        audioRecordingStartedRef.current = false;
-        await audioRecorder.stop().catch(() => undefined);
-      }
-      stopDictationRef.current?.();
-      stopDictationRef.current = null;
-      stopSpeaking();
-      speakingOwnerRef.current = null;
-      setSpeakingMessageId(null);
-      setSpeakingText('');
-      setListening(false);
-      await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
-      // Manual voice off must not leave wake-word standby dead: when the
-      // wake setting is on, re-arm Hey Badboy standby immediately so the
-      // next "Hey Badboy" works without reopening anything.
-      voiceSessionActiveRef.current = true;
-      void resumeWakeWord().catch(() => undefined);
+      await stopActiveVoiceSession();
       return;
     }
 
@@ -1630,36 +1778,8 @@ export default function ChatScreen() {
     resumeWakeWord,
     setVoiceSession,
     startVoiceCapture,
+    stopActiveVoiceSession,
   ]);
-
-  const stopActiveVoiceSession = useCallback(async () => {
-    // Sync the bubble immediately: the stop path below awaits recorder/audio
-    // teardown, and without this the widget keeps showing শুনছি…/বলছি… until
-    // state-driven effects eventually settle.
-    if (Platform.OS === 'android') {
-      void setFloatingAssistantStatus('Badboy প্রস্তুত').catch(() => undefined);
-    }
-    setVoiceSession(null);
-    setVoiceStandbyOffline(true);
-    voiceSessionActiveRef.current = false;
-    if (busy) suppressAutoSpeakForNextReplyRef.current = true;
-    stopSpeaking();
-    speakingOwnerRef.current = null;
-    setSpeakingMessageId(null);
-    setSpeakingText('');
-    stopDictationRef.current?.();
-    stopDictationRef.current = null;
-
-    if (audioRecordingStartedRef.current) {
-      await finishRecordedVoice();
-    }
-    setListening(false);
-    await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
-    // Closing the conversation must leave the low-power Hey Badboy listener
-    // available so the user can reactivate the floating voice experience.
-    voiceSessionActiveRef.current = true;
-    await resumeWakeWord();
-  }, [busy, finishRecordedVoice, resumeWakeWord, setVoiceSession]);
 
   useEffect(() => {
     const subscription = subscribeToFloatingAssistantStop(() => {
@@ -1668,31 +1788,27 @@ export default function ChatScreen() {
     return () => subscription.remove();
   }, [stopActiveVoiceSession]);
 
-  const toggleLiveVoiceConversation = useCallback(async () => {
-    const sessionActive =
-      voiceSessionModeRef.current !== null ||
-      listening ||
-      transcribing ||
-      Boolean(speakingMessageId);
-    if (sessionActive) {
-      await stopActiveVoiceSession();
-      return;
-    }
-
+  const startLiveVoiceConversation = useCallback(async () => {
+    // The live-voice start button must never stop/restart an existing session.
     if (Platform.OS === 'web') {
       setError('Live Voice Conversation বর্তমানে Android অ্যাপে উপলভ্য।');
       return;
     }
-
     if (!settings.voiceOutputEnabled) {
       setError('Live Voice Conversation চালাতে Settings থেকে Voice Output চালু করুন।');
       return;
     }
-
+    if (voiceSessionModeRef.current !== null || listening || transcribing) return;
     setVoiceSession('live');
     setWakeDetected(false);
     await toggleVoice();
-  }, [listening, settings.voiceOutputEnabled, setVoiceSession, speakingMessageId, stopActiveVoiceSession, toggleVoice, transcribing]);
+  }, [listening, settings.voiceOutputEnabled, setVoiceSession, toggleVoice, transcribing]);
+
+  const stopLiveVoiceConversation = useCallback(async () => {
+    // Phone-off/active live button always stops; it never toggles into a new
+    // session even if the UI briefly lagged behind the ref state.
+    await stopActiveVoiceSession();
+  }, [stopActiveVoiceSession]);
 
   // Android foreground microphone service is started only after voice consent and permission.
   const wakeHandoffRef = useRef(false);
@@ -1719,8 +1835,21 @@ export default function ChatScreen() {
     setWakeWordReady(false);
     const subscription = subscribeToWakeWord(() => {
       if (!active || wakeHandoffRef.current) return;
+      if (isSpeechActive()) {
+        // A detection that raced with TTS start must never launch recognition
+        // over playback. The native service stops itself when it triggers, so
+        // queue a re-arm now: the native playback gate keeps inference paused
+        // until TTS finishes and its echo cooldown elapses.
+        wakeHandoffRef.current = true;
+        void wakeWordLifecycle.enqueueStop()
+          .then(() => (active ? startWakeWordIfPermitted() : undefined))
+          .catch(() => undefined)
+          .finally(() => { wakeHandoffRef.current = false; });
+        return;
+      }
       wakeHandoffRef.current = true;
       setVoiceSession('wake');
+      const handoffEpoch = voiceSessionEpochRef.current;
       setWakeDetected(true);
       // Gemini-style: a wake detection always tries to restore the floating
       // bubble so the user can see and talk to Badboy without opening the
@@ -1729,9 +1858,18 @@ export default function ChatScreen() {
       // which case the voice turn simply continues without the bubble.
       void showFloatingAssistant().catch(() => undefined);
       void wakeWordLifecycle.enqueueStop()
-        .then(() => active ? toggleVoiceRef.current() : undefined)
+        .then(() => {
+          if (!active) return undefined;
+          // A user stop during the handoff bumped the epoch and cleared the
+          // mode; never let the queued wake start turn into a manual/live
+          // capture behind their back.
+          if (voiceSessionEpochRef.current !== handoffEpoch || voiceSessionModeRef.current !== 'wake') return undefined;
+          return toggleVoiceRef.current();
+        })
         .catch((cause) => {
-          if (active) setError(cause instanceof Error ? cause.message : 'Hey Badboy থেকে Voice Mode চালু করা যায়নি।');
+          if (active && voiceSessionEpochRef.current === handoffEpoch) {
+            setError(cause instanceof Error ? cause.message : 'Hey Badboy থেকে Voice Mode চালু করা যায়নি।');
+          }
         })
         .finally(() => {
           setTimeout(() => { wakeHandoffRef.current = false; }, 1800);
@@ -2593,7 +2731,8 @@ export default function ChatScreen() {
         voiceInputEnabled={settings.voiceInputEnabled}
         voiceProcessingConsent={settings.voiceProcessingConsent}
         onToggleVoice={() => void toggleVoice()}
-        onToggleLiveVoice={() => void toggleLiveVoiceConversation()}
+        onStartLiveVoice={() => void startLiveVoiceConversation()}
+        onStopLiveVoice={() => void stopLiveVoiceConversation()}
       />
     </KeyboardAvoidingView>
   );
