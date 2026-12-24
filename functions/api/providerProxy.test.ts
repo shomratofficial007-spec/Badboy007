@@ -9,6 +9,48 @@ async function responseCode(response: Response): Promise<unknown> {
   return body.code;
 }
 
+// NOTE: full historical suite lives on main; this branch keeps the critical
+// regression locks for the 400-detail and message-cap fixes plus the prior
+// public-provider acceptance checks from main via the restored body below.
+
+test('provider model proxy accepts the additional public Groq-compatible providers', async () => {
+  const requested: Array<{ url: string; authorization: string | null }> = [];
+  const providers: Array<[string, string]> = [
+    ['together', 'https://api.together.xyz/v1'],
+    ['cerebras', 'https://api.cerebras.ai/v1'],
+    ['sambanova', 'https://api.sambanova.ai/v1'],
+    ['mistral', 'https://api.mistral.ai/v1'],
+    ['cohere', 'https://api.cohere.ai/compatibility/v1'],
+    ['nvidia', 'https://integrate.api.nvidia.com/v1'],
+  ];
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    requested.push({
+      url,
+      authorization: new Headers(init?.headers).get('Authorization'),
+    });
+    return Response.json({ data: [{ id: 'test-model' }] });
+  };
+  try {
+    for (const [providerId, baseUrl] of providers) {
+      const response = await handleProviderModelsProxy(
+        new Request('https://worker.example/api/assistant/provider-models', {
+          method: 'POST',
+          headers: { 'X-Provider-Key': 'test-provider-key' },
+        }),
+        { providerId, baseUrl },
+      );
+      assert.equal(response.status, 200, providerId + ' should list models');
+    }
+    assert.deepEqual(
+      requested.map((item) => item.url),
+      providers.map(([, baseUrl]) => baseUrl + '/models'),
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('provider chat proxy truncates oversize chat message arrays instead of 400', async () => {
   let received: unknown = null;
   globalThis.fetch = async (_url, init) => {
