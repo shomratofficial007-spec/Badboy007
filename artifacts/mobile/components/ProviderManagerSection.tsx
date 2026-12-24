@@ -19,6 +19,7 @@ import {
   deleteProviderApiKey,
   fetchProviderModelEntries,
   getProviderApiKey,
+  hasStoredProviderApiKey,
   isBannedProviderModelId,
   isValidProviderModelId,
   normalizeProviderBaseUrl,
@@ -63,6 +64,7 @@ export function ProviderManagerSection() {
   );
   const [keyDraft, setKeyDraft] = useState('');
   const [keyConfigured, setKeyConfigured] = useState(false);
+  const [hasStoredKey, setHasStoredKey] = useState(false);
   const [models, setModels] = useState<ProviderModelEntry[]>([]);
   const [modelsSource, setModelsSource] = useState<ModelsSource | null>(null);
   const [manualModelId, setManualModelId] = useState('');
@@ -71,6 +73,7 @@ export function ProviderManagerSection() {
   const [error, setError] = useState('');
   const requestIdRef = useRef(0);
   const routingVersionRef = useRef(0);
+  const storedKeyPresenceVersionRef = useRef(0);
 
   const selectedModel = settings.aiProvider === selectedProvider ? settings.aiModel : '';
   const normalizedCurrentBaseUrl = (() => {
@@ -135,6 +138,25 @@ export function ProviderManagerSection() {
     }
   }, [enabled, settings.aiProvider, settings.localOmniRouteEnabled, updateSettings]);
 
+  // Track whether this provider has any stored credential, even one bound to a
+  // different endpoint, so Remove stays reachable for stale or mismatched keys.
+  useEffect(() => {
+    const version = ++storedKeyPresenceVersionRef.current;
+    if (!enabled) {
+      setHasStoredKey(false);
+      return;
+    }
+    setHasStoredKey(false);
+    void hasStoredProviderApiKey(selectedProvider)
+      .then((hasStored) => {
+        if (storedKeyPresenceVersionRef.current !== version) return;
+        setHasStoredKey((current) => current || hasStored);
+      })
+      .catch(() => {
+        /* keep any key presence already confirmed by a lookup or save */
+      });
+  }, [enabled, selectedProvider]);
+
   // Whenever the picker is open and provider changes, check SecureStore and auto-load models.
   useEffect(() => {
     if (!enabled) return;
@@ -150,16 +172,20 @@ export function ProviderManagerSection() {
     setModels([]);
     setModelsSource(null);
     setError('');
+    setKeyConfigured(false);
 
     const requestId = ++requestIdRef.current;
     let active = true;
-    void getProviderApiKey(selectedProvider)
+    void getProviderApiKey(selectedProvider, nextBaseUrl)
       .then((storedKey) => {
         if (!active || requestIdRef.current !== requestId) return;
-        const hasKey = Boolean(storedKey);
+        const hasKey = Boolean(storedKey) && Boolean(nextBaseUrl.trim());
         setKeyConfigured(hasKey);
-        if (storedKey && nextBaseUrl.trim()) {
-          void loadModelsFor(selectedProvider, nextBaseUrl, storedKey);
+        if (storedKey) {
+          setHasStoredKey(true);
+          if (hasKey) {
+            void loadModelsFor(selectedProvider, nextBaseUrl, storedKey);
+          }
         }
       })
       .catch(() => {
@@ -183,11 +209,36 @@ export function ProviderManagerSection() {
     setModelsSource(null);
     setLoadingModels(false);
     setError('');
+    setKeyConfigured(false);
+
+    let normalizedUrl: string;
+    try {
+      normalizedUrl = normalizeProviderBaseUrl(value);
+    } catch {
+      return;
+    }
+    const providerId = selectedProvider;
+    const requestId = requestIdRef.current;
+    void getProviderApiKey(providerId, normalizedUrl)
+      .then((storedKey) => {
+        if (requestIdRef.current !== requestId) return;
+        const hasKey = Boolean(storedKey);
+        setKeyConfigured(hasKey);
+        if (!storedKey) return;
+        setHasStoredKey(true);
+        void loadModelsFor(providerId, normalizedUrl, storedKey);
+      })
+      .catch(() => {
+        if (requestIdRef.current === requestId) {
+          setKeyConfigured(false);
+        }
+      });
   };
 
   const handleToggle = (next: boolean) => {
     requestIdRef.current += 1;
     routingVersionRef.current += 1;
+    storedKeyPresenceVersionRef.current += 1;
     setEnabled(next);
     setKeyDraft('');
     setManualModelId('');
@@ -195,6 +246,7 @@ export function ProviderManagerSection() {
     setModelsSource(null);
     setError('');
     setLoadingModels(false);
+    setHasStoredKey(false);
     if (!next) {
       updateSettings({
         aiProvider: 'server',
@@ -211,24 +263,35 @@ export function ProviderManagerSection() {
     if (id === selectedProvider) return;
     requestIdRef.current += 1;
     routingVersionRef.current += 1;
+    storedKeyPresenceVersionRef.current += 1;
+    setHasStoredKey(false);
     setSelectedProvider(id);
   };
 
   const handleSaveKey = async () => {
     const cleanKey = keyDraft.trim();
     if (!cleanKey) return;
+    const routingVersion = routingVersionRef.current;
+    const providerId = selectedProvider;
+    let normalizedUrl: string;
+    try {
+      normalizedUrl = normalizeProviderBaseUrl(baseUrl);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'API Key সংরক্ষণ করা যায়নি।');
+      return;
+    }
     setSavingKey(true);
     setError('');
     try {
-      await saveProviderApiKey(selectedProvider, cleanKey);
+      await saveProviderApiKey(providerId, cleanKey, normalizedUrl);
+      if (routingVersionRef.current !== routingVersion) return;
+      storedKeyPresenceVersionRef.current += 1;
       setKeyConfigured(true);
+      setHasStoredKey(true);
       setKeyDraft('');
-      if (baseUrl.trim()) {
-        await loadModelsFor(selectedProvider, baseUrl, cleanKey);
-      } else {
-        setError('API Key সংরক্ষিত হয়েছে। মডেল লোড করতে HTTPS Base URL দিন।');
-      }
+      await loadModelsFor(providerId, normalizedUrl, cleanKey);
     } catch (cause) {
+      if (routingVersionRef.current !== routingVersion) return;
       setError(cause instanceof Error ? cause.message : 'API Key সংরক্ষণ করা যায়নি।');
     } finally {
       setSavingKey(false);
@@ -236,17 +299,39 @@ export function ProviderManagerSection() {
   };
 
   const handleRemoveKey = async () => {
+    const providerId = selectedProvider;
+    const endpointUrl = normalizedCurrentBaseUrl;
+    if (!endpointUrl) {
+      setError('API Key মুছতে সঠিক HTTPS Base URL দিন।');
+      return;
+    }
     requestIdRef.current += 1;
     routingVersionRef.current += 1;
+    const routingVersion = routingVersionRef.current;
+    setError('');
     try {
-      await deleteProviderApiKey(selectedProvider);
+      await deleteProviderApiKey(providerId, endpointUrl);
+      if (routingVersionRef.current !== routingVersion) return;
+      const stillStored = await hasStoredProviderApiKey(providerId);
+      if (routingVersionRef.current !== routingVersion) return;
+      storedKeyPresenceVersionRef.current += 1;
       setKeyConfigured(false);
+      setHasStoredKey(stillStored);
       setKeyDraft('');
       setManualModelId('');
       setModels([]);
       setModelsSource(null);
-      setError('');
-      if (settings.aiProvider === selectedProvider) {
+      setLoadingModels(false);
+      const activePreset = AI_PROVIDER_PRESETS.find((item) => item.id === providerId);
+      let activeEndpoint: string | null = null;
+      if (settings.aiProvider === providerId) {
+        try {
+          activeEndpoint = normalizeProviderBaseUrl(settings.aiBaseUrl || activePreset?.baseUrl || '');
+        } catch {
+          activeEndpoint = null;
+        }
+      }
+      if (settings.aiProvider === providerId && activeEndpoint === endpointUrl) {
         updateSettings({
           aiProvider: 'server',
           aiBaseUrl: '',
@@ -254,23 +339,63 @@ export function ProviderManagerSection() {
           localOmniRouteEnabled: false,
         });
       }
-      Alert.alert('মুছে ফেলা হয়েছে', 'এই Provider-এর API Key নিরাপদে সরানো হয়েছে।');
+      Alert.alert('মুছে ফেলা হয়েছে', 'এই Endpoint-এর API Key নিরাপদে সরানো হয়েছে।');
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'API Key মুছতে সমস্যা হয়েছে।');
+      if (routingVersionRef.current !== routingVersion) return;
+      setError(cause instanceof Error ? cause.message : 'API Key মুছতে সমস্যা হয়েছে।');
+    }
+  };
+
+  const handleRemoveAllKeys = async () => {
+    const providerId = selectedProvider;
+    requestIdRef.current += 1;
+    routingVersionRef.current += 1;
+    const routingVersion = routingVersionRef.current;
+    setError('');
+    try {
+      await deleteProviderApiKey(providerId);
+      if (routingVersionRef.current !== routingVersion) return;
+      storedKeyPresenceVersionRef.current += 1;
+      setKeyConfigured(false);
+      setHasStoredKey(false);
+      setKeyDraft('');
+      setManualModelId('');
+      setModels([]);
+      setModelsSource(null);
+      setLoadingModels(false);
+      if (settings.aiProvider === providerId) {
+        updateSettings({
+          aiProvider: 'server',
+          aiBaseUrl: '',
+          aiModel: DEFAULT_SERVER_MODEL,
+          localOmniRouteEnabled: false,
+        });
+      }
+      Alert.alert('মুছে ফেলা হয়েছে', 'এই Provider-এর সব API Key নিরাপদে সরানো হয়েছে।');
+    } catch (cause) {
+      if (routingVersionRef.current !== routingVersion) return;
+      setError(cause instanceof Error ? cause.message : 'API Key মুছতে সমস্যা হয়েছে।');
     }
   };
 
   const handleRefreshModels = async () => {
     setError('');
+    const routingVersion = routingVersionRef.current;
+    const providerId = selectedProvider;
     try {
-      const storedKey = await getProviderApiKey(selectedProvider);
+      const normalizedUrl = normalizeProviderBaseUrl(baseUrl);
+      const storedKey = await getProviderApiKey(providerId, normalizedUrl);
+      if (routingVersionRef.current !== routingVersion) return;
       if (!storedKey) {
         setKeyConfigured(false);
         setError('প্রথমে API Key সংরক্ষণ করুন।');
         return;
       }
-      await loadModelsFor(selectedProvider, baseUrl, storedKey);
+      setKeyConfigured(true);
+      setHasStoredKey(true);
+      await loadModelsFor(providerId, normalizedUrl, storedKey);
     } catch (cause) {
+      if (routingVersionRef.current !== routingVersion) return;
       setError(cause instanceof Error ? cause.message : 'মডেল লিস্ট লোড করা যায়নি।');
     }
   };
@@ -278,8 +403,9 @@ export function ProviderManagerSection() {
   const requireStoredProviderKey = async (
     providerId: ExternalProviderId,
     routingVersion: number,
+    endpointUrl: string,
   ) => {
-    const storedKey = await getProviderApiKey(providerId);
+    const storedKey = await getProviderApiKey(providerId, endpointUrl);
     if (routingVersionRef.current !== routingVersion) return false;
     if (!storedKey) {
       setKeyConfigured(false);
@@ -301,7 +427,7 @@ export function ProviderManagerSection() {
       if (!isValidProviderModelId(modelId)) {
         throw new Error('এই মডেলটি অনুমোদিত নয়; বৈধ Model ID বেছে নিন।');
       }
-      if (!(await requireStoredProviderKey(providerId, routingVersion))) return;
+      if (!(await requireStoredProviderKey(providerId, routingVersion, normalizedUrl))) return;
       updateSettings({
         aiProvider: providerId,
         aiBaseUrl: normalizedUrl,
@@ -328,7 +454,7 @@ export function ProviderManagerSection() {
       if (!isValidProviderModelId(cleanModel)) {
         throw new Error('Model ID-এর ফরম্যাট সঠিক নয় (1–200 অনুমোদিত অক্ষর)।');
       }
-      if (!(await requireStoredProviderKey(providerId, routingVersion))) return;
+      if (!(await requireStoredProviderKey(providerId, routingVersion, normalizedUrl))) return;
       updateSettings({
         aiProvider: providerId,
         aiBaseUrl: normalizedUrl,
@@ -481,6 +607,18 @@ export function ProviderManagerSection() {
                 </Pressable>
               ) : null}
             </View>
+            {hasStoredKey ? (
+              <Pressable
+                onPress={() => void handleRemoveAllKeys()}
+                accessibilityRole="button"
+                accessibilityLabel="Remove all keys"
+                style={styles.removeAllButton}
+              >
+                <Text style={{ color: colors.destructive, fontWeight: '700', fontSize: 11 }}>
+                  Remove all keys
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
 
           {error ? (
@@ -528,14 +666,14 @@ export function ProviderManagerSection() {
             </View>
           </View>
 
-          {keyConfigured || loadingModels || visibleModels.length > 0 ? (
+          {keyConfigured || loadingModels || visibleModels.length > 0 || (hasStoredKey && Boolean(normalizedCurrentBaseUrl)) ? (
             <View style={{ gap: 8 }}>
               <View style={styles.modelsHeader}>
                 <Text style={[styles.label, { color: colors.foreground }]}>Models</Text>
-                {keyConfigured ? (
+                {normalizedCurrentBaseUrl && (keyConfigured || hasStoredKey) ? (
                   <Pressable
                     onPress={() => void handleRefreshModels()}
-                    disabled={loadingModels || !baseUrl.trim()}
+                    disabled={loadingModels || !normalizedCurrentBaseUrl}
                     accessibilityRole="button"
                     accessibilityLabel="Refresh models"
                     style={styles.refreshBtn}
@@ -711,6 +849,11 @@ const styles = StyleSheet.create({
     borderRadius: 11,
     borderWidth: 1,
     justifyContent: 'center',
+  },
+  removeAllButton: {
+    alignSelf: 'flex-start',
+    paddingVertical: 4,
+    paddingHorizontal: 2,
   },
   errorText: {
     fontSize: 12,

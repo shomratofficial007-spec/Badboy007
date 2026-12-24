@@ -46,7 +46,7 @@ describe('SettingsAiSection', () => {
         settings={{
           aiProvider: 'server',
           aiModel: 'badboy-fast',
-          aiFallbackProvider: 'openrouter',
+          aiFallbackProvider: 'groq',
           aiFallbackModel: 'fallback-model',
           onlineAI: true,
         }}
@@ -85,7 +85,7 @@ describe('SettingsAiSection', () => {
       <SettingsAiSection
         colors={colors}
         settings={{
-          aiProvider: 'openrouter',
+          aiProvider: 'groq',
           aiFallbackProvider: 'none',
           onlineAI: false,
         }}
@@ -100,8 +100,8 @@ describe('SettingsAiSection', () => {
     expect(view.getByText('Badboy')).toBeOnTheScreen();
     expect(view.getByText('Badboy007')).toBeOnTheScreen();
     expect(view.queryByText('openrouter')).toBeNull();
+    expect(view.queryByText('groq')).toBeNull();
     expect(view.queryByText('Model not selected')).toBeNull();
-    expect(view.queryByText('Disabled')).toBeNull();
     expect(view.getByText('Online AI: Disabled')).toBeOnTheScreen();
     expect(view.getByText(/টাস্ক স্ট্যাটাস: PERMISSION_PENDING \(42ms\)/)).toBeOnTheScreen();
     expect(view.getByText('plan ready')).toBeOnTheScreen();

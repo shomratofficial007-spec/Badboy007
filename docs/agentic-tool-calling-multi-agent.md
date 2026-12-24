@@ -5,7 +5,7 @@
 The authenticated `POST /assistant/agent` endpoint upgrades ordinary streaming chat with a bounded agent workflow:
 
 1. **Planner** (multi mode): turns the user request into a short ordered plan.
-2. **Executor**: uses OpenRouter function/tool calling and executes only the server-side allowlisted tools.
+2. **Executor**: uses provider function/tool calling (server-managed Groq by default) and executes only the server-side allowlisted tools.
 3. **Reviewer** (multi mode): checks the executor result for omissions, unsupported claims, and safety.
 4. **Synthesizer**: streams the final user-facing answer back to the Android client.
 
@@ -24,7 +24,7 @@ No arbitrary shell, filesystem, browser, network, repository, database, messagin
 ## Limits and safety
 
 - Owner authentication is enforced by the existing API router before this endpoint is reached.
-- Only `openrouter/free` and explicitly `:free` fallback models are requested.
+- Server-managed stages use Groq `qwen/qwen3.8-27b` through the Groq-compatible completions endpoint with the server Groq keys; retired free-router and `:free` model IDs are rejected. Tool/multi modes require a configured Groq key unless a personal provider is supplied.
 - Maximum eight history messages, 3,000 characters per history item, and 4,000 characters for the current message.
 - Maximum four tool rounds and six tool calls per request.
 - Tool results are truncated before being sent back to the model.
@@ -48,4 +48,4 @@ pnpm --filter @workspace/mobile test
 pnpm --filter @workspace/mobile typecheck
 ```
 
-Provider support for function calling varies by free model and can change. The server tries the configured free-model fallback list; if none supports the request, it returns a clear error rather than silently pretending a tool ran. Validate real provider behavior and end-to-end Android streaming before marking this feature verified.
+Provider support for function calling varies by model and can change. The server uses the single live Groq model (`qwen/qwen3.8-27b`); if it does not support the request, the Worker returns a clear error rather than silently pretending a tool ran. Validate real provider behavior and end-to-end Android streaming before marking this feature verified.

@@ -92,7 +92,7 @@ Before native integration:
 - Integrate Porcupine behind the coordinator.
 - On detection: stop Porcupine → await release of capture → start existing Expo Audio command recorder.
 - After transcription, AI response and completed TTS: stop/release Expo Audio session → restart Porcupine.
-- Preserve the current Whisper, Cloudflare/OpenRouter, and TTS paths.
+- Preserve the current Whisper, Groq, and TTS paths.
 
 ### Phase 4 — Android foreground and device validation
 

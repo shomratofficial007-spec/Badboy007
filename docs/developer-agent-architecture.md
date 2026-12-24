@@ -4,7 +4,7 @@
 
 Add a Developer Agent to Badboy without replacing or regressing the existing assistant. The Developer Agent will expose three selectable engine modes:
 
-1. **Badboy Native** — the first-party engine using the existing Cloudflare Worker orchestration and configured AI providers (OpenRouter/Groq and supported fallbacks).
+1. **Badboy Native** — the first-party engine using the existing Cloudflare Worker orchestration and configured AI providers (Groq primary with Gemini fallback and supported compatible personal providers).
 2. **GitHub Copilot SDK** — an optional coding-agent engine using the official Copilot SDK, subject to supported runtime and authentication validation.
 3. **Auto / Hybrid** — select an available engine by task capability and health; fall back to another configured engine after a recoverable failure, while preserving task context and showing the engine switch to the user.
 
@@ -17,7 +17,7 @@ Keep the public API and orchestration on the existing Cloudflare platform. Do no
 All features and behavior delivered through PR #59 must remain intact. This includes, but is not limited to:
 
 - Existing Chat, chat history, streaming, composer, keyboard behavior, and message actions.
-- Voice input/dictation, Whisper Large-V3 transcription, Groq/OpenRouter fallback, voice output/TTS, Auto Speak, language selection, and voice consent/permissions.
+- Voice input/dictation, Whisper Large-V3 transcription, Groq primary with Gemini fallback, voice output/TTS, Auto Speak, language selection, and voice consent/permissions.
 - Hey Badboy wake-word model assets and current wake-word service/bridge, wake-word settings, and existing voice handoff behavior.
 - Hands-free voice conversation start/stop and automatic listen/respond cycle.
 - Memory, stored user preferences, Project Brain/context, and existing privacy controls.
@@ -31,8 +31,8 @@ Do not rebuild from scratch, remove, rename, replace, or refactor unrelated file
 
 - Mobile client: `artifacts/mobile` (Expo / React Native).
 - API runtime: `functions/api/[[path]].ts`, deployed on Cloudflare.
-- Existing chat/model routing: configured OpenRouter provider/fallback chain.
-- Existing transcription: Groq Whisper Large-V3 with OpenRouter fallback.
+- Existing chat/model routing: Groq `qwen/qwen3.8-27b` with Gemini fallback.
+- Existing transcription: Groq Whisper Large-V3 with Gemini fallback.
 - Existing TTS, wake-word and memory flows must be reused, not replaced.
 - Root workspace uses pnpm 10.8.1 and a 1440-minute minimum package release age. Preserve both.
 

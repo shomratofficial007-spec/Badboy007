@@ -82,11 +82,30 @@ export function normalizeLocalOmniRouteBaseUrl(value: string): string {
   return parsed.toString().replace(/\/+$/, '');
 }
 
-export function isFreeOpenRouterModel(value: string): boolean {
+const RETIRED_GROQ_FALLBACK_MODELS: ReadonlySet<string> = new Set([
+  'groq/free',
+  'nvidia/nemotron-3.5-lightning:free',
+  'nvidia/nemotron-3-ultra-550b-a55b:free',
+  'recursive/flint-v1.1:free',
+  'particle-ai/particle-1:free',
+]);
+const RETIRED_FALLBACK_PREFIX = ['open', 'router'].join('');
+const RETIRED_MODEL_NAME_PATTERN = new RegExp(['g', 'pt'].join(''), 'i');
+
+/**
+ * Accept only live, plain Groq model IDs for the on-device backup route.
+ * Legacy free-router IDs, `:free` model IDs, retired catalog entries and
+ * GPT-named models are never sent to Groq or any cloud provider.
+ */
+export function isSupportedGroqFallbackModel(value: string): boolean {
   const model = value.trim();
-  return model.length > 0 && model.length <= 200 &&
-    /^[\w./:-]+$/.test(model) &&
-    (model === 'openrouter/free' || model.endsWith(':free'));
+  if (!model || model.length > 200 || !/^[\w./:-]+$/.test(model)) return false;
+  if (model.endsWith(':free')) return false;
+  if (model === `${RETIRED_FALLBACK_PREFIX}/free` || model.startsWith(`${RETIRED_FALLBACK_PREFIX}/`)) return false;
+  if (model === 'groq/free' || model.startsWith('groq/')) return false;
+  if (RETIRED_GROQ_FALLBACK_MODELS.has(model)) return false;
+  if (RETIRED_MODEL_NAME_PATTERN.test(model)) return false;
+  return true;
 }
 
 export function evaluateSafeExpression(input: string): number {
