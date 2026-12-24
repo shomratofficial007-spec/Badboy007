@@ -151,10 +151,18 @@ function credentialMatchesEndpoint(
   } catch {
     return null;
   }
-  // Credentials saved before endpoint binding carried no origin marker. Treat
-  // them as belonging only to the provider's official preset endpoint, never
-  // to a custom proxy URL (or an unknown endpoint for custom/Cloudflare).
-  return officialProviderBaseUrl(providerId) === normalizedExpectedBaseUrl ? credential.apiKey : null;
+  const official = officialProviderBaseUrl(providerId);
+  // Credentials saved before endpoint binding carried no origin marker.
+  // Preset providers: only the official base URL may use an unbound key.
+  if (official !== null) {
+    return official === normalizedExpectedBaseUrl ? credential.apiKey : null;
+  }
+  // custom / cloudflare have no official preset URL. An unbound legacy key
+  // would otherwise never match any endpoint after upgrade, bricking chat
+  // until the user re-saves the key. Allow the currently selected endpoint
+  // (expectedBaseUrl from settings) so the key stays usable; the next
+  // saveProviderApiKey call re-binds it to that exact origin.
+  return credential.apiKey;
 }
 
 async function readLegacyCredential(
