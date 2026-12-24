@@ -1,5 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { DEFAULT_AGENT_PLUGIN_IDS, isAgentPluginId, type AgentPluginId } from "./pluginCatalog";
+import { BUILTIN_AGENT_PLUGINS, DEFAULT_AGENT_PLUGIN_IDS, isAgentPluginId, type AgentPluginId } from "./pluginCatalog";
 
 const ENABLED_PLUGINS_KEY = "badboy-enabled-agent-plugins-v1";
 
@@ -8,7 +8,7 @@ export async function loadEnabledPluginIds(): Promise<AgentPluginId[]> {
   const raw = await AsyncStorage.getItem(ENABLED_PLUGINS_KEY);
   if (!raw) return [...DEFAULT_AGENT_PLUGIN_IDS];
   const parsed: unknown = JSON.parse(raw);
-  if (!Array.isArray(parsed) || parsed.length > DEFAULT_AGENT_PLUGIN_IDS.length
+  if (!Array.isArray(parsed) || parsed.length > BUILTIN_AGENT_PLUGINS.length
     || parsed.some((item) => !isAgentPluginId(item)) || new Set(parsed).size !== parsed.length) {
     throw new Error("Saved plugin settings are invalid.");
   }

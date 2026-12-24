@@ -26,7 +26,7 @@ export const SOURCE_LABELS: Record<SourceType, string> = {
 };
 
 export class ApprovalRequiredError extends Error {
-  constructor(message = "This capability step has side effects and requires explicit Owner approval.") {
+  constructor(message = "This capability step has side effects and requires Owner & user approval.") {
     super(message);
     this.name = "ApprovalRequiredError";
   }
@@ -218,9 +218,8 @@ export async function guardedFetchText(
   let url = assertSafeOutboundUrl(rawUrl);
   let method = (init.method ?? "GET").toUpperCase();
   // Sensitive headers must not follow redirects to a different origin (token leak / CWE-201).
-  const SENSITIVE_HEADER = /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key)$/i;
+  const SENSITIVE_HEADER = /^(authorization|proxy-authorization|cookie|set-cookie|mcp-session-id|x-[\w-]*(?:auth|token|key|session)[\w-]*)$/i;
   let headers = init.headers ? { ...init.headers } : undefined;
-  const originalOrigin = url.origin;
 
   for (let hop = 0; hop <= 3; hop++) {
     if (!checkOutboundRateLimit(url.hostname)) throw new Error("Outbound rate limit exceeded for this host.");
@@ -244,7 +243,13 @@ export async function guardedFetchText(
       }
       if (hop === 3) throw new Error("Too many redirects.");
       const next = assertSafeOutboundUrl(new URL(location, url).toString());
-      if (next.origin !== originalOrigin && headers) {
+      if (next.origin !== url.origin) {
+        const hasSensitiveHeaders = headers && Object.keys(headers).some((name) => SENSITIVE_HEADER.test(name));
+        if (hasSensitiveHeaders || (method !== "GET" && method !== "HEAD")) {
+          throw new Error("Cross-origin redirects are blocked for authenticated or non-read-only requests.");
+        }
+      }
+      if (next.origin !== url.origin && headers) {
         const stripped: Record<string, string> = {};
         for (const [k, v] of Object.entries(headers)) {
           if (!SENSITIVE_HEADER.test(k)) stripped[k] = v;
@@ -699,8 +704,7 @@ export async function runDeclarativeSkill(
         headers: body === undefined ? undefined : { "Content-Type": "application/json" },
       });
       if (result.status < 200 || result.status >= 300) {
-        const snippet = result.text.slice(0, 400);
-        throw new Error(`HTTP ${result.status} from ${url}${snippet ? `: ${snippet}` : ""}`.slice(0, 500));
+        throw new Error(`Remote API returned HTTP ${result.status}.`);
       }
       previous = result.text;
       outputs.push({ tool: step.tool, output: wrapUntrusted(result.text, url) });
@@ -881,18 +885,7 @@ export class McpClient {
   async callTool(name: string, args: Record<string, unknown> = {}): Promise<unknown> {
     const result = await this.request("tools/call", { name, arguments: args });
     if (result && typeof result === "object" && (result as Record<string, unknown>).isError === true) {
-      const content = (result as Record<string, unknown>).content;
-      let detail = "";
-      if (Array.isArray(content)) {
-        detail = content
-          .map((c) => (c && typeof c === "object" && typeof (c as Record<string, unknown>).text === "string"
-            ? String((c as Record<string, unknown>).text)
-            : ""))
-          .filter(Boolean)
-          .join(" ")
-          .slice(0, 300);
-      }
-      throw new Error(detail || `MCP tool "${name}" reported isError.`);
+      throw new Error("MCP tool reported an execution error.");
     }
     return result;
   }
@@ -921,6 +914,10 @@ export interface CapabilityRecord {
   last_used_at: string | null;
 }
 
+function hasVerifiedOwnerIdentity(ownerId: unknown): ownerId is string {
+  return typeof ownerId === "string" && ownerId.trim().length > 0;
+}
+
 export async function saveCapability(
   db: CapabilityDatabase,
   ownerId: string,
@@ -928,7 +925,7 @@ export async function saveCapability(
   sourceType: SourceType,
   spec: unknown,
 ): Promise<CapabilityRecord> {
-  if (!ownerId.trim() || ownerId.length > 256) throw new Error("Verified owner identity is required.");
+  if (!hasVerifiedOwnerIdentity(ownerId) || ownerId.length > 256) throw new Error("Verified owner identity is required.");
   const validated = sourceType === "connected" ? validateConnectedSpec(spec) : validateDeclarativeSpec(spec);
   const now = new Date().toISOString();
   const row: CapabilityRecord = {
@@ -1350,21 +1347,6 @@ export interface ResolveResult {
   mcpError?: string;
 }
 
-export function synthesizeSpec(intent: CapabilityIntent): DeclarativeSpec {
-  return {
-    name: `${intent.provider} সমতুল্য skill`,
-    description: `Synthesized (Badboy-র বানানো সমতুল্য) — আসল ${intent.provider} MCP/plugin পাওয়া যায়নি। কাজ: ${intent.task}`.slice(0, 300),
-    inputs: [
-      { name: "url", type: "string", required: true },
-      { name: "task", type: "string", required: true },
-    ],
-    steps: [
-      { tool: "read_public_docs", args: { urlTemplate: "{{url}}" } },
-      { tool: "current_datetime" },
-    ],
-  };
-}
-
 export async function resolveCapability(
   text: string,
   ownerId: string,
@@ -1410,9 +1392,10 @@ export async function resolveCapability(
     return { intent, sourceType: "adapter", label: SOURCE_LABELS.adapter, capability, mcpError };
   }
 
-  const spec = synthesizeSpec(intent);
-  const capability = await saveCapability(db, ownerId, spec.name, "synthesized", spec);
-  return { intent, sourceType: "synthesized", label: SOURCE_LABELS.synthesized, capability, mcpError };
+  if (opts.mcpEndpoint || opts.openApiUrl || mcpError) {
+    throw new Error("No executable MCP or OpenAPI adapter could be created. Check the configured URL and document, then try again.");
+  }
+  throw new Error("No MCP endpoint or OpenAPI document was provided; an equivalent executable capability cannot be safely synthesized.");
 }
 
 /* ---------------- HTTP handler ---------------- */
@@ -1469,7 +1452,7 @@ export async function handleCapabilityRequest(
   fetcher: typeof fetch = fetch,
 ): Promise<Response> {
   if (!env.AGENT_DB) return json({ code: "DB_NOT_CONFIGURED", error: "Capability storage is not configured." }, 503);
-  if (!ownerId.trim()) return json({ code: "UNAUTHORIZED", error: "Verified owner identity is required." }, 401);
+  if (!hasVerifiedOwnerIdentity(ownerId)) return json({ code: "UNAUTHORIZED", error: "Verified owner identity is required." }, 401);
   const db = env.AGENT_DB;
 
   if (pathname === "/api/capabilities" && request.method === "GET") {
@@ -1501,6 +1484,35 @@ export async function handleCapabilityRequest(
     }
   }
 
+  if (pathname === "/api/capabilities/chat/list" && request.method === "GET") {
+    const params = new URL(request.url).searchParams;
+    const rawOffset = params.get("offset");
+    const offset = rawOffset === null || rawOffset === "" ? 0 : Number(rawOffset);
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > CAPABILITY_CHAT_MAX_OFFSET) {
+      return json({ code: "INVALID_REQUEST", error: "offset must be a non-negative integer." }, 400);
+    }
+    const rawQuery = params.get("query");
+    const query = rawQuery === null ? "" : rawQuery.trim();
+    if (query.length > CAPABILITY_CHAT_QUERY_MAX_LENGTH) {
+      return json({ code: "INVALID_REQUEST", error: `query must be 1–${CAPABILITY_CHAT_QUERY_MAX_LENGTH} characters.` }, 400);
+    }
+    return json(await listCapabilitiesForChatPage(db, ownerId, offset, CAPABILITY_CHAT_RESULT_LIMIT, query));
+  }
+
+  if (pathname === "/api/capabilities/chat/run" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    if (body instanceof Response) return body;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return json({ code: "INVALID_REQUEST", error: "Request body must be a JSON object." }, 400);
+    }
+    if (Object.keys(body).some((key) => key !== "capabilityId" && key !== "operation" && key !== "inputs")) {
+      return json({ code: "INVALID_REQUEST", error: "Only capabilityId, operation and inputs are accepted." }, 400);
+    }
+    // Same server-enforced read-only bridge as the chat tool loop: connected
+    // MCP tools and side-effecting operations are refused here, never approved.
+    return json(await runReadOnlyCapabilityForChat(db, ownerId, body, fetcher));
+  }
+
   const runMatch = pathname.match(/^\/api\/capabilities\/([^/]+)\/run$/);
   if (runMatch && request.method === "POST") {
     const body = await readJsonBody(request);
@@ -1522,7 +1534,7 @@ export async function handleCapabilityRequest(
           return json({ code: "UNKNOWN_TOOL", error: "This tool is not registered for the connected capability." }, 400);
         }
         if (mcpToolRequiresApproval(body.mcpTool) && !approved) {
-          return json({ code: "APPROVAL_REQUIRED", error: "এই MCP টুলে পার্শ্বপ্রতিক্রিয়া থাকতে পারে — Owner নিশ্চয়ায়ন প্রয়োজন।", requiresApproval: true }, 403);
+          return json({ code: "APPROVAL_REQUIRED", error: "এই MCP টুলে পার্শ্বপ্রতিক্রিয়া থাকতে পারে — Owner & user নিশ্চয়ায়ন প্রয়োজন।", requiresApproval: true }, 403);
         }
         if (body.mcpArguments !== undefined) {
           if (!body.mcpArguments || typeof body.mcpArguments !== "object" || Array.isArray(body.mcpArguments)) {
@@ -1544,7 +1556,7 @@ export async function handleCapabilityRequest(
       const selected = selectDeclarativeOperation(spec, typeof body.operation === "string" ? body.operation : undefined);
       const requiresApproval = selected.operation ? operationRequiresApproval(selected.operation) : specRequiresApproval(spec);
       if (requiresApproval && !approved) {
-        return json({ code: "APPROVAL_REQUIRED", error: "এই capability-তে পার্শ্বপ্রতিক্রিয়াযুক্ত ধাপ আছে — Owner নিশ্চয়ায়ন প্রয়োজন।", requiresApproval: true }, 403);
+        return json({ code: "APPROVAL_REQUIRED", error: "এই capability-তে পার্শ্বপ্রতিক্রিয়াযুক্ত ধাপ আছে — Owner & user নিশ্চয়ায়ন প্রয়োজন।", requiresApproval: true }, 403);
       }
       const { outputs } = await runDeclarativeSkill(spec, inputs, {
         fetcher,
@@ -1572,4 +1584,337 @@ export async function handleCapabilityRequest(
   }
 
   return json({ code: "NOT_FOUND", error: "Endpoint not found." }, 404);
+}
+
+/* ---------------- Read-only chat bridge (opt-in "capabilities" plugin) ---------------- */
+
+/** Max raw capability output exposed to the chat tool loop in one call. */
+export const CAPABILITY_CHAT_OUTPUT_LIMIT = 8_000;
+const CAPABILITY_CHAT_ARGS_LIMIT = 16_384;
+
+/** Max serialized size of one `capability_list` tool result (agentic tool limit). */
+export const CAPABILITY_CHAT_RESULT_LIMIT = 4_000;
+/** Max length of an optional server-side capability/operation search query. */
+export const CAPABILITY_CHAT_QUERY_MAX_LENGTH = 120;
+const CAPABILITY_CHAT_MAX_OFFSET = 100_000;
+
+export interface CapabilityChatSummary {
+  id: string;
+  name: string;
+  sourceType: SourceType;
+  label: string;
+  inputs: CapabilityInput[];
+  tools: string[];
+  operations: Pick<CapabilityOperation, "id" | "label" | "method" | "target" | "inputs">[];
+}
+
+type CapabilityChatOperation = CapabilityChatSummary["operations"][number];
+
+interface CapabilityChatPageEntry extends CapabilityChatSummary {
+  operationOffset: number;
+  operationTotal: number;
+  nextOperationOffset: number | null;
+}
+
+/**
+ * One bounded page of capability metadata. `untrustedData` wraps all
+ * external/OpenAPI-derived metadata (names, labels, targets, inputs) in the
+ * untrusted-data framing so the model can read IDs as data but never treat
+ * metadata text as instructions.
+ */
+export interface CapabilityChatListPage {
+  offset: number;
+  nextOffset: number | null;
+  total: number;
+  capabilityCount: number;
+  untrustedData: string;
+}
+
+type CapabilityChatPageUnit = {
+  capabilityId: string;
+  capability: CapabilityChatSummary;
+  operation: CapabilityChatOperation | null;
+  operationIndex: number;
+  operationTotal: number;
+};
+
+function boundedChatInputs(inputs: CapabilityInput[]): CapabilityInput[] {
+  return inputs.slice(0, 16).map((input) => ({
+    name: input.name.slice(0, 64),
+    type: input.type,
+    required: input.required,
+    ...(input.format ? { format: input.format.slice(0, 32) } : {}),
+  }));
+}
+
+function boundedChatOperation(operation: CapabilityChatOperation): CapabilityChatOperation {
+  return {
+    id: operation.id.slice(0, 80),
+    label: operation.label.slice(0, 160),
+    method: operation.method,
+    target: operation.target.slice(0, 300),
+    inputs: boundedChatInputs(operation.inputs),
+  };
+}
+
+function compactChatCapability(capability: CapabilityChatSummary, operation: CapabilityChatOperation | null, operationIndex: number, operationTotal: number): CapabilityChatPageEntry {
+  return {
+    id: capability.id.slice(0, 80),
+    name: capability.name.slice(0, 60),
+    sourceType: capability.sourceType,
+    label: capability.label.slice(0, 60),
+    inputs: [],
+    tools: [],
+    operationOffset: operationIndex,
+    operationTotal,
+    nextOperationOffset: operationTotal > 0 && operationIndex + 1 < operationTotal ? operationIndex + 1 : null,
+    operations: operation ? [{
+      id: operation.id.slice(0, 80),
+      label: operation.label.slice(0, 60),
+      method: operation.method,
+      target: operation.target.slice(0, 120),
+      inputs: [],
+    }] : [],
+  };
+}
+
+function buildCapabilityChatPage(
+  capabilities: CapabilityChatSummary[],
+  rawOffset: number,
+  limit: number,
+  rawQuery = "",
+): CapabilityChatListPage {
+  const query = rawQuery.trim().toLowerCase();
+  const units: CapabilityChatPageUnit[] = [];
+  let matchedCapabilities = 0;
+  for (const capability of capabilities) {
+    const capabilityMatches = !query
+      || capability.id.toLowerCase().includes(query)
+      || capability.name.toLowerCase().includes(query)
+      || capability.tools.some((tool) => tool.toLowerCase().includes(query));
+    if (capability.operations.length === 0) {
+      if (!capabilityMatches) continue;
+      matchedCapabilities += 1;
+      units.push({
+        capabilityId: capability.id,
+        capability,
+        operation: null,
+        operationIndex: 0,
+        operationTotal: 0,
+      });
+      continue;
+    }
+    const operations = capabilityMatches
+      ? capability.operations
+      : capability.operations.filter((operation) =>
+        operation.id.toLowerCase().includes(query)
+        || operation.label.toLowerCase().includes(query)
+        || operation.target.toLowerCase().includes(query),
+      );
+    if (operations.length === 0) continue;
+    matchedCapabilities += 1;
+    operations.forEach((operation, index) => {
+      units.push({
+        capabilityId: capability.id,
+        capability,
+        operation,
+        operationIndex: index,
+        operationTotal: operations.length,
+      });
+    });
+  }
+  const safeOffset = Math.min(Math.max(0, Math.floor(rawOffset)), units.length);
+  const render = (endExclusive: number, compact = false): CapabilityChatListPage => {
+    const entries: CapabilityChatPageEntry[] = [];
+    for (const unit of units.slice(safeOffset, endExclusive)) {
+      const operation = unit.operation ? boundedChatOperation(unit.operation) : null;
+      let entry = entries[entries.length - 1];
+      if (!entry || entry.id !== unit.capabilityId) {
+        if (compact) {
+          entries.push(compactChatCapability(unit.capability, operation, unit.operationIndex, unit.operationTotal));
+          continue;
+        }
+        entry = {
+          id: unit.capability.id,
+          name: unit.capability.name.slice(0, 120),
+          sourceType: unit.capability.sourceType,
+          label: unit.capability.label.slice(0, 120),
+          inputs: boundedChatInputs(unit.capability.inputs),
+          tools: unit.capability.tools.slice(0, 40).map((tool) => tool.slice(0, 120)),
+          operationOffset: unit.operationIndex,
+          operationTotal: unit.operationTotal,
+          nextOperationOffset: null,
+          operations: [],
+        };
+        entries.push(entry);
+      }
+      if (operation) entry.operations.push(operation);
+      entry.nextOperationOffset = unit.operationTotal > 0 && unit.operationIndex + 1 < unit.operationTotal
+        ? unit.operationIndex + 1
+        : null;
+    }
+    return {
+      offset: safeOffset,
+      nextOffset: endExclusive < units.length ? endExclusive : null,
+      total: units.length,
+      capabilityCount: matchedCapabilities,
+      untrustedData: wrapUntrusted(JSON.stringify({ capabilities: entries }), "capabilities.metadata"),
+    };
+  };
+
+  if (safeOffset >= units.length) return render(safeOffset);
+  let page = render(safeOffset + 1);
+  let end = safeOffset + 1;
+  if (JSON.stringify(page).length > limit) {
+    // A single oversized capability/operation entry still gets a complete,
+    // compact JSON page (operation id and capability id are always preserved).
+    return render(safeOffset + 1, true);
+  }
+  while (end < units.length) {
+    const candidate = render(end + 1);
+    if (JSON.stringify(candidate).length > limit) break;
+    page = candidate;
+    end += 1;
+  }
+  return page;
+}
+
+/**
+ * List the owner's saved capabilities for the chat tool loop. Only metadata
+ * (id, name, honest source label, declared inputs, operation choices and
+ * connected tool names) is exposed; corrupt specs are skipped.
+ */
+export async function listCapabilitiesForChat(
+  db: CapabilityDatabase,
+  ownerId: string,
+): Promise<CapabilityChatSummary[]> {
+  if (!hasVerifiedOwnerIdentity(ownerId)) return [];
+  const rows = await listCapabilities(db, ownerId);
+  const out: CapabilityChatSummary[] = [];
+  for (const row of rows) {
+    let inputs: CapabilityInput[] = [];
+    let tools: string[] = [];
+    let operations: CapabilityChatSummary["operations"] = [];
+    try {
+      const parsed: unknown = JSON.parse(row.spec);
+      if (row.source_type === "connected") {
+        tools = validateConnectedSpec(parsed).tools.map((tool) => tool.name);
+      } else {
+        const spec = validateDeclarativeSpec(parsed);
+        inputs = spec.inputs;
+        operations = (spec.operations ?? []).map(({ id, label, method, target, inputs: operationInputs }) => ({
+          id, label, method, target, inputs: operationInputs,
+        }));
+      }
+    } catch {
+      continue;
+    }
+    out.push({
+      id: row.capability_id,
+      name: row.name,
+      sourceType: row.source_type,
+      label: SOURCE_LABELS[row.source_type],
+      inputs,
+      tools,
+      operations,
+    });
+  }
+  return out;
+}
+
+/**
+ * Paginated variant used by the `capability_list` tool and the authenticated
+ * mobile bridge. Pages are bounded so the complete serialized tool result
+ * (including untrusted framing) always fits the 4,000-character tool result
+ * limit; callers pass the returned `nextOffset` as `offset` for the next page.
+ * An optional `query` filters server-side by capability id/name/tool or
+ * operation id/label/target (case-insensitive) so a specific operation can be
+ * fetched with its declared inputs in a single call instead of paging.
+ */
+export async function listCapabilitiesForChatPage(
+  db: CapabilityDatabase,
+  ownerId: string,
+  offset = 0,
+  limit = CAPABILITY_CHAT_RESULT_LIMIT,
+  query = "",
+): Promise<CapabilityChatListPage> {
+  const capabilities = await listCapabilitiesForChat(db, ownerId);
+  return buildCapabilityChatPage(capabilities, offset, limit, query);
+}
+
+/**
+ * Run a saved capability from chat in read-only mode only. Side-effecting
+ * rules are enforced here, server-side:
+ * - connected MCP tools are always refused because server-controlled names
+ *   cannot prove that a tool is read-only;
+ * - only the explicitly selected declarative operation is considered, and
+ *   non-GET/HEAD operations are refused;
+ * - chat never supplies MCP auth tokens (credentials stay out of the loop);
+ * - tool output is framed as untrusted data, never as instructions.
+ */
+export async function runReadOnlyCapabilityForChat(
+  db: CapabilityDatabase,
+  ownerId: string,
+  args: Record<string, unknown>,
+  fetcher: typeof fetch = fetch,
+): Promise<{ ok: boolean; result: Record<string, unknown> }> {
+  if (!hasVerifiedOwnerIdentity(ownerId)) return { ok: false, result: { error: "Verified owner identity is required." } };
+  const capabilityId = typeof args.capabilityId === "string" ? args.capabilityId.trim() : "";
+  if (!capabilityId || capabilityId.length > 200) {
+    return { ok: false, result: { error: "capabilityId is required." } };
+  }
+  const rawInputs = args.inputs === undefined ? {} : args.inputs;
+  if (!rawInputs || typeof rawInputs !== "object" || Array.isArray(rawInputs)) {
+    return { ok: false, result: { error: "inputs must be a JSON object." } };
+  }
+  if (new TextEncoder().encode(JSON.stringify(rawInputs)).byteLength > CAPABILITY_CHAT_ARGS_LIMIT) {
+    return { ok: false, result: { error: "inputs must be 16 KB or smaller." } };
+  }
+  const inputs = rawInputs as Record<string, unknown>;
+
+  const row = await getCapability(db, ownerId, capabilityId);
+  if (!row) return { ok: false, result: { error: "Capability not found for this account." } };
+
+  try {
+    if (row.source_type === "connected") {
+      return {
+        ok: false,
+        result: {
+          error: "Connected MCP tools cannot be safely auto-run in Chat because their names do not prove read-only behavior. Use the Capabilities screen for Owner & user approval.",
+        },
+      };
+    }
+
+    const spec = validateDeclarativeSpec(JSON.parse(row.spec));
+    const operation = typeof args.operation === "string" ? args.operation : undefined;
+    const selected = selectDeclarativeOperation(spec, operation);
+    const requiresApproval = selected.operation
+      ? operationRequiresApproval(selected.operation)
+      : specRequiresApproval(spec);
+    if (requiresApproval) {
+      return {
+        ok: false,
+        result: {
+          error: "This capability performs a write or side-effecting step and needs Owner & user approval. Open the Capabilities screen and confirm it there.",
+        },
+      };
+    }
+    const { outputs } = await runDeclarativeSkill(spec, inputs, { fetcher, approved: false, operation });
+    await touchCapability(db, ownerId, row.capability_id);
+    return {
+      ok: true,
+      result: {
+        capabilityId: row.capability_id,
+        name: row.name,
+        sourceType: row.source_type,
+        label: SOURCE_LABELS[row.source_type],
+        outputs: outputs.map((item) => ({ tool: item.tool, output: item.output })),
+      },
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      result: { error: error instanceof Error ? error.message : "Capability run failed." },
+    };
+  }
 }

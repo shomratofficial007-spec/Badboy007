@@ -841,6 +841,40 @@ async function executeLocalAgentTool(
   }
 }
 
+async function getCapabilityChatListPage(offset: number, query: string | undefined, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  const params = new URLSearchParams({ offset: String(offset) });
+  if (query) params.set('query', query);
+  const response = await expoFetch(apiUrl(`/capabilities/chat/list?${params.toString()}`), {
+    method: 'GET',
+    headers: { Accept: 'application/json', Authorization: await ownerAuthorizationHeader() },
+    signal,
+  });
+  const body = await response.json().catch(() => ({})) as Record<string, unknown> & { error?: unknown };
+  if (!response.ok) {
+    throw new Error(typeof body.error === 'string' ? body.error : `Capability list failed (HTTP ${response.status}).`);
+  }
+  return body;
+}
+
+async function runCapabilityChatTool(args: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: boolean; result: unknown }> {
+  const response = await expoFetch(apiUrl('/capabilities/chat/run'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Authorization: await ownerAuthorizationHeader(),
+    },
+    body: JSON.stringify(args),
+    signal,
+  });
+  const body = await response.json().catch(() => ({})) as { ok?: unknown; result?: unknown; error?: string };
+  if (!response.ok) {
+    throw new Error(body.error ?? `Capability run failed (HTTP ${response.status}).`);
+  }
+  if (typeof body.ok !== 'boolean') throw new Error('Capability bridge returned an invalid result.');
+  return { ok: body.ok, result: body.result };
+}
+
 async function runLocalAgentTool(
   name: string,
   rawArguments: string,
@@ -909,6 +943,33 @@ async function runLocalAgentTool(
         throw new Error('google_calendar_events accepts only an optional UTC ISO-8601 timeMin.');
       }
       return { ok: true, result: await getCalendarEvents(typeof args.timeMin === 'string' ? args.timeMin : new Date().toISOString(), signal) };
+    }
+    if (name === 'capability_list') {
+      requireExactKeys(args, ['offset', 'query']);
+      if (args.offset !== undefined && (typeof args.offset !== 'number' || !Number.isSafeInteger(args.offset) || args.offset < 0 || args.offset > 100_000)) {
+        throw new Error('capability_list offset must be a non-negative integer.');
+      }
+      let query: string | undefined;
+      if (args.query !== undefined) {
+        if (typeof args.query !== 'string' || !args.query.trim() || args.query.trim().length > 120) {
+          throw new Error('capability_list query must contain 1–120 characters.');
+        }
+        query = args.query.trim();
+      }
+      return { ok: true, result: await getCapabilityChatListPage(typeof args.offset === 'number' ? args.offset : 0, query, signal) };
+    }
+    if (name === 'capability_run') {
+      requireExactKeys(args, ['capabilityId', 'operation', 'inputs']);
+      if (typeof args.capabilityId !== 'string' || !args.capabilityId.trim() || args.capabilityId.length > 200) {
+        throw new Error('capability_run requires a capabilityId up to 200 characters.');
+      }
+      if (args.operation !== undefined && (typeof args.operation !== 'string' || args.operation.length > 80)) {
+        throw new Error('capability_run operation must be a string up to 80 characters.');
+      }
+      if (args.inputs !== undefined && (!args.inputs || typeof args.inputs !== 'object' || Array.isArray(args.inputs))) {
+        throw new Error('capability_run inputs must be a JSON object.');
+      }
+      return await runCapabilityChatTool(args, signal);
     }
     throw new Error('Tool is not in the Badboy allowlist.');
 
@@ -1093,6 +1154,37 @@ function trimTokenPunctuation(token: string): string {
   return token.slice(start, end);
 }
 
+const CAPABILITY_WORD_PATTERN = /\b(?:capabilities|capability)\b/gi;
+const CAPABILITY_ACTION_PATTERN = /\b(?:list|show|find|search|run|use|execute|call)\b/gi;
+const BANGLA_CAPABILITY_PATTERN = /(?:ক্যাপাবিলিট(?:ি|িগুলো|গুলি|িস)|আমার|সংরক্ষিত|সেভ করা)/g;
+const BANGLA_ACTION_PATTERN = /(?:দেখাও|দেখান|দেখো|তালিকা|চালাও|চালান|চালিয়ে|রান|খুঁজে|খোঁজো)/g;
+const ARITHMETIC_INTENT_PATTERN = /\d\s*[+*/%-]\s*\d/;
+
+function collectMatchPositions(text: string, pattern: RegExp): number[] {
+  const positions: number[] = [];
+  pattern.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    positions.push(match.index);
+    if (match[0].length === 0) pattern.lastIndex += 1;
+  }
+  pattern.lastIndex = 0;
+  return positions;
+}
+
+function hasNearbyMatches(text: string, left: RegExp, right: RegExp): boolean {
+  const leftPositions = collectMatchPositions(text, left);
+  if (leftPositions.length === 0) return false;
+  const rightPositions = collectMatchPositions(text, right);
+  if (rightPositions.length === 0) return false;
+  let rightIndex = 0;
+  for (const leftPosition of leftPositions) {
+    while (rightIndex < rightPositions.length && rightPositions[rightIndex] < leftPosition - 80) rightIndex += 1;
+    if (rightIndex < rightPositions.length && rightPositions[rightIndex] <= leftPosition + 80) return true;
+  }
+  return false;
+}
+
 function isIpv4Token(token: string): boolean {
   if (token.length < 7 || token.length > 15) return false;
   const parts = token.split('.');
@@ -1108,10 +1200,18 @@ function isEmailToken(token: string): boolean {
   return dotIndex > 0 && dotIndex < domain.length - 1 && !domain.includes('..');
 }
 
-export function isToolIntentMessage(message: string): boolean {
+export function isToolIntentMessage(
+  message: string,
+  enabledPluginIds: AgentPluginId[] = DEFAULT_AGENT_PLUGIN_IDS,
+): boolean {
   const normalized = message.toLocaleLowerCase();
   if (TOOL_INTENT_PHRASES.some((phrase) => normalized.includes(phrase))) return true;
-  if (/\d\s*[+*/%-]\s*\d/.test(message)) return true;
+  if (enabledPluginIds.includes("capabilities") && normalized.length <= 20_000) {
+    const capabilityIntent = hasNearbyMatches(normalized, CAPABILITY_WORD_PATTERN, CAPABILITY_ACTION_PATTERN)
+      || hasNearbyMatches(normalized, BANGLA_CAPABILITY_PATTERN, BANGLA_ACTION_PATTERN);
+    if (capabilityIntent) return true;
+  }
+  if (ARITHMETIC_INTENT_PATTERN.test(message)) return true;
   return message.split(/\s+/).some((rawToken) => {
     const token = trimTokenPunctuation(rawToken);
     return isIpv4Token(token) || isEmailToken(token);
@@ -1173,7 +1273,7 @@ export async function streamAgenticReply(
   }
   const safeMemoryContext = memoryContext.trim().slice(0, 5000);
   const safeSkillContext = skillContext.trim().slice(0, 4000);
-  const toolIntent = isToolIntentMessage(message);
+  const toolIntent = isToolIntentMessage(message, enabledPluginIds);
   const workflowMode: 'single' | 'tools' | 'multi' = settings.developerMode ? 'multi' : toolIntent ? 'tools' : 'single';
   const deviceClock = formatDeviceClockForPrompt(buildDeviceClock());
   const personalityWithTemporalContext = `${settings.personality}\n\n${deviceClock}`;

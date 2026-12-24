@@ -23,6 +23,19 @@ test("defaults to safe read-only plugins and persists owner toggles", async () =
   assert.equal((await storage.loadEnabledPluginIds()).includes("slack-history"), true);
 });
 
+test("capabilities plugin is opt-in and stays off by default", async () => {
+  const storage = await storagePromise;
+  stored = null;
+  assert.equal((await storage.loadEnabledPluginIds()).includes("capabilities"), false);
+  const enabled = await storage.setAgentPluginEnabled("capabilities", true);
+  assert.equal(enabled.includes("capabilities"), true);
+  assert.equal(enabled.length, 6);
+  assert.equal((await storage.loadEnabledPluginIds()).includes("capabilities"), true);
+  const disabled = await storage.setAgentPluginEnabled("capabilities", false);
+  assert.equal(disabled.includes("capabilities"), false);
+  assert.equal(disabled.length, 5);
+});
+
 test("rejects corrupt or unknown persisted plugin IDs", async () => {
   const storage = await storagePromise;
   stored = "{broken";

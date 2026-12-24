@@ -253,7 +253,7 @@ export default function CapabilitiesScreen() {
       <Text style={[styles.eyebrow, { color: colors.primary }]}>UNIVERSAL CAPABILITY LAYER</Text>
       <Text style={[styles.title, { color: colors.foreground }]}>Capabilities</Text>
       <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>
-        “GitHub MCP কানেক্ট করে কাজ করো”, “Stripe plugin যোগ করে…”, “Notion skill দিয়ে…” — বললে Badboy প্রথমে আসল MCP চেষ্টা করবে, না হলে adapter, শেষে নিজে সমতুল্য synthesized skill বানাবে এবং সৎভাবে লেবেল দেখাবে।
+        “GitHub MCP কানেক্ট করে কাজ করো” বা “Stripe plugin যোগ করে…” বললে Badboy MCP বা OpenAPI adapter চেষ্টা করবে। কার্যকর সমতুল্য না বানাতে পারলে কিছু সংরক্ষণ না করে কারণ জানাবে।
       </Text>
 
       <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>

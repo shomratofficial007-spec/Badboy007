@@ -15,7 +15,11 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const summary = readFileSync(join(root, 'docs', 'AI-SUMMARY.md'), 'utf8').trim();
+// Normalize CRLF/CR to LF so the generated file is byte-identical on
+// Windows and Linux checkouts (Feature Knowledge Sync compares the file).
+const summary = readFileSync(join(root, 'docs', 'AI-SUMMARY.md'), 'utf8')
+  .replace(/\r\n?/g, '\n')
+  .trim();
 if (!summary) {
   throw new Error('docs/AI-SUMMARY.md is empty; refusing to generate an empty knowledge summary.');
 }
