@@ -162,25 +162,72 @@ function redactUpstreamSecrets(detail: string): string {
     .replace(/\b[A-Za-z0-9_-]{32,}\b/g, "[redacted]");
 }
 
+function readJsonStringAt(text: string, colonIdx: number): string | null {
+  let cursor = colonIdx + 1;
+  while (cursor < text.length && /\s/.test(text[cursor])) cursor += 1;
+  if (text[cursor] !== '"') return null;
+  cursor += 1;
+  let value = "";
+  while (cursor < text.length) {
+    const ch = text[cursor];
+    if (ch === "\\") {
+      const next = text[cursor + 1];
+      if (next === undefined) break;
+      value += next === "n" ? "\n" : next === "t" ? "\t" : next === "r" ? "\r" : next;
+      cursor += 2;
+      continue;
+    }
+    if (ch === '"') break;
+    value += ch;
+    cursor += 1;
+  }
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, 240) : null;
+}
+
+function extractJsonErrorField(text: string, keys: readonly string[]): string | null {
+  for (const key of keys) {
+    const marker = `"${key}"`;
+    let from = 0;
+    while (from < text.length) {
+      const idx = text.indexOf(marker, from);
+      if (idx === -1) break;
+      let cursor = idx + marker.length;
+      while (cursor < text.length && /\s/.test(text[cursor])) cursor += 1;
+      if (text[cursor] === ":") {
+        const parsed = readJsonStringAt(text, cursor);
+        if (parsed) return parsed;
+      }
+      from = cursor + 1;
+    }
+  }
+  return null;
+}
+
 async function readUpstreamErrorDetail(response: Response): Promise<string | null> {
   try {
     // Cap bytes before string work so a huge error body cannot balloon memory.
+    const limit = 400;
     const reader = response.body?.getReader();
     let text = "";
     if (reader) {
-      const limit = 400;
-      while (text.length < limit) {
+      const decoder = new TextDecoder();
+      let bytesRead = 0;
+      while (bytesRead < limit) {
         const { done, value } = await reader.read();
         if (done) break;
-        text += new TextDecoder().decode(value, { stream: true });
-        if (text.length >= limit) {
-          text = text.slice(0, limit);
+        const remaining = limit - bytesRead;
+        const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+        bytesRead += slice.byteLength;
+        text += decoder.decode(slice, { stream: true });
+        if (bytesRead >= limit) {
           try { await reader.cancel(); } catch { /* ignore */ }
           break;
         }
       }
+      text += decoder.decode();
     } else {
-      text = (await response.text()).slice(0, 400);
+      text = (await response.text()).slice(0, limit);
     }
     text = text.trim();
     if (!text) return null;
@@ -197,13 +244,61 @@ async function readUpstreamErrorDetail(response: Response): Promise<string | nul
         detail = parsed.message.trim().slice(0, 240);
       }
     } catch {
-      /* plain text body */
+      // Truncated JSON exceeding the 400-byte cap: pull message/error field if present.
+      if (text.startsWith("{")) {
+        detail = extractJsonErrorField(text, ["message", "error"]);
+      }
     }
     if (!detail) detail = text.slice(0, 240);
     return redactUpstreamSecrets(detail);
   } catch {
     return null;
   }
+}
+
+async function fetchValidatedUpstream(
+  url: string,
+  init: RequestInit,
+  label: string,
+  fallbackSuffix: string,
+): Promise<{ response: Response } | { errorResponse: Response }> {
+  let upstream: Response;
+  try {
+    upstream = await fetchUpstream(url, init);
+  } catch {
+    return {
+      errorResponse: jsonResponse(502, {
+        code: "PROVIDER_UNAVAILABLE",
+        error: "The selected AI provider could not be reached. Check the endpoint and try again.",
+      }),
+    };
+  }
+
+  if (upstream.status >= 300 && upstream.status < 400) {
+    await upstream.body?.cancel();
+    return {
+      errorResponse: jsonResponse(502, {
+        code: "PROVIDER_REDIRECT_BLOCKED",
+        error: "Provider redirects are blocked for credential safety. Use the final HTTPS API endpoint.",
+      }),
+    };
+  }
+
+  if (!upstream.ok) {
+    const status = upstream.status === 429 ? 429 : upstream.status >= 500 ? 502 : upstream.status;
+    const upstreamDetail = await readUpstreamErrorDetail(upstream);
+    return {
+      errorResponse: jsonResponse(status, {
+        code: "PROVIDER_REQUEST_FAILED",
+        error: upstreamDetail
+          ? (label + " (HTTP " + upstream.status + "): " + upstreamDetail)
+          : (label + " (HTTP " + upstream.status + "). " + fallbackSuffix),
+        upstreamStatus: upstream.status,
+      }),
+    };
+  }
+
+  return { response: upstream };
 }
 
 async function fetchUpstream(
@@ -267,9 +362,9 @@ export async function handleProviderChatProxy(
     });
   }
 
-  let upstream: Response;
-  try {
-    upstream = await fetchUpstream(baseUrl + "/chat/completions", {
+  const upstreamResult = await fetchValidatedUpstream(
+    baseUrl + "/chat/completions",
+    {
       method: "POST",
       headers: new Headers({
         ...Object.fromEntries(buildUpstreamHeaders(providerId, apiKey, "text/event-stream").entries()),
@@ -282,33 +377,12 @@ export async function handleProviderChatProxy(
         max_tokens: 4096,
       }),
       signal: request.signal,
-    });
-  } catch {
-    return jsonResponse(502, {
-      code: "PROVIDER_UNAVAILABLE",
-      error: "The selected AI provider could not be reached. Check the endpoint and try again.",
-    });
-  }
-
-  if (upstream.status >= 300 && upstream.status < 400) {
-    await upstream.body?.cancel();
-    return jsonResponse(502, {
-      code: "PROVIDER_REDIRECT_BLOCKED",
-      error: "Provider redirects are blocked for credential safety. Use the final HTTPS API endpoint.",
-    });
-  }
-
-  if (!upstream.ok) {
-    const status = upstream.status === 429 ? 429 : upstream.status >= 500 ? 502 : upstream.status;
-    const upstreamDetail = await readUpstreamErrorDetail(upstream);
-    return jsonResponse(status, {
-      code: "PROVIDER_REQUEST_FAILED",
-      error: upstreamDetail
-        ? ("Provider request failed (HTTP " + upstream.status + "): " + upstreamDetail)
-        : ("Provider request failed (HTTP " + upstream.status + "). Check the API key, model and base URL."),
-      upstreamStatus: upstream.status,
-    });
-  }
+    },
+    "Provider request failed",
+    "Check the API key, model and base URL.",
+  );
+  if ("errorResponse" in upstreamResult) return upstreamResult.errorResponse;
+  const upstream = upstreamResult.response;
 
   const contentType = upstream.headers.get("Content-Type") ?? "";
   if (!upstream.body || !contentType.toLowerCase().includes("text/event-stream")) {
@@ -434,39 +508,18 @@ export async function handleProviderModelsProxy(
     });
   }
 
-  let upstream: Response;
-  try {
-    upstream = await fetchUpstream(modelsUrl, {
+  const upstreamResult = await fetchValidatedUpstream(
+    modelsUrl,
+    {
       method: "GET",
       headers: buildUpstreamHeaders(providerId, apiKey, "application/json"),
       signal: request.signal,
-    });
-  } catch {
-    return jsonResponse(502, {
-      code: "PROVIDER_UNAVAILABLE",
-      error: "The selected AI provider could not be reached. Check the endpoint and try again.",
-    });
-  }
-
-  if (upstream.status >= 300 && upstream.status < 400) {
-    await upstream.body?.cancel();
-    return jsonResponse(502, {
-      code: "PROVIDER_REDIRECT_BLOCKED",
-      error: "Provider redirects are blocked for credential safety. Use the final HTTPS API endpoint.",
-    });
-  }
-
-  if (!upstream.ok) {
-    const status = upstream.status === 429 ? 429 : upstream.status >= 500 ? 502 : upstream.status;
-    const upstreamDetail = await readUpstreamErrorDetail(upstream);
-    return jsonResponse(status, {
-      code: "PROVIDER_REQUEST_FAILED",
-      error: upstreamDetail
-        ? ("Provider model list failed (HTTP " + upstream.status + "): " + upstreamDetail)
-        : ("Provider model list failed (HTTP " + upstream.status + "). Check the API key and base URL."),
-      upstreamStatus: upstream.status,
-    });
-  }
+    },
+    "Provider model list failed",
+    "Check the API key and base URL.",
+  );
+  if ("errorResponse" in upstreamResult) return upstreamResult.errorResponse;
+  const upstream = upstreamResult.response;
 
   let result: unknown;
   try {

@@ -426,3 +426,60 @@ test('additional providers accept Groq-compatible chat completion requests', asy
     globalThis.fetch = originalFetch;
   }
 });
+
+test('readUpstreamErrorDetail handles split UTF-8 chunks and truncated JSON bodies', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    const utf8Bytes = new TextEncoder().encode(JSON.stringify({ error: { message: 'অনুমতি নেই' } }));
+    const splitAt = utf8Bytes.indexOf(0xe0) + 1; // split inside multi-byte Bengali character
+    globalThis.fetch = async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(utf8Bytes.subarray(0, splitAt));
+        controller.enqueue(utf8Bytes.subarray(splitAt));
+        controller.close();
+      },
+    }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+
+    const utf8Res = await handleProviderChatProxy(
+      new Request('https://worker.example/api/assistant/provider-chat', {
+        method: 'POST',
+        headers: { 'X-Provider-Key': 'k' },
+      }),
+      {
+        providerId: 'groq',
+        baseUrl: 'https://api.groq.com/openai/v1',
+        model: 'llama-3.3-70b-versatile',
+        messages: [{ role: 'user', content: 'hi' }],
+      },
+    );
+    const utf8Body = await utf8Res.json() as { error: string };
+    assert.equal(utf8Res.status, 400);
+    assert.ok(utf8Body.error.includes('অনুমতি নেই'), utf8Body.error);
+    assert.ok(!utf8Body.error.includes('\uFFFD'), utf8Body.error);
+
+    const longJson = JSON.stringify({
+      error: { message: 'Model quota exceeded', details: 'x'.repeat(500) },
+    });
+    globalThis.fetch = async () => new Response(longJson, {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const longRes = await handleProviderChatProxy(
+      new Request('https://worker.example/api/assistant/provider-chat', {
+        method: 'POST',
+        headers: { 'X-Provider-Key': 'k' },
+      }),
+      {
+        providerId: 'groq',
+        baseUrl: 'https://api.groq.com/openai/v1',
+        model: 'llama-3.3-70b-versatile',
+        messages: [{ role: 'user', content: 'hi' }],
+      },
+    );
+    const longBody = await longRes.json() as { error: string };
+    assert.equal(longRes.status, 400);
+    assert.equal(longBody.error, 'Provider request failed (HTTP 400): Model quota exceeded');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
