@@ -1,14 +1,16 @@
 import { useRouter } from 'expo-router';
 import { Pressable, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useKeepAwake } from 'expo-keep-awake';
 
 import BadboyVoiceScreen from '@/components/voice-unique/BadboyVoiceScreen';
 
 /**
  * Unique Badboy Voice picker (orb + wave + gender tint).
- * Opened from Settings → Voice → "নতুন Voice UI".
+ * Keep-awake is active only while this screen is mounted; unmount releases it.
  */
 export default function VoiceRoute() {
+  useKeepAwake();
   const router = useRouter();
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: '#07070A' }} edges={['top', 'left', 'right']}>
