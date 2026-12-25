@@ -176,12 +176,10 @@ function credentialMatchesEndpoint(
     return null;
   }
   const official = officialProviderBaseUrl(providerId);
-  if (official !== null) {
-    return official === normalizedExpectedBaseUrl ? credential.apiKey : null;
-  }
-  // custom / cloudflare: no official preset URL — unbound legacy key may
-  // resolve against the active settings endpoint (then auto-bound on get).
-  return credential.apiKey;
+  // Credentials saved before endpoint binding carried no origin marker. Treat
+  // them as belonging only to the provider's official preset endpoint, never
+  // to a custom proxy URL (or an unknown endpoint for custom/Cloudflare).
+  return official === normalizedExpectedBaseUrl ? credential.apiKey : null;
 }
 
 async function readLegacyCredential(
@@ -283,7 +281,7 @@ export async function getProviderApiKey(
     if (!(await SecureStore.isAvailableAsync())) return null;
     // Queue serializes resolve+optional bind with save/delete so a concurrent
     // Remove-all cannot be overwritten by a late migration write (Devin #255).
-    return enqueueProviderCredentialOperation(providerId, async () => {
+    return await enqueueProviderCredentialOperation(providerId, async () => {
       const credentials = await readStoredCredentials(providerId);
       if (!credentials) return null;
       for (let index = credentials.length - 1; index >= 0; index -= 1) {
