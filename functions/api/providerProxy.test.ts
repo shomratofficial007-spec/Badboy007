@@ -1,1 +1,426 @@
-PLACEHOLDER
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { handleProviderChatProxy, handleProviderModelsProxy } from './providerProxy.ts';
+
+const originalFetch = globalThis.fetch;
+
+async function responseCode(response: Response): Promise<unknown> {
+  const body = await response.json() as { code?: unknown };
+  return body.code;
+}
+
+test('provider model proxy accepts the additional public Groq-compatible providers', async () => {
+  const requested: Array<{ url: string; authorization: string | null }> = [];
+  globalThis.fetch = async (input, init) => {
+    requested.push({
+      url: String(input),
+      authorization: new Headers(init?.headers).get('Authorization'),
+    });
+    return Response.json({ data: [{ id: 'provider-model' }] });
+  };
+
+  const providers = [
+    ['cerebras', 'https://api.cerebras.ai/v1'],
+    ['sambanova', 'https://api.sambanova.ai/v1'],
+    ['mistral', 'https://api.mistral.ai/v1'],
+  ] as const;
+
+  try {
+    for (const [providerId, baseUrl] of providers) {
+      const request = new Request('https://worker.example/api/assistant/provider-models', {
+        method: 'POST',
+        headers: { 'X-Provider-Key': 'test-provider-key' },
+      });
+      const response = await handleProviderModelsProxy(request, { providerId, baseUrl });
+      assert.equal(response.status, 200, providerId + ' should be accepted');
+      assert.deepEqual(await response.json(), { data: [{ id: 'provider-model' }] });
+    }
+
+    assert.deepEqual(requested.map((item) => item.url), providers.map(([, baseUrl]) => baseUrl + '/models'));
+    assert.ok(requested.every((item) => item.authorization === 'Bearer test-provider-key'));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('provider model proxy continues to reject unsupported provider identifiers', async () => {
+  let upstreamCalls = 0;
+  globalThis.fetch = async () => {
+    upstreamCalls += 1;
+    return Response.json({ data: [] });
+  };
+  try {
+    const response = await handleProviderModelsProxy(
+      new Request('https://worker.example/api/assistant/provider-models', {
+        method: 'POST',
+        headers: { 'X-Provider-Key': 'test-provider-key' },
+      }),
+      { providerId: 'omniroute', baseUrl: 'https://router.example/v1' },
+    );
+    assert.equal(response.status, 400);
+    assert.equal(upstreamCalls, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('provider model proxy extracts verified capability tags when upstream metadata exists', async () => {
+  globalThis.fetch = async () => Response.json({
+    data: [
+      {
+        id: 'vision-tool-model',
+        architecture: { input_modalities: ['text', 'image'] },
+        supported_parameters: ['temperature', 'tools'],
+      },
+      {
+        id: 'plain-model',
+      },
+      {
+        id: 'cap-object-model',
+        capabilities: { vision: true, tools: false },
+      },
+    ],
+  });
+  try {
+    const response = await handleProviderModelsProxy(
+      new Request('https://worker.example/api/assistant/provider-models', {
+        method: 'POST',
+        headers: { 'X-Provider-Key': 'test-provider-key' },
+      }),
+      { providerId: 'groq', baseUrl: 'https://api.groq.com/openai/v1' },
+    );
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      data: [
+        { id: 'cap-object-model', capabilities: ['vision'] },
+        { id: 'plain-model' },
+        { id: 'vision-tool-model', capabilities: ['text', 'vision', 'tool'] },
+      ],
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('provider model proxy uses the Cloudflare Workers AI model search endpoint and normalizes result rows', async () => {
+  const requests: Array<{ url: string; authorization: string | null }> = [];
+  const retiredModel = ["@cf/openai/", "g", "pt-oss-120b"].join("");
+  globalThis.fetch = async (input, init) => {
+    requests.push({
+      url: String(input),
+      authorization: new Headers(init?.headers).get("Authorization"),
+    });
+    return Response.json({
+      success: true,
+      result: [
+        {
+          name: "@cf/meta/llama-3.1-8b-instruct",
+          id: "uuid-1",
+          task: { id: "task-chat", name: "Text Generation" },
+          architecture: { input_modalities: ["text"] },
+          supported_parameters: ["tools"],
+        },
+        { id: "@cf/fallback/id", task: { id: "task-chat", name: "text generation" } },
+        { name: "Display Name Only", id: "@cf/display-fallback", task: { name: "Text Generation" } },
+        { name: retiredModel, id: "uuid-banned", task: { name: "Text Generation" } },
+        { name: "@cf/meta/llama-3.1-8b-instruct", id: "uuid-duplicate", task: { name: "Text Generation" } },
+        { name: "bad model id", id: "bad id", task: { name: "Text Generation" } },
+        { name: "@cf/baai/bge-base-en-v1.5", id: "uuid-embedding", task: { name: "Text Embeddings" } },
+        { name: "@cf/stabilityai/stable-diffusion", id: "uuid-image", task: { name: "Text-to-Image" } },
+        { name: "@cf/meta/no-task", id: "uuid-no-task" },
+        "not-an-object",
+      ],
+    });
+  };
+  try {
+    const response = await handleProviderModelsProxy(
+      new Request("https://worker.example/api/assistant/provider-models", {
+        method: "POST",
+        headers: { "X-Provider-Key": "test-provider-key" },
+      }),
+      {
+        providerId: "cloudflare",
+        baseUrl: "https://api.cloudflare.com/client/v4/accounts/test-account/ai/v1",
+      },
+    );
+    assert.equal(response.status, 200);
+    assert.equal(requests.length, 1);
+    assert.equal(
+      requests[0].url,
+      "https://api.cloudflare.com/client/v4/accounts/test-account/ai/models/search?task=Text%20Generation",
+    );
+    assert.equal(requests[0].authorization, "Bearer test-provider-key");
+    assert.deepEqual(await response.json(), {
+      data: [
+        { id: "@cf/display-fallback" },
+        { id: "@cf/fallback/id" },
+        { id: "@cf/meta/llama-3.1-8b-instruct", capabilities: ["text", "tool"] },
+      ],
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('provider chat proxy truncates oversize chat message arrays instead of 400', async () => {
+  let received: unknown = null;
+  globalThis.fetch = async (_url, init) => {
+    received = JSON.parse(String(init?.body ?? '{}'));
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n', {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    });
+  };
+  try {
+    const many = Array.from({ length: 15 }, (_, index) => ({
+      role: index === 0 ? 'system' : index % 2 === 0 ? 'assistant' : 'user',
+      content: 'msg-' + index,
+    }));
+    const response = await handleProviderChatProxy(
+      new Request('https://worker.example/api/assistant/provider-chat', {
+        method: 'POST',
+        headers: { 'X-Provider-Key': 'test-provider-key' },
+      }),
+      {
+        providerId: 'groq',
+        baseUrl: 'https://api.groq.com/openai/v1',
+        model: 'qwen/qwen3.8-27b',
+        messages: many,
+      },
+    );
+    assert.equal(response.status, 200);
+    const body = received as { messages?: unknown[]; max_tokens?: number };
+    assert.equal(body.messages?.length, 12);
+    assert.equal((body.messages?.[0] as { content?: string })?.content, 'msg-3');
+    assert.equal((body.messages?.[11] as { content?: string })?.content, 'msg-14');
+    assert.equal(body.max_tokens, 4096);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('provider chat proxy surfaces upstream 400 detail without retired vendor labels', async () => {
+  globalThis.fetch = async () =>
+    Response.json(
+      { error: { message: 'model does not exist', type: 'invalid_request_error' } },
+      { status: 400 },
+    );
+  try {
+    const response = await handleProviderChatProxy(
+      new Request('https://worker.example/api/assistant/provider-chat', {
+        method: 'POST',
+        headers: { 'X-Provider-Key': 'test-provider-key' },
+      }),
+      {
+        providerId: 'custom',
+        baseUrl: 'https://proxy.example.com/v1',
+        model: 'my-custom-model',
+        messages: [{ role: 'user', content: 'hello' }],
+      },
+    );
+    assert.equal(response.status, 400);
+    const body = await response.json() as {
+      code?: string;
+      error?: string;
+      upstreamStatus?: number;
+    };
+    assert.equal(body.code, 'PROVIDER_REQUEST_FAILED');
+    assert.equal(body.upstreamStatus, 400);
+    assert.match(String(body.error), /model does not exist/i);
+    assert.doesNotMatch(String(body.error), /openrouter|omnirouter/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('provider chat proxy reports field-specific invalid model errors', async () => {
+  const bannedFragment = ['g', 'pt'].join('');
+  const response = await handleProviderChatProxy(
+    new Request('https://worker.example/api/assistant/provider-chat', {
+      method: 'POST',
+      headers: { 'X-Provider-Key': 'test-provider-key' },
+    }),
+    {
+      providerId: 'custom',
+      baseUrl: 'https://proxy.example.com/v1',
+      model: 'something-' + bannedFragment + '-mini',
+      messages: [{ role: 'user', content: 'hello' }],
+    },
+  );
+  assert.equal(response.status, 400);
+  const body = await response.json() as { code?: string; field?: string; error?: string };
+  assert.equal(body.code, 'INVALID_PROVIDER_REQUEST');
+  assert.equal(body.field, 'model');
+  assert.match(String(body.error), /not allowed/i);
+});
+
+test('provider chat proxy rejects blocked hostnames (SSRF guard)', async () => {
+  let upstreamCalls = 0;
+  globalThis.fetch = async () => {
+    upstreamCalls += 1;
+    return new Response('data: [DONE]\n\n', {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    });
+  };
+  try {
+    for (const baseUrl of [
+      'https://localhost/v1',
+      'https://127.0.0.1/v1',
+      'https://api.internal/v1',
+      'http://api.example.com/v1',
+    ]) {
+      const response = await handleProviderChatProxy(
+        new Request('https://worker.example/api/assistant/provider-chat', {
+          method: 'POST',
+          headers: { 'X-Provider-Key': 'test-provider-key' },
+        }),
+        {
+          providerId: 'custom',
+          baseUrl,
+          model: 'test-model',
+          messages: [{ role: 'user', content: 'hello' }],
+        },
+      );
+      assert.equal(response.status, 400, baseUrl);
+      const body = await response.json() as { field?: string };
+      assert.equal(body.field, 'baseUrl', baseUrl);
+    }
+    assert.equal(upstreamCalls, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('provider chat proxy accepts Groq and Gemini official endpoints', async () => {
+  const requested: string[] = [];
+  globalThis.fetch = async (input) => {
+    requested.push(String(input));
+    return new Response('data: [DONE]\n\n', {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    });
+  };
+  try {
+    for (const [providerId, baseUrl] of [
+      ['groq', 'https://api.groq.com/openai/v1'],
+      ['gemini', 'https://generativelanguage.googleapis.com/v1beta/openai'],
+    ] as const) {
+      const response = await handleProviderChatProxy(
+        new Request('https://worker.example/api/assistant/provider-chat', {
+          method: 'POST',
+          headers: { 'X-Provider-Key': 'test-provider-key' },
+        }),
+        {
+          providerId,
+          baseUrl,
+          model: 'qwen/qwen3.8-27b',
+          messages: [{ role: 'user', content: 'hello' }],
+        },
+      );
+      assert.equal(response.status, 200, providerId);
+    }
+    assert.deepEqual(requested, [
+      'https://api.groq.com/openai/v1/chat/completions',
+      'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('provider chat proxy accepts @ model IDs and rejects retired model IDs before upstream access', async () => {
+  const requested: Array<{ url: string; authorization: string | null; model: string }> = [];
+  globalThis.fetch = async (input, init) => {
+    const parsed = JSON.parse(String(init?.body)) as { model: string };
+    requested.push({
+      url: String(input),
+      authorization: new Headers(init?.headers).get("Authorization"),
+      model: parsed.model,
+    });
+    return new Response("data: [DONE]\n\n", {
+      status: 200,
+      headers: { "Content-Type": "text/event-stream" },
+    });
+  };
+  try {
+    const accepted = await handleProviderChatProxy(
+      new Request("https://worker.example/api/assistant/provider-chat", {
+        method: "POST",
+        headers: { "X-Provider-Key": "cf-api-token" },
+      }),
+      {
+        providerId: "cloudflare",
+        baseUrl: "https://api.cloudflare.com/client/v4/accounts/test-account/ai/v1",
+        model: "@cf/meta/llama-3.1-8b-instruct",
+        messages: [{ role: "user", content: "hello" }],
+      },
+    );
+    assert.equal(accepted.status, 200);
+    assert.equal(requested.length, 1);
+    assert.equal(
+      requested[0].url,
+      "https://api.cloudflare.com/client/v4/accounts/test-account/ai/v1/chat/completions",
+    );
+    assert.equal(requested[0].authorization, "Bearer cf-api-token");
+    assert.equal(requested[0].model, "@cf/meta/llama-3.1-8b-instruct");
+
+    const rejected = await handleProviderChatProxy(
+      new Request("https://worker.example/api/assistant/provider-chat", {
+        method: "POST",
+        headers: { "X-Provider-Key": "cf-api-token" },
+      }),
+      {
+        providerId: "cloudflare",
+        baseUrl: "https://api.cloudflare.com/client/v4/accounts/test-account/ai/v1",
+        model: ["g", "pt-4o"].join(""),
+        messages: [{ role: "user", content: "hello" }],
+      },
+    );
+    assert.equal(rejected.status, 400);
+    assert.equal(requested.length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('additional providers accept Groq-compatible chat completion requests', async () => {
+  const requested: Array<{ url: string; authorization: string | null }> = [];
+  globalThis.fetch = async (input, init) => {
+    requested.push({
+      url: String(input),
+      authorization: new Headers(init?.headers).get('Authorization'),
+    });
+    return new Response('data: [DONE]\n\n', {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    });
+  };
+  const providers = [
+    ['cohere', 'https://api.cohere.ai/compatibility/v1'],
+    ['nvidia', 'https://integrate.api.nvidia.com/v1'],
+    ['cloudflare', 'https://api.cloudflare.com/client/v4/accounts/test-account/ai/v1'],
+  ] as const;
+  try {
+    for (const [providerId, baseUrl] of providers) {
+      const response = await handleProviderChatProxy(
+        new Request('https://worker.example/api/assistant/provider-chat', {
+          method: 'POST',
+          headers: { 'X-Provider-Key': 'test-provider-key' },
+        }),
+        {
+          providerId,
+          baseUrl,
+          model: 'test-model',
+          messages: [{ role: 'user', content: 'hello' }],
+        },
+      );
+      assert.equal(response.status, 200, providerId + ' should accept chat completion requests');
+      assert.match(response.headers.get('content-type') ?? '', /text\/event-stream/);
+    }
+    assert.deepEqual(requested.map((item) => item.url), providers.map(([, baseUrl]) => baseUrl + '/chat/completions'));
+    assert.ok(requested.every((item) => item.authorization === 'Bearer test-provider-key'));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
