@@ -14,7 +14,13 @@ export default function VoiceRoute() {
     <SafeAreaView style={{ flex: 1, backgroundColor: '#07070A' }} edges={['top', 'left', 'right']}>
       <View style={{ paddingHorizontal: 16, paddingTop: 8, paddingBottom: 4 }}>
         <Pressable
-          onPress={() => router.back()}
+          onPress={() => {
+            if (router.canGoBack()) {
+              router.back();
+            } else {
+              router.replace('/');
+            }
+          }}
           accessibilityRole="button"
           accessibilityLabel="ফিরে যান"
           hitSlop={12}

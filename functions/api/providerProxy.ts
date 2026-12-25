@@ -59,86 +59,77 @@ function providerIdFrom(value: unknown): ProviderId | null {
     : null;
 }
 
-function providerKeyFrom(request: Request): string | null {
-  const key = request.headers.get("X-Provider-Key")?.trim() ?? "";
-  return key && key.length <= 4096 && !/[\r\n]/.test(key) ? key : null;
+function isBlockedHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  if (!host || !host.includes(".") || host.includes(":") || host.startsWith("[")) return true;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return true;
+  return [
+    "localhost",
+    ".localhost",
+    ".local",
+    ".internal",
+    ".test",
+    ".invalid",
+    ".example",
+    ".onion",
+  ].some((suffix) => host === suffix || host.endsWith(suffix));
 }
 
 function resolveProviderBaseUrl(providerId: ProviderId, value: unknown): string | null {
-  if (providerId === "custom" || providerId === "cloudflare") {
-    if (typeof value !== "string" || !value.trim()) return null;
-    try {
-      const url = new URL(value.trim());
-      if (url.protocol !== "https:") return null;
-      if (url.username || url.password || url.search || url.hash) return null;
-      return url.origin + url.pathname.replace(/\/+$/, "");
-    } catch {
-      return null;
-    }
-  }
-  return PROVIDER_BASE_URLS[providerId] || null;
-}
+  const supplied = typeof value === "string" ? value.trim() : "";
+  const raw = supplied || (providerId === "custom" ? "" : PROVIDER_BASE_URLS[providerId]);
+  if (!raw || raw.length > 2048) return null;
 
-function buildUpstreamHeaders(providerId: ProviderId, apiKey: string, accept: string): HeadersInit {
-  const headers: Record<string, string> = {
-    Accept: accept,
-    Authorization: "Bearer " + apiKey,
-  };
-  if (providerId === "cloudflare") {
-    // Cloudflare Workers AI uses the account token as Bearer as well.
-  }
-  return headers;
-}
-
-const MAX_PROVIDER_CHAT_MESSAGES = 12;
-const MAX_PROVIDER_MESSAGE_CHARS = 12_000;
-const MAX_PROVIDER_TOTAL_CHARS = 48_000;
-
-function validateMessages(value: unknown): ChatMessage[] | null {
-  if (!Array.isArray(value) || value.length < 1) return null;
-
-  // Keep the most recent messages when the client overshoots the cap.
-  // Rejecting with a bare 400 previously looked like a provider outage.
-  const source = value.length > MAX_PROVIDER_CHAT_MESSAGES
-    ? value.slice(-MAX_PROVIDER_CHAT_MESSAGES)
-    : value;
-
-  let totalCharacters = 0;
-  const messages: ChatMessage[] = [];
-  for (const item of source) {
-    if (!isRecord(item)) return null;
-    if (item.role !== "system" && item.role !== "user" && item.role !== "assistant") return null;
-    if (typeof item.content !== "string" || item.content.length > MAX_PROVIDER_MESSAGE_CHARS) return null;
-    totalCharacters += item.content.length;
-    if (totalCharacters > MAX_PROVIDER_TOTAL_CHARS) return null;
-    messages.push({ role: item.role, content: item.content });
-  }
-  return messages;
-}
-
-/** Read a short, safe upstream error snippet for client debugging. Never includes secrets. */
-async function readUpstreamErrorDetail(response: Response): Promise<string | null> {
+  let parsed: URL;
   try {
-    const text = (await response.text()).slice(0, 400).trim();
-    if (!text) return null;
-    try {
-      const parsed = JSON.parse(text) as Record<string, unknown>;
-      const err = parsed.error;
-      if (typeof err === "string" && err.trim()) return err.trim().slice(0, 240);
-      if (err && typeof err === "object") {
-        const msg = (err as Record<string, unknown>).message;
-        if (typeof msg === "string" && msg.trim()) return msg.trim().slice(0, 240);
-      }
-      if (typeof parsed.message === "string" && parsed.message.trim()) {
-        return parsed.message.trim().slice(0, 240);
-      }
-    } catch {
-      /* plain text body */
-    }
-    return text.slice(0, 240);
+    parsed = new URL(raw);
   } catch {
     return null;
   }
+
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash ||
+    (parsed.port !== "" && parsed.port !== "443") ||
+    isBlockedHostname(parsed.hostname)
+  ) {
+    return null;
+  }
+
+  return parsed.origin + parsed.pathname.replace(/\/+$/, "");
+}
+
+function providerKeyFrom(request: Request): string | null {
+  const key = request.headers.get("X-Provider-Key")?.trim() ?? "";
+  if (!key || key.length > 4096 || /[\r\n]/.test(key)) return null;
+  return key;
+}
+
+function buildUpstreamHeaders(providerId: ProviderId, apiKey: string, accept: string): Headers {
+  const headers = new Headers({
+    Authorization: "Bearer " + apiKey,
+    Accept: accept,
+  });
+  return headers;
+}
+
+function validateMessages(value: unknown): ChatMessage[] | null {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 12) return null;
+
+  let totalCharacters = 0;
+  const messages: ChatMessage[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) return null;
+    if (item.role !== "system" && item.role !== "user" && item.role !== "assistant") return null;
+    if (typeof item.content !== "string" || item.content.length > 12000) return null;
+    totalCharacters += item.content.length;
+    if (totalCharacters > 48000) return null;
+    messages.push({ role: item.role, content: item.content });
+  }
+  return messages;
 }
 
 async function fetchUpstream(
@@ -164,41 +155,10 @@ export async function handleProviderChatProxy(
   const model = typeof payload.model === "string" ? payload.model.trim() : "";
   const messages = validateMessages(payload.messages);
 
-  if (!providerId) {
+  if (!providerId || !apiKey || !baseUrl || !isValidProviderModelId(model) || !messages) {
     return jsonResponse(400, {
       code: "INVALID_PROVIDER_REQUEST",
-      error: "Unknown or unsupported providerId.",
-      field: "providerId",
-    });
-  }
-  if (!apiKey) {
-    return jsonResponse(400, {
-      code: "INVALID_PROVIDER_REQUEST",
-      error: "Missing X-Provider-Key header.",
-      field: "apiKey",
-    });
-  }
-  if (!baseUrl) {
-    return jsonResponse(400, {
-      code: "INVALID_PROVIDER_REQUEST",
-      error: "HTTPS base URL is required and must be a final API endpoint.",
-      field: "baseUrl",
-    });
-  }
-  if (!isValidProviderModelId(model)) {
-    return jsonResponse(400, {
-      code: "INVALID_PROVIDER_REQUEST",
-      error: isBannedProviderModelId(model)
-        ? "This model id is not allowed."
-        : "Model id format is invalid.",
-      field: "model",
-    });
-  }
-  if (!messages) {
-    return jsonResponse(400, {
-      code: "INVALID_PROVIDER_REQUEST",
-      error: "Chat messages must be a non-empty array of system/user/assistant strings within size limits.",
-      field: "messages",
+      error: "Provider ID, HTTPS base URL, API key, model or chat messages are invalid.",
     });
   }
 
@@ -206,14 +166,15 @@ export async function handleProviderChatProxy(
   try {
     upstream = await fetchUpstream(baseUrl + "/chat/completions", {
       method: "POST",
-      headers: {
-        ...buildUpstreamHeaders(providerId, apiKey, "text/event-stream"),
+      headers: new Headers({
+        ...Object.fromEntries(buildUpstreamHeaders(providerId, apiKey, "text/event-stream").entries()),
         "Content-Type": "application/json",
-      },
+      }),
       body: JSON.stringify({
         model,
         messages,
         stream: true,
+        max_tokens: 4096,
       }),
       signal: request.signal,
     });
@@ -234,13 +195,10 @@ export async function handleProviderChatProxy(
 
   if (!upstream.ok) {
     const status = upstream.status === 429 ? 429 : upstream.status >= 500 ? 502 : upstream.status;
-    const upstreamDetail = await readUpstreamErrorDetail(upstream);
+    await upstream.body?.cancel();
     return jsonResponse(status, {
       code: "PROVIDER_REQUEST_FAILED",
-      error: upstreamDetail
-        ? ("Provider request failed (HTTP " + upstream.status + "): " + upstreamDetail)
-        : ("Provider request failed (HTTP " + upstream.status + "). Check the API key, model and base URL."),
-      upstreamStatus: upstream.status,
+      error: "Provider request failed (HTTP " + upstream.status + "). Check the API key, model and base URL.",
     });
   }
 
@@ -249,7 +207,7 @@ export async function handleProviderChatProxy(
     await upstream.body?.cancel();
     return jsonResponse(502, {
       code: "PROVIDER_STREAM_UNAVAILABLE",
-      error: "Provider did not return a streaming chat response.",
+      error: "The selected provider did not return a compatible streaming response.",
     });
   }
 
@@ -257,15 +215,87 @@ export async function handleProviderChatProxy(
     status: 200,
     headers: {
       ...CORS_HEADERS,
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-store",
+      "Content-Type": contentType,
+      "Cache-Control": "no-store, no-cache, no-transform",
+      "X-Accel-Buffering": "no",
     },
   });
 }
 
+export type ModelCapability = "text" | "vision" | "tool";
+
+function hasWord(values: unknown, needles: readonly string[]): boolean {
+  if (!Array.isArray(values)) return false;
+  return values.some(
+    (item) => typeof item === "string" && needles.includes(item.trim().toLowerCase()),
+  );
+}
+
+function extractModelCapabilities(item: Record<string, unknown>): ModelCapability[] | null {
+  const tags = new Set<ModelCapability>();
+  let sawMetadata = false;
+
+  const architecture = isRecord(item.architecture) ? item.architecture : null;
+  if (architecture) {
+    if (Array.isArray(architecture.input_modalities)) {
+      sawMetadata = true;
+      if (hasWord(architecture.input_modalities, ["text"])) tags.add("text");
+      if (hasWord(architecture.input_modalities, ["image", "vision"])) tags.add("vision");
+    }
+    if (typeof architecture.modality === "string" && architecture.modality.trim()) {
+      sawMetadata = true;
+      const lower = architecture.modality.toLowerCase();
+      if (lower.includes("text")) tags.add("text");
+      if (lower.includes("image") || lower.includes("vision")) tags.add("vision");
+    }
+  }
+
+  for (const field of [item.input_modalities, item.modalities]) {
+    if (Array.isArray(field)) {
+      sawMetadata = true;
+      if (hasWord(field, ["text"])) tags.add("text");
+      if (hasWord(field, ["image", "vision"])) tags.add("vision");
+    }
+  }
+
+  if (Array.isArray(item.supported_parameters)) {
+    sawMetadata = true;
+    if (hasWord(item.supported_parameters, ["tools", "tool_choice", "function_calling", "functions"])) {
+      tags.add("tool");
+    }
+  }
+
+  if (isRecord(item.capabilities)) {
+    sawMetadata = true;
+    if (item.capabilities.vision === true || item.capabilities.image === true) tags.add("vision");
+    if (item.capabilities.tools === true || item.capabilities.tool_calling === true || item.capabilities.function_calling === true) {
+      tags.add("tool");
+    }
+    if (item.capabilities.text === true) tags.add("text");
+  }
+
+  if (typeof item.supports_vision === "boolean") {
+    sawMetadata = true;
+    if (item.supports_vision) tags.add("vision");
+  }
+  if (typeof item.supports_tools === "boolean") {
+    sawMetadata = true;
+    if (item.supports_tools) tags.add("tool");
+  }
+
+  if (!sawMetadata) return null;
+  if (tags.size === 0) tags.add("text");
+  return (["text", "vision", "tool"] as const).filter((tag) => tags.has(tag));
+}
+
+function isCloudflareChatModel(item: Record<string, unknown>): boolean {
+  const task = isRecord(item.task) ? item.task : null;
+  const taskName = typeof task?.name === "string" ? task.name.trim().toLowerCase() : "";
+  return taskName === "text generation";
+}
+
 function providerModelsUrl(providerId: ProviderId, baseUrl: string): string | null {
   if (providerId === "cloudflare") {
-    // Workers AI model search lives under /ai/models/search, not /ai/v1/models.
     const chatSuffix = "/ai/v1";
     if (!baseUrl.endsWith(chatSuffix)) return null;
     return baseUrl.slice(0, -chatSuffix.length) + "/ai/models/search?task=Text%20Generation";
@@ -320,13 +350,10 @@ export async function handleProviderModelsProxy(
 
   if (!upstream.ok) {
     const status = upstream.status === 429 ? 429 : upstream.status >= 500 ? 502 : upstream.status;
-    const upstreamDetail = await readUpstreamErrorDetail(upstream);
+    await upstream.body?.cancel();
     return jsonResponse(status, {
       code: "PROVIDER_REQUEST_FAILED",
-      error: upstreamDetail
-        ? ("Provider model list failed (HTTP " + upstream.status + "): " + upstreamDetail)
-        : ("Provider model list failed (HTTP " + upstream.status + "). Check the API key and base URL."),
-      upstreamStatus: upstream.status,
+      error: "Provider model list failed (HTTP " + upstream.status + "). Check the API key and base URL.",
     });
   }
 
@@ -336,39 +363,47 @@ export async function handleProviderModelsProxy(
   } catch {
     return jsonResponse(502, {
       code: "INVALID_PROVIDER_MODELS",
-      error: "Provider returned a non-JSON models payload.",
+      error: "Provider returned an invalid model list.",
     });
   }
 
-  // Normalize to { data: [{ id, ... }] } shape expected by the mobile client.
-  if (providerId === "cloudflare" && isRecord(result) && Array.isArray(result.result)) {
-    result = {
-      data: result.result
-        .map((item) => {
-          if (!isRecord(item)) return null;
-          const id = typeof item.name === "string" ? item.name : typeof item.id === "string" ? item.id : "";
-          return id ? { id } : null;
-        })
-        .filter(Boolean),
-    };
+  let rawItems: unknown[] | null = null;
+  if (isRecord(result)) {
+    if (providerId === "cloudflare") {
+      if (Array.isArray(result.result)) rawItems = result.result;
+      else if (Array.isArray(result.data)) rawItems = result.data;
+    } else if (Array.isArray(result.data)) {
+      rawItems = result.data;
+    }
   }
-
-  if (!isRecord(result) || !Array.isArray(result.data)) {
+  if (!rawItems) {
     return jsonResponse(502, {
       code: "INVALID_PROVIDER_MODELS",
-      error: "Provider models payload is missing a data array.",
+      error: "Provider did not return a compatible /models response.",
     });
   }
 
-  const data = result.data
-    .map((item) => {
-      if (!isRecord(item)) return null;
-      const id = typeof item.id === "string" ? item.id.trim() : "";
-      if (!id || !isValidProviderModelId(id)) return null;
-      return { id };
-    })
-    .filter(Boolean)
+  const byId = new Map<string, { id: string; capabilities?: ModelCapability[] }>();
+  for (const rawItem of rawItems) {
+    if (!isRecord(rawItem)) continue;
+    if (providerId === "cloudflare" && !isCloudflareChatModel(rawItem)) continue;
+    let id: unknown = rawItem.id;
+    if (providerId === "cloudflare") {
+      const name = typeof rawItem.name === "string" ? rawItem.name.trim() : "";
+      if (name) {
+        if (isBannedProviderModelId(name)) continue;
+        if (isValidProviderModelId(name)) id = name;
+        else if (!isValidProviderModelId(rawItem.id)) continue;
+      }
+    }
+    if (!isValidProviderModelId(id) || byId.has(id)) continue;
+    const capabilities = extractModelCapabilities(rawItem);
+    byId.set(id, capabilities ? { id, capabilities } : { id });
+  }
+
+  const entries = [...byId.values()]
+    .sort((a, b) => a.id.localeCompare(b.id))
     .slice(0, 500);
 
-  return jsonResponse(200, { data });
+  return jsonResponse(200, { data: entries });
 }

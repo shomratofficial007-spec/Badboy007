@@ -19,33 +19,11 @@ export {
   type ProviderModelEntry,
 } from './providerSettingsCore';
 
-export type AIProviderId =
-  | 'server'
-  | 'gemini'
-  | 'groq'
-  | 'together'
-  | 'cerebras'
-  | 'sambanova'
-  | 'mistral'
-  | 'cloudflare'
-  | 'cohere'
-  | 'nvidia'
-  | 'custom';
-
-export interface AIProviderPreset {
-  id: Exclude<AIProviderId, 'server'>;
-  label: string;
-  baseUrl: string;
-}
-
-/** Official upstreams only. No retired consumer-facing vendors in this list. */
+export type AIProviderId = 'server' | 'gemini' | 'groq' | 'together' | 'cerebras' | 'sambanova' | 'mistral' | 'cloudflare' | 'cohere' | 'nvidia' | 'custom';
+export interface AIProviderPreset { id: Exclude<AIProviderId, 'server'>; label: string; baseUrl: string; }
 export const AI_PROVIDER_PRESETS: AIProviderPreset[] = [
   { id: 'groq', label: 'Groq', baseUrl: 'https://api.groq.com/openai/v1' },
-  {
-    id: 'gemini',
-    label: 'Google Gemini',
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-  },
+  { id: 'gemini', label: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' },
   { id: 'together', label: 'Together AI', baseUrl: 'https://api.together.xyz/v1' },
   { id: 'cerebras', label: 'Cerebras', baseUrl: 'https://api.cerebras.ai/v1' },
   { id: 'sambanova', label: 'SambaNova', baseUrl: 'https://api.sambanova.ai/v1' },
@@ -61,8 +39,7 @@ const PROVIDER_LEGACY_CREDENTIAL_RECORD_PREFIX = 'bbcred:v2:';
 const PROVIDER_CREDENTIAL_RECORD_MARKER = 'bbcred:';
 const MAX_STORED_PROVIDER_CREDENTIALS = 8;
 const PROVIDER_LEGACY_BASE_KEY_PREFIX = 'badboy-ai-provider-base-v1-';
-const providerLegacyBaseKey = (providerId: AIProviderId) =>
-  PROVIDER_LEGACY_BASE_KEY_PREFIX + providerId;
+const providerLegacyBaseKey = (providerId: AIProviderId) => PROVIDER_LEGACY_BASE_KEY_PREFIX + providerId;
 
 interface StoredProviderCredential {
   apiKey: string;
@@ -77,8 +54,7 @@ function parseCredentialEntry(value: unknown): StoredProviderCredential | null {
   try {
     return {
       apiKey: normalizeProviderApiKey(candidate.apiKey),
-      baseUrl:
-        candidate.baseUrl === null ? null : normalizeProviderBaseUrl(candidate.baseUrl),
+      baseUrl: candidate.baseUrl === null ? null : normalizeProviderBaseUrl(candidate.baseUrl),
     };
   } catch {
     return null;
@@ -89,6 +65,10 @@ function serializeProviderCredentials(credentials: StoredProviderCredential[]): 
   return PROVIDER_CREDENTIAL_RECORD_PREFIX + JSON.stringify({ credentials });
 }
 
+// Every read-modify-write of a provider's credential record must run as one
+// step. Concurrent endpoint deletion, Remove all, and key saves otherwise
+// race between reading the old record and writing it back, which can restore
+// keys the user already removed.
 const providerCredentialOperationQueues = new Map<AIProviderId, Promise<void>>();
 
 function enqueueProviderCredentialOperation<T>(
@@ -113,9 +93,7 @@ function enqueueProviderCredentialOperation<T>(
 function parseStoredCredentialRecord(value: string): StoredProviderCredential[] | null {
   if (value.startsWith(PROVIDER_LEGACY_CREDENTIAL_RECORD_PREFIX)) {
     try {
-      const parsed = JSON.parse(
-        value.slice(PROVIDER_LEGACY_CREDENTIAL_RECORD_PREFIX.length),
-      ) as unknown;
+      const parsed = JSON.parse(value.slice(PROVIDER_LEGACY_CREDENTIAL_RECORD_PREFIX.length)) as unknown;
       const credential = parseCredentialEntry(parsed);
       return credential ? [credential] : null;
     } catch {
@@ -124,9 +102,7 @@ function parseStoredCredentialRecord(value: string): StoredProviderCredential[] 
   }
   if (!value.startsWith(PROVIDER_CREDENTIAL_RECORD_PREFIX)) return null;
   try {
-    const parsed = JSON.parse(
-      value.slice(PROVIDER_CREDENTIAL_RECORD_PREFIX.length),
-    ) as unknown;
+    const parsed = JSON.parse(value.slice(PROVIDER_CREDENTIAL_RECORD_PREFIX.length)) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const list = (parsed as { credentials?: unknown }).credentials;
     if (!Array.isArray(list) || list.length === 0) return null;
@@ -175,13 +151,10 @@ function credentialMatchesEndpoint(
   } catch {
     return null;
   }
-  const official = officialProviderBaseUrl(providerId);
-  if (official !== null) {
-    return official === normalizedExpectedBaseUrl ? credential.apiKey : null;
-  }
-  // custom / cloudflare: no official preset URL — unbound legacy key may
-  // resolve against the active settings endpoint (then auto-bound on get).
-  return credential.apiKey;
+  // Credentials saved before endpoint binding carried no origin marker. Treat
+  // them as belonging only to the provider's official preset endpoint, never
+  // to a custom proxy URL (or an unknown endpoint for custom/Cloudflare).
+  return officialProviderBaseUrl(providerId) === normalizedExpectedBaseUrl ? credential.apiKey : null;
 }
 
 async function readLegacyCredential(
@@ -204,18 +177,29 @@ async function readLegacyCredential(
   }
 }
 
-async function readStoredCredentials(
-  providerId: AIProviderId,
-): Promise<StoredProviderCredential[] | null> {
+async function readStoredCredentials(providerId: AIProviderId): Promise<StoredProviderCredential[] | null> {
   const stored = await SecureStore.getItemAsync(providerApiKeyStorageName(providerId));
   if (!stored) return null;
   if (stored.startsWith(PROVIDER_CREDENTIAL_RECORD_MARKER)) {
     return parseStoredCredentialRecord(stored);
   }
+  // Legacy raw-key layout: the key and the optional endpoint marker were
+  // written as separate SecureStore items. Keep reading it so upgrades do
+  // not lose saved keys, and fail closed if the marker cannot be read.
   const legacy = await readLegacyCredential(providerId, stored);
   return legacy ? [legacy] : null;
 }
 
+/**
+ * Save a provider key and, when given, the exact HTTPS endpoint the key was
+ * entered for. Credentials for other endpoints of the same provider are kept
+ * in the same SecureStore record so saving a new proxy URL never removes the
+ * key the active chat route still uses. The whole record is written in one
+ * operation, so a failed write can never pair a new key with an old proxy
+ * marker. Callers that send the key to a known upstream host pass that host
+ * back to getProviderApiKey so a key saved for one endpoint is never
+ * forwarded to a different origin.
+ */
 export async function saveProviderApiKey(
   providerId: AIProviderId,
   apiKey: string,
@@ -228,16 +212,15 @@ export async function saveProviderApiKey(
     }
     const cleanApiKey = normalizeProviderApiKey(apiKey);
     if (!(await SecureStore.isAvailableAsync())) {
-      throw new Error(
-        'এই ডিভাইসে Secure Storage পাওয়া যাচ্ছে না; API Key সংরক্ষণ করা হয়নি।',
-      );
+      throw new Error('এই ডিভাইসে Secure Storage পাওয়া যাচ্ছে না; API Key সংরক্ষণ করা হয়নি।');
     }
     const existing = (await readStoredCredentials(providerId)) ?? [];
+    const officialBaseUrl = normalizedBaseUrl ? officialProviderBaseUrl(providerId) : null;
     const retained = existing.filter((credential) => {
       if (credential.baseUrl === normalizedBaseUrl) return false;
-      // Binding an endpoint consumes the unbound legacy slot so the key cannot
-      // later resolve against a different origin.
-      if (normalizedBaseUrl && credential.baseUrl === null) return false;
+      if (normalizedBaseUrl && officialBaseUrl === normalizedBaseUrl && credential.baseUrl === null) {
+        return false;
+      }
       return true;
     });
     if (retained.length >= MAX_STORED_PROVIDER_CREDENTIALS) {
@@ -246,26 +229,21 @@ export async function saveProviderApiKey(
       );
     }
     retained.push({ apiKey: cleanApiKey, baseUrl: normalizedBaseUrl });
+    const credentials = retained;
+    // Single atomic record write: if this fails, the previous credentials (or
+    // legacy key and marker) stay untouched and internally consistent.
     await SecureStore.setItemAsync(
       providerApiKeyStorageName(providerId),
-      serializeProviderCredentials(retained),
+      serializeProviderCredentials(credentials),
     );
     try {
       await SecureStore.deleteItemAsync(providerLegacyBaseKey(providerId));
     } catch {
-      /* stale legacy marker ignored */
+      /* record carries its own endpoints; a stale legacy marker is ignored */
     }
   });
 }
 
-/**
- * Resolve the API key for a provider+endpoint.
- *
- * SIDE EFFECT: when a legacy unbound key (baseUrl null) matches, this getter
- * attempts to bind it to `expectedBaseUrl` via saveProviderApiKey. Bind is
- * best-effort and idempotent under the credential write queue. If the write
- * fails, the key is still returned so chat never loses a usable credential.
- */
 export async function getProviderApiKey(
   providerId: AIProviderId,
   expectedBaseUrl?: string,
@@ -275,20 +253,8 @@ export async function getProviderApiKey(
     const credentials = await readStoredCredentials(providerId);
     if (!credentials) return null;
     for (let index = credentials.length - 1; index >= 0; index -= 1) {
-      const credential = credentials[index];
-      const apiKey = credentialMatchesEndpoint(providerId, credential, expectedBaseUrl);
-      if (!apiKey) continue;
-      // SIDE EFFECT: auto-bind unbound legacy keys to the active endpoint so a
-      // later URL change cannot reuse the same key on a different origin.
-      // Failures are ignored — the resolved key is always returned.
-      if (!credential.baseUrl && expectedBaseUrl?.trim()) {
-        try {
-          await saveProviderApiKey(providerId, apiKey, expectedBaseUrl);
-        } catch {
-          /* bind failed; unbound resolve still returned below */
-        }
-      }
-      return apiKey;
+      const apiKey = credentialMatchesEndpoint(providerId, credentials[index], expectedBaseUrl);
+      if (apiKey) return apiKey;
     }
     return null;
   } catch {
@@ -296,24 +262,10 @@ export async function getProviderApiKey(
   }
 }
 
-/**
- * When `expectedBaseUrl` is set, true only if a key would resolve for that
- * endpoint (same rules as getProviderApiKey). Without it, true if any
- * credential record exists for the provider (Remove-all / cleanup UI).
- */
-export async function hasStoredProviderApiKey(
-  providerId: AIProviderId,
-  expectedBaseUrl?: string,
-): Promise<boolean> {
+/** True when any credential is stored for the provider, even if it belongs to a different endpoint. */
+export async function hasStoredProviderApiKey(providerId: AIProviderId): Promise<boolean> {
   try {
     if (!(await SecureStore.isAvailableAsync())) return false;
-    if (expectedBaseUrl?.trim()) {
-      const credentials = await readStoredCredentials(providerId);
-      if (!credentials) return false;
-      return credentials.some((credential) =>
-        Boolean(credentialMatchesEndpoint(providerId, credential, expectedBaseUrl)),
-      );
-    }
     const stored = await SecureStore.getItemAsync(providerApiKeyStorageName(providerId));
     return Boolean(stored && stored.trim());
   } catch {
@@ -321,6 +273,11 @@ export async function hasStoredProviderApiKey(
   }
 }
 
+/**
+ * Delete stored credentials for a provider. When baseUrl is given, only the
+ * key bound to that exact HTTPS endpoint is removed and other endpoint keys
+ * are preserved; without baseUrl the whole provider record is removed.
+ */
 export async function deleteProviderApiKey(
   providerId: AIProviderId,
   baseUrl?: string,
@@ -376,15 +333,14 @@ export async function deleteProviderApiKey(
 
 const LOCAL_OMNIROUTE_KEY = 'badboy-ai-local-omniroute-key-v1';
 
+/** Local router credentials stay in device SecureStore and never pass through the Worker. */
 export async function saveLocalOmniRouteApiKey(apiKey: string): Promise<void> {
   const clean = apiKey.trim();
   if (!clean || clean.length > 4096 || /[\r\n]/.test(clean)) {
     throw new Error('Local OmniRoute API Key-এর ফরম্যাট সঠিক নয়।');
   }
   if (!(await SecureStore.isAvailableAsync())) {
-    throw new Error(
-      'এই ডিভাইসে Secure Storage পাওয়া যাচ্ছে না; Local OmniRoute Key সংরক্ষণ করা হয়নি।',
-    );
+    throw new Error('এই ডিভাইসে Secure Storage পাওয়া যাচ্ছে না; Local OmniRoute Key সংরক্ষণ করা হয়নি।');
   }
   await SecureStore.setItemAsync(LOCAL_OMNIROUTE_KEY, clean);
 }
@@ -401,6 +357,10 @@ export async function deleteLocalOmniRouteApiKey(): Promise<void> {
   await SecureStore.deleteItemAsync(LOCAL_OMNIROUTE_KEY);
 }
 
+/**
+ * Fetch provider models via the authenticated Worker. Provider keys are sent
+ * only for the request and are not stored by the Worker.
+ */
 export async function fetchProviderModelEntries(
   baseUrl: string,
   apiKey: string,
@@ -425,14 +385,12 @@ export async function fetchProviderModelEntries(
     },
     body: JSON.stringify({ providerId, baseUrl: normalizedBaseUrl }),
   });
-  const payload = (await response.json().catch(() => ({}))) as {
+  const payload = await response.json().catch(() => ({})) as {
     data?: unknown;
     error?: string;
   };
   if (!response.ok) {
-    throw new Error(
-      payload.error ?? 'Provider model list failed (HTTP ' + response.status + ').',
-    );
+    throw new Error(payload.error ?? 'Provider model list failed (HTTP ' + response.status + ').');
   }
   return parseProviderModels(payload);
 }
