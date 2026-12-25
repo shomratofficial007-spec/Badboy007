@@ -479,6 +479,46 @@ test('readUpstreamErrorDetail handles split UTF-8 chunks and truncated JSON bodi
     const longBody = await longRes.json() as { error: string };
     assert.equal(longRes.status, 400);
     assert.equal(longBody.error, 'Provider request failed (HTTP 400): Model quota exceeded');
+
+    const escapedJson = '{"error":{"code":400},"message":"Bad\\n\\"model\\"","details":"' + 'y'.repeat(500) + '"}';
+    globalThis.fetch = async () => new Response(escapedJson, {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const escapedRes = await handleProviderChatProxy(
+      new Request('https://worker.example/api/assistant/provider-chat', {
+        method: 'POST',
+        headers: { 'X-Provider-Key': 'k' },
+      }),
+      {
+        providerId: 'groq',
+        baseUrl: 'https://api.groq.com/openai/v1',
+        model: 'llama-3.3-70b-versatile',
+        messages: [{ role: 'user', content: 'hi' }],
+      },
+    );
+    const escapedBody = await escapedRes.json() as { error: string };
+    assert.equal(escapedBody.error, 'Provider request failed (HTTP 400): Bad\n"model"');
+
+    const noKeyJson = '{"error":{"code":400},"details":"' + 'z'.repeat(500) + '"}';
+    globalThis.fetch = async () => new Response(noKeyJson, {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const noKeyRes = await handleProviderChatProxy(
+      new Request('https://worker.example/api/assistant/provider-chat', {
+        method: 'POST',
+        headers: { 'X-Provider-Key': 'k' },
+      }),
+      {
+        providerId: 'groq',
+        baseUrl: 'https://api.groq.com/openai/v1',
+        model: 'llama-3.3-70b-versatile',
+        messages: [{ role: 'user', content: 'hi' }],
+      },
+    );
+    const noKeyBody = await noKeyRes.json() as { error: string };
+    assert.ok(noKeyBody.error.startsWith('Provider request failed (HTTP 400): {"error":{"code":400}'));
   } finally {
     globalThis.fetch = originalFetch;
   }
