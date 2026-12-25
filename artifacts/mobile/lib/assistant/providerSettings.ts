@@ -233,13 +233,22 @@ export async function saveProviderApiKey(
       );
     }
     const existing = (await readStoredCredentials(providerId)) ?? [];
-    const retained = existing.filter((credential) => {
-      if (credential.baseUrl === normalizedBaseUrl) return false;
-      // Binding an endpoint consumes the unbound legacy slot so the key cannot
-      // later resolve against a different origin.
-      if (normalizedBaseUrl && credential.baseUrl === null) return false;
-      return true;
-    });
+    const official = officialProviderBaseUrl(providerId);
+    const retained: StoredProviderCredential[] = [];
+    for (const credential of existing) {
+      if (credential.baseUrl === normalizedBaseUrl) continue; // replaced by new entry
+      if (normalizedBaseUrl && credential.baseUrl === null) {
+        // Binding official URL consumes unbound. Binding a *different* endpoint
+        // keeps the unbound key by rebinding it to the official origin so the
+        // official route does not lose its credential (Devin #255).
+        if (official && normalizedBaseUrl !== official) {
+          retained.push({ apiKey: credential.apiKey, baseUrl: official });
+        }
+        // else: consuming unbound into official (or custom with no official)
+        continue;
+      }
+      retained.push(credential);
+    }
     if (retained.length >= MAX_STORED_PROVIDER_CREDENTIALS) {
       throw new Error(
         `এই Provider-এ সর্বোচ্চ ${MAX_STORED_PROVIDER_CREDENTIALS}টি আলাদা এন্ডপয়েন্টের API Key রাখা যায়। নতুন Key সেভ হয়নি; আগের Key অক্ষত আছে।`,
@@ -261,10 +270,10 @@ export async function saveProviderApiKey(
 /**
  * Resolve the API key for a provider+endpoint.
  *
- * SIDE EFFECT: when a legacy unbound key (baseUrl null) matches, this getter
- * attempts to bind it to `expectedBaseUrl` via saveProviderApiKey. Bind is
- * best-effort and idempotent under the credential write queue. If the write
- * fails, the key is still returned so chat never loses a usable credential.
+ * SIDE EFFECT: when a legacy unbound key matches the *official* preset URL,
+ * this getter binds it to that official origin (queued with save/delete).
+ * Custom/Cloudflare never auto-bind (no official origin). Bind failures are
+ * ignored — the resolved key is always returned.
  */
 export async function getProviderApiKey(
   providerId: AIProviderId,
@@ -272,25 +281,51 @@ export async function getProviderApiKey(
 ): Promise<string | null> {
   try {
     if (!(await SecureStore.isAvailableAsync())) return null;
-    const credentials = await readStoredCredentials(providerId);
-    if (!credentials) return null;
-    for (let index = credentials.length - 1; index >= 0; index -= 1) {
-      const credential = credentials[index];
-      const apiKey = credentialMatchesEndpoint(providerId, credential, expectedBaseUrl);
-      if (!apiKey) continue;
-      // SIDE EFFECT: auto-bind unbound legacy keys to the active endpoint so a
-      // later URL change cannot reuse the same key on a different origin.
-      // Failures are ignored — the resolved key is always returned.
-      if (!credential.baseUrl && expectedBaseUrl?.trim()) {
-        try {
-          await saveProviderApiKey(providerId, apiKey, expectedBaseUrl);
-        } catch {
-          /* bind failed; unbound resolve still returned below */
+    // Queue serializes resolve+optional bind with save/delete so a concurrent
+    // Remove-all cannot be overwritten by a late migration write (Devin #255).
+    return enqueueProviderCredentialOperation(providerId, async () => {
+      const credentials = await readStoredCredentials(providerId);
+      if (!credentials) return null;
+      for (let index = credentials.length - 1; index >= 0; index -= 1) {
+        const credential = credentials[index];
+        const apiKey = credentialMatchesEndpoint(providerId, credential, expectedBaseUrl);
+        if (!apiKey) continue;
+        // Auto-bind only when the provider has a known official URL. Custom /
+        // Cloudflare have no preset origin — binding draft URLs would pin the
+        // key to an incomplete endpoint (Devin #255 incomplete-URL case).
+        const official = officialProviderBaseUrl(providerId);
+        if (!credential.baseUrl && expectedBaseUrl?.trim() && official) {
+          let normalizedExpected: string | null = null;
+          try {
+            normalizedExpected = normalizeProviderBaseUrl(expectedBaseUrl);
+          } catch {
+            normalizedExpected = null;
+          }
+          // Only bind when the active endpoint is the official one; never pin
+          // an unbound key to a proxy/custom draft from a partial URL edit.
+          if (normalizedExpected && normalizedExpected === official) {
+            const existing = credentials.filter((item) => {
+              if (item.baseUrl === normalizedExpected) return false;
+              if (item.baseUrl === null) return false;
+              return true;
+            });
+            if (existing.length < MAX_STORED_PROVIDER_CREDENTIALS) {
+              existing.push({ apiKey, baseUrl: normalizedExpected });
+              try {
+                await SecureStore.setItemAsync(
+                  providerApiKeyStorageName(providerId),
+                  serializeProviderCredentials(existing),
+                );
+              } catch {
+                /* bind failed; unbound resolve still returned below */
+              }
+            }
+          }
         }
+        return apiKey;
       }
-      return apiKey;
-    }
-    return null;
+      return null;
+    });
   } catch {
     return null;
   }
