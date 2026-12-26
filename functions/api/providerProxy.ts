@@ -162,59 +162,91 @@ function redactUpstreamSecrets(detail: string): string {
     .replace(/\b[A-Za-z0-9_-]{32,}\b/g, "[redacted]");
 }
 
-function readJsonStringAt(text: string, colonIdx: number): string | null {
-  let cursor = colonIdx + 1;
-  while (cursor < text.length && /\s/.test(text[cursor])) cursor += 1;
-  if (text[cursor] !== '"') return null;
-  cursor += 1;
+function readJsonStringToken(text: string, quoteIdx: number): { value: string; nextIdx: number } {
+  let cursor = quoteIdx + 1;
   let value = "";
   while (cursor < text.length) {
     const ch = text[cursor];
     if (ch === "\\") {
       const next = text[cursor + 1];
-      if (next === undefined) break;
+      if (next === undefined) return { value, nextIdx: text.length };
       value += next === "n" ? "\n" : next === "t" ? "\t" : next === "r" ? "\r" : next;
       cursor += 2;
       continue;
     }
-    if (ch === '"') break;
+    if (ch === '"') return { value, nextIdx: cursor + 1 };
     value += ch;
     cursor += 1;
   }
-  const trimmed = value.trim();
-  return trimmed ? trimmed.slice(0, 240) : null;
+  return { value, nextIdx: cursor };
 }
 
-function extractJsonErrorField(text: string, keys: readonly string[]): string | null {
-  for (const key of keys) {
-    const marker = `"${key}"`;
-    let from = 0;
-    while (from < text.length) {
-      const idx = text.indexOf(marker, from);
-      if (idx === -1) break;
-      let cursor = idx + marker.length;
-      while (cursor < text.length && /\s/.test(text[cursor])) cursor += 1;
-      if (text[cursor] === ":") {
-        const parsed = readJsonStringAt(text, cursor);
-        if (parsed) return parsed;
-        if (key === "error") {
-          const nested = extractNestedErrorMessage(text, cursor);
-          if (nested) return nested;
-        }
+function skipWs(text: string, idx: number): number {
+  while (idx < text.length && /\s/.test(text[idx])) idx += 1;
+  return idx;
+}
+
+function extractTruncatedJsonError(text: string): string | null {
+  let topError: string | null = null;
+  let nestedErrorMsg: string | null = null;
+  let topMessage: string | null = null;
+  let depth = 0;
+  let inErrorObject = false;
+  let errorDepth = 0;
+  let lastKey: string | null = null;
+  let expectKey = false;
+  let i = 0;
+
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "{") {
+      depth += 1;
+      if (depth === 2 && lastKey === "error") {
+        inErrorObject = true;
+        errorDepth = depth;
       }
-      from = cursor + 1;
+      lastKey = null;
+      expectKey = true;
+      i += 1;
+      continue;
     }
+    if (ch === "}") {
+      if (inErrorObject && depth === errorDepth) inErrorObject = false;
+      depth = Math.max(0, depth - 1);
+      lastKey = null;
+      expectKey = false;
+      i += 1;
+      continue;
+    }
+    if (ch === ",") {
+      lastKey = null;
+      expectKey = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      const token = readJsonStringToken(text, i);
+      i = token.nextIdx;
+      const afterWs = skipWs(text, i);
+      if (expectKey && text[afterWs] === ":") {
+        lastKey = token.value;
+        expectKey = false;
+        i = afterWs + 1;
+        continue;
+      }
+      const trimmed = token.value.trim().slice(0, 240);
+      if (trimmed) {
+        if (depth === 1 && lastKey === "error" && !topError) topError = trimmed;
+        else if (inErrorObject && depth === errorDepth && lastKey === "message" && !nestedErrorMsg) nestedErrorMsg = trimmed;
+        else if (depth === 1 && lastKey === "message" && !topMessage) topMessage = trimmed;
+      }
+      lastKey = null;
+      continue;
+    }
+    i += 1;
   }
-  return null;
-}
 
-function extractNestedErrorMessage(text: string, colonIdx: number): string | null {
-  let cursor = colonIdx + 1;
-  while (cursor < text.length && /\s/.test(text[cursor])) cursor += 1;
-  if (text[cursor] !== "{") return null;
-  const closeIdx = text.indexOf("}", cursor + 1);
-  const slice = closeIdx === -1 ? text.slice(cursor) : text.slice(cursor, closeIdx + 1);
-  return extractJsonErrorField(slice, ["message"]);
+  return topError ?? nestedErrorMsg ?? topMessage;
 }
 
 async function readUpstreamErrorDetail(response: Response): Promise<string | null> {
@@ -257,9 +289,9 @@ async function readUpstreamErrorDetail(response: Response): Promise<string | nul
         detail = parsed.message.trim().slice(0, 240);
       }
     } catch {
-      // Truncated JSON exceeding the 400-byte cap: match JSON.parse priority (error, then message).
+      // Truncated JSON exceeding the 400-byte cap: match JSON.parse priority (error, error.message, top-level message).
       if (text.startsWith("{")) {
-        detail = extractJsonErrorField(text, ["error", "message"]);
+        detail = extractTruncatedJsonError(text);
       }
     }
     if (!detail) detail = text.slice(0, 240);

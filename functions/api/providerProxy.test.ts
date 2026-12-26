@@ -539,6 +539,46 @@ test('readUpstreamErrorDetail handles split UTF-8 chunks and truncated JSON bodi
     );
     const priorityBody = await priorityRes.json() as { error: string };
     assert.equal(priorityBody.error, 'Provider request failed (HTTP 400): API quota exhausted');
+
+    const nestedDetailsJson = '{"error":{"details":{"message":"Validation failed"}},"message":"Select a supported model","extra":"' + 'd'.repeat(500) + '"}';
+    globalThis.fetch = async () => new Response(nestedDetailsJson, {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const nestedDetailsRes = await handleProviderChatProxy(
+      new Request('https://worker.example/api/assistant/provider-chat', {
+        method: 'POST',
+        headers: { 'X-Provider-Key': 'k' },
+      }),
+      {
+        providerId: 'groq',
+        baseUrl: 'https://api.groq.com/openai/v1',
+        model: 'llama-3.3-70b-versatile',
+        messages: [{ role: 'user', content: 'hi' }],
+      },
+    );
+    const nestedDetailsBody = await nestedDetailsRes.json() as { error: string };
+    assert.equal(nestedDetailsBody.error, 'Provider request failed (HTTP 400): Select a supported model');
+
+    const braceInMsgJson = '{"error":{"message":"Invalid filter {model}: select a supported model"},"details":"' + 'b'.repeat(500) + '"}';
+    globalThis.fetch = async () => new Response(braceInMsgJson, {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const braceInMsgRes = await handleProviderChatProxy(
+      new Request('https://worker.example/api/assistant/provider-chat', {
+        method: 'POST',
+        headers: { 'X-Provider-Key': 'k' },
+      }),
+      {
+        providerId: 'groq',
+        baseUrl: 'https://api.groq.com/openai/v1',
+        model: 'llama-3.3-70b-versatile',
+        messages: [{ role: 'user', content: 'hi' }],
+      },
+    );
+    const braceInMsgBody = await braceInMsgRes.json() as { error: string };
+    assert.equal(braceInMsgBody.error, 'Provider request failed (HTTP 400): Invalid filter {model}: select a supported model');
   } finally {
     globalThis.fetch = originalFetch;
   }
