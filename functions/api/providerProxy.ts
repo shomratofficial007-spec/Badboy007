@@ -170,6 +170,15 @@ function readJsonStringToken(text: string, quoteIdx: number): { value: string; n
     if (ch === "\\") {
       const next = text[cursor + 1];
       if (next === undefined) return { value, nextIdx: text.length };
+      // Decode JSON unicode escapes so truncated error text stays readable.
+      if (next === "u" && cursor + 5 < text.length) {
+        const hex = text.slice(cursor + 2, cursor + 6);
+        if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+          value += String.fromCharCode(parseInt(hex, 16));
+          cursor += 6;
+          continue;
+        }
+      }
       value += next === "n" ? "\n" : next === "t" ? "\t" : next === "r" ? "\r" : next;
       cursor += 2;
       continue;
@@ -188,8 +197,8 @@ function skipWs(text: string, idx: number): number {
 
 function extractTruncatedJsonError(text: string): string | null {
   // Match full JSON.parse priority in readUpstreamErrorDetail:
-  // direct string error → error.message (object) → top-level message →
-  // last-resort string entry inside an error/message array.
+  // direct string error → error.message (plain object only) → top-level message →
+  // last-resort entries inside an error array (string or object.message).
   let topError: string | null = null;
   let nestedErrorMsg: string | null = null;
   let topMessage: string | null = null;
@@ -210,13 +219,12 @@ function extractTruncatedJsonError(text: string): string | null {
     if (ch === "{") {
       depth += 1;
       if (lastKey === "error" && depth === 2) {
-        inErrorObject = true;
-        errorDepth = depth;
-      } else if (inErrorArray && depth === errorArrayDepth + 1) {
-        // Object entry inside error: [...]
+        // Only direct error: { message } — not array element objects.
+        // Full JSON.parse uses error.message only for plain objects.
         inErrorObject = true;
         errorDepth = depth;
       }
+      // Objects inside error: [...] stay last-resort (arrayErrorFallback).
       lastKey = null;
       expectKey = true;
       i += 1;
@@ -279,6 +287,9 @@ function extractTruncatedJsonError(text: string): string | null {
         } else if (depth === 1 && lastKey === "message" && !inMessageArray && !topMessage) {
           topMessage = trimmed;
         } else if (inErrorArray && depth === errorArrayDepth) {
+          arrayErrorFallback = trimmed;
+        } else if (inErrorArray && depth === errorArrayDepth + 1 && lastKey === "message") {
+          // error: [{ message }] — last-resort only (must not beat top-level message)
           arrayErrorFallback = trimmed;
         }
       }

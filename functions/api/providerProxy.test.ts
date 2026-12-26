@@ -601,6 +601,48 @@ test('readUpstreamErrorDetail handles split UTF-8 chunks and truncated JSON bodi
     const arrayMasksBody = await arrayMasksRes.json() as { error: string };
     assert.equal(arrayMasksBody.error, 'Provider request failed (HTTP 400): Select a supported model');
 
+    // top-level message must beat error-array object.message (match full JSON.parse)
+    const arrayVsTopJson = '{"error":[{"message":"array side"}],"message":"Choose a supported model","pad":"' + 'p'.repeat(500) + '"}';
+    globalThis.fetch = async () => new Response(arrayVsTopJson, {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const arrayVsTopRes = await handleProviderChatProxy(
+      new Request('https://worker.example/api/assistant/provider-chat', {
+        method: 'POST',
+        headers: { 'X-Provider-Key': 'k' },
+      }),
+      {
+        providerId: 'groq',
+        baseUrl: 'https://api.groq.com/openai/v1',
+        model: 'llama-3.3-70b-versatile',
+        messages: [{ role: 'user', content: 'hi' }],
+      },
+    );
+    const arrayVsTopBody = await arrayVsTopRes.json() as { error: string };
+    assert.equal(arrayVsTopBody.error, 'Provider request failed (HTTP 400): Choose a supported model');
+
+    // unicode escape in truncated JSON must decode (\\u00e9 → é)
+    const unicodeJson = '{"error":"Model \\u00e9 unavailable","pad":"' + 'u'.repeat(500) + '"}';
+    globalThis.fetch = async () => new Response(unicodeJson, {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const unicodeRes = await handleProviderChatProxy(
+      new Request('https://worker.example/api/assistant/provider-chat', {
+        method: 'POST',
+        headers: { 'X-Provider-Key': 'k' },
+      }),
+      {
+        providerId: 'groq',
+        baseUrl: 'https://api.groq.com/openai/v1',
+        model: 'llama-3.3-70b-versatile',
+        messages: [{ role: 'user', content: 'hi' }],
+      },
+    );
+    const unicodeBody = await unicodeRes.json() as { error: string };
+    assert.equal(unicodeBody.error, 'Provider request failed (HTTP 400): Model é unavailable');
+
     // object message inside error array preferred over string instruction entries
     const arrayObjJson = '{"error":[{"message":"real error"},"instruction"],"pad":"' + 'y'.repeat(500) + '"}';
     globalThis.fetch = async () => new Response(arrayObjJson, {
