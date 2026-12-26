@@ -48,9 +48,9 @@ export default function BadboyVoiceScreen() {
   const handleAction = (id: string, ready: boolean) => {
     if (muteSample) return;
     if (!ready) {
-      engine.download(id);
+      void engine.download(id);
     } else {
-      engine.preview(id);
+      void engine.preview(id);
     }
   };
 
