@@ -195,114 +195,120 @@ function skipWs(text: string, idx: number): number {
   return idx;
 }
 
+interface JsonFrame {
+  kind: "obj" | "arr";
+  key: string | null;
+  expectKey: boolean;
+}
+
+interface TruncatedErrorMatches {
+  topError: string | null;
+  nestedErrorMsg: string | null;
+  topMessage: string | null;
+  arrayObjMsg: string | null;
+  arrayStr: string | null;
+}
+
+function recordTruncatedErrorValue(
+  stack: readonly JsonFrame[],
+  raw: string,
+  matches: TruncatedErrorMatches,
+): void {
+  const value = raw.trim().slice(0, 240);
+  if (!value || stack[0]?.kind !== "obj") return;
+
+  const rootKey = stack[0].key;
+  if (stack.length === 1) {
+    if (rootKey === "error") matches.topError ??= value;
+    else if (rootKey === "message") matches.topMessage ??= value;
+    return;
+  }
+
+  if (rootKey !== "error") return;
+  const second = stack[1];
+  if (stack.length === 2) {
+    if (second.kind === "obj" && second.key === "message") matches.nestedErrorMsg ??= value;
+    else if (second.kind === "arr") matches.arrayStr = value;
+    return;
+  }
+
+  const third = stack[2];
+  if (stack.length === 3 && second.kind === "arr" && third.kind === "obj" && third.key === "message") {
+    matches.arrayObjMsg ??= value;
+  }
+}
+
+function popJsonFrame(stack: JsonFrame[], expectedKind: "obj" | "arr"): void {
+  const top = stack[stack.length - 1];
+  if (!top || top.kind !== expectedKind) return;
+  stack.pop();
+  const parent = stack[stack.length - 1];
+  if (parent && parent.kind === "obj") parent.key = null;
+}
+
+function consumeJsonQuoted(
+  text: string,
+  quoteIdx: number,
+  stack: JsonFrame[],
+  matches: TruncatedErrorMatches,
+): number {
+  const top = stack[stack.length - 1];
+  const token = readJsonStringToken(text, quoteIdx);
+  if (top.kind === "obj" && top.expectKey) {
+    const afterWs = skipWs(text, token.nextIdx);
+    if (text[afterWs] === ":") {
+      top.key = token.value;
+      top.expectKey = false;
+      return afterWs + 1;
+    }
+  }
+  recordTruncatedErrorValue(stack, token.value, matches);
+  if (top.kind === "obj") top.key = null;
+  return token.nextIdx;
+}
+
 function extractTruncatedJsonError(text: string): string | null {
   // Match full JSON.parse priority in readUpstreamErrorDetail:
   // direct string error → error.message (plain object only) → top-level message →
-  // last-resort entries inside an error array (string or object.message).
-  let topError: string | null = null;
-  let nestedErrorMsg: string | null = null;
-  let topMessage: string | null = null;
-  let arrayErrorFallback: string | null = null;
-  let arrayErrorFromObject = false;
-  let depth = 0;
-  let inErrorObject = false;
-  let errorDepth = 0;
-  let inErrorArray = false;
-  let errorArrayDepth = 0;
-  let inMessageArray = false;
-  let messageArrayDepth = 0;
-  let lastKey: string | null = null;
-  let expectKey = false;
+  // last-resort entries inside an error array (object.message preferred over bare strings).
+  const matches: TruncatedErrorMatches = {
+    topError: null,
+    nestedErrorMsg: null,
+    topMessage: null,
+    arrayObjMsg: null,
+    arrayStr: null,
+  };
+  const stack: JsonFrame[] = [];
   let i = 0;
 
   while (i < text.length) {
     const ch = text[i];
     if (ch === "{") {
-      depth += 1;
-      if (lastKey === "error" && depth === 2) {
-        // Only direct error: { message } — not array element objects.
-        // Full JSON.parse uses error.message only for plain objects.
-        inErrorObject = true;
-        errorDepth = depth;
+      stack.push({ kind: "obj", key: null, expectKey: true });
+    } else if (ch === "[") {
+      stack.push({ kind: "arr", key: null, expectKey: false });
+    } else if (ch === "}" || ch === "]") {
+      popJsonFrame(stack, ch === "}" ? "obj" : "arr");
+    } else if (ch === ",") {
+      const top = stack[stack.length - 1];
+      if (top && top.kind === "obj") {
+        top.key = null;
+        top.expectKey = true;
       }
-      // Objects inside error: [...] stay last-resort (arrayErrorFallback).
-      lastKey = null;
-      expectKey = true;
-      i += 1;
-      continue;
-    }
-    if (ch === "}") {
-      if (inErrorObject && depth === errorDepth) inErrorObject = false;
-      depth = Math.max(0, depth - 1);
-      lastKey = null;
-      expectKey = false;
-      i += 1;
-      continue;
-    }
-    if (ch === "[") {
-      depth += 1;
-      if (lastKey === "error" && depth === 2) {
-        inErrorArray = true;
-        errorArrayDepth = depth;
-      } else if (lastKey === "message" && depth === 2) {
-        inMessageArray = true;
-        messageArrayDepth = depth;
-      }
-      lastKey = null;
-      expectKey = false;
-      i += 1;
-      continue;
-    }
-    if (ch === "]") {
-      if (inErrorArray && depth === errorArrayDepth) inErrorArray = false;
-      if (inMessageArray && depth === messageArrayDepth) inMessageArray = false;
-      depth = Math.max(0, depth - 1);
-      lastKey = null;
-      expectKey = false;
-      i += 1;
-      continue;
-    }
-    if (ch === ",") {
-      lastKey = null;
-      expectKey = !(inErrorArray || inMessageArray || (depth > 1 && !inErrorObject));
-      if (inErrorObject && depth === errorDepth) expectKey = true;
-      i += 1;
-      continue;
-    }
-    if (ch === '"') {
-      const token = readJsonStringToken(text, i);
-      i = token.nextIdx;
-      const afterWs = skipWs(text, i);
-      if (expectKey && text[afterWs] === ":") {
-        lastKey = token.value;
-        expectKey = false;
-        i = afterWs + 1;
-        continue;
-      }
-      const trimmed = token.value.trim().slice(0, 240);
-      if (trimmed) {
-        if (depth === 1 && lastKey === "error" && !inErrorArray && !topError) {
-          topError = trimmed;
-        } else if (inErrorObject && depth === errorDepth && lastKey === "message" && !nestedErrorMsg) {
-          nestedErrorMsg = trimmed;
-        } else if (depth === 1 && lastKey === "message" && !inMessageArray && !topMessage) {
-          topMessage = trimmed;
-        } else if (inErrorArray && depth === errorArrayDepth) {
-          // String entry in error: [...] — do not overwrite a better object.message
-          if (!arrayErrorFromObject) arrayErrorFallback = trimmed;
-        } else if (inErrorArray && depth === errorArrayDepth + 1 && lastKey === "message") {
-          // error: [{ message }] — prefer over bare strings; still below top-level message
-          arrayErrorFallback = trimmed;
-          arrayErrorFromObject = true;
-        }
-      }
-      lastKey = null;
+    } else if (ch === '"' && stack.length > 0) {
+      i = consumeJsonQuoted(text, i, stack, matches);
       continue;
     }
     i += 1;
   }
 
-  return topError ?? nestedErrorMsg ?? topMessage ?? arrayErrorFallback;
+  return (
+    matches.topError ??
+    matches.nestedErrorMsg ??
+    matches.topMessage ??
+    matches.arrayObjMsg ??
+    matches.arrayStr
+  );
 }
 
 async function readUpstreamErrorDetail(response: Response): Promise<string | null> {

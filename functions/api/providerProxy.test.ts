@@ -684,6 +684,46 @@ test('readUpstreamErrorDetail handles split UTF-8 chunks and truncated JSON bodi
     );
     const arrayOnlyBody = await arrayOnlyRes.json() as { error: string };
     assert.equal(arrayOnlyBody.error, 'Provider request failed (HTTP 400): real error message');
+
+    // error array object where another field precedes message (Devin #254 PRRT_kwDOVbpNYc7JFaDe)
+    const arrayObjAfterCodeCases = [
+      {
+        body: '{"error":[{"code":"unsupported_model","message":"Choose a supported model"}],"pad":"' + 'a'.repeat(500) + '"}',
+        expected: 'Provider request failed (HTTP 400): Choose a supported model',
+      },
+      {
+        body: '{"error":[{"code":"unsupported_model","details":{"message":"wrong"},"message":"Direct entry message"}],"pad":"' + 'b'.repeat(500) + '"}',
+        expected: 'Provider request failed (HTTP 400): Direct entry message',
+      },
+      {
+        body: '{"error":[{"code":"unsupported_model","message":"array fallback"}],"message":"Top guidance","pad":"' + 'c'.repeat(500) + '"}',
+        expected: 'Provider request failed (HTTP 400): Top guidance',
+      },
+      {
+        body: '{"error":{"items":["not-a-key"],"code":400,"message":"Object message after array"},"pad":"' + 'd'.repeat(500) + '"}',
+        expected: 'Provider request failed (HTTP 400): Object message after array',
+      },
+    ];
+    for (const tc of arrayObjAfterCodeCases) {
+      globalThis.fetch = async () => new Response(tc.body, {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const res = await handleProviderChatProxy(
+        new Request('https://worker.example/api/assistant/provider-chat', {
+          method: 'POST',
+          headers: { 'X-Provider-Key': 'k' },
+        }),
+        {
+          providerId: 'groq',
+          baseUrl: 'https://api.groq.com/openai/v1',
+          model: 'llama-3.3-70b-versatile',
+          messages: [{ role: 'user', content: 'hi' }],
+        },
+      );
+      const parsed = await res.json() as { error: string };
+      assert.equal(parsed.error, tc.expected);
+    }
   } finally {
     globalThis.fetch = originalFetch;
   }
