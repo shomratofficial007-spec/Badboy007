@@ -203,6 +203,7 @@ function extractTruncatedJsonError(text: string): string | null {
   let nestedErrorMsg: string | null = null;
   let topMessage: string | null = null;
   let arrayErrorFallback: string | null = null;
+  let arrayErrorFromObject = false;
   let depth = 0;
   let inErrorObject = false;
   let errorDepth = 0;
@@ -287,10 +288,12 @@ function extractTruncatedJsonError(text: string): string | null {
         } else if (depth === 1 && lastKey === "message" && !inMessageArray && !topMessage) {
           topMessage = trimmed;
         } else if (inErrorArray && depth === errorArrayDepth) {
-          arrayErrorFallback = trimmed;
+          // String entry in error: [...] — do not overwrite a better object.message
+          if (!arrayErrorFromObject) arrayErrorFallback = trimmed;
         } else if (inErrorArray && depth === errorArrayDepth + 1 && lastKey === "message") {
-          // error: [{ message }] — last-resort only (must not beat top-level message)
+          // error: [{ message }] — prefer over bare strings; still below top-level message
           arrayErrorFallback = trimmed;
+          arrayErrorFromObject = true;
         }
       }
       lastKey = null;
