@@ -187,12 +187,20 @@ function skipWs(text: string, idx: number): number {
 }
 
 function extractTruncatedJsonError(text: string): string | null {
+  // Match full JSON.parse priority in readUpstreamErrorDetail:
+  // direct string error → error.message (object) → top-level message →
+  // last-resort string entry inside an error/message array.
   let topError: string | null = null;
   let nestedErrorMsg: string | null = null;
   let topMessage: string | null = null;
+  let arrayErrorFallback: string | null = null;
   let depth = 0;
   let inErrorObject = false;
   let errorDepth = 0;
+  let inErrorArray = false;
+  let errorArrayDepth = 0;
+  let inMessageArray = false;
+  let messageArrayDepth = 0;
   let lastKey: string | null = null;
   let expectKey = false;
   let i = 0;
@@ -201,7 +209,11 @@ function extractTruncatedJsonError(text: string): string | null {
     const ch = text[i];
     if (ch === "{") {
       depth += 1;
-      if (depth === 2 && lastKey === "error") {
+      if (lastKey === "error" && depth === 2) {
+        inErrorObject = true;
+        errorDepth = depth;
+      } else if (inErrorArray && depth === errorArrayDepth + 1) {
+        // Object entry inside error: [...]
         inErrorObject = true;
         errorDepth = depth;
       }
@@ -218,9 +230,33 @@ function extractTruncatedJsonError(text: string): string | null {
       i += 1;
       continue;
     }
+    if (ch === "[") {
+      depth += 1;
+      if (lastKey === "error" && depth === 2) {
+        inErrorArray = true;
+        errorArrayDepth = depth;
+      } else if (lastKey === "message" && depth === 2) {
+        inMessageArray = true;
+        messageArrayDepth = depth;
+      }
+      lastKey = null;
+      expectKey = false;
+      i += 1;
+      continue;
+    }
+    if (ch === "]") {
+      if (inErrorArray && depth === errorArrayDepth) inErrorArray = false;
+      if (inMessageArray && depth === messageArrayDepth) inMessageArray = false;
+      depth = Math.max(0, depth - 1);
+      lastKey = null;
+      expectKey = false;
+      i += 1;
+      continue;
+    }
     if (ch === ",") {
       lastKey = null;
-      expectKey = true;
+      expectKey = !(inErrorArray || inMessageArray || (depth > 1 && !inErrorObject));
+      if (inErrorObject && depth === errorDepth) expectKey = true;
       i += 1;
       continue;
     }
@@ -236,9 +272,15 @@ function extractTruncatedJsonError(text: string): string | null {
       }
       const trimmed = token.value.trim().slice(0, 240);
       if (trimmed) {
-        if (depth === 1 && lastKey === "error" && !topError) topError = trimmed;
-        else if (inErrorObject && depth === errorDepth && lastKey === "message" && !nestedErrorMsg) nestedErrorMsg = trimmed;
-        else if (depth === 1 && lastKey === "message" && !topMessage) topMessage = trimmed;
+        if (depth === 1 && lastKey === "error" && !inErrorArray && !topError) {
+          topError = trimmed;
+        } else if (inErrorObject && depth === errorDepth && lastKey === "message" && !nestedErrorMsg) {
+          nestedErrorMsg = trimmed;
+        } else if (depth === 1 && lastKey === "message" && !inMessageArray && !topMessage) {
+          topMessage = trimmed;
+        } else if (inErrorArray && depth === errorArrayDepth) {
+          arrayErrorFallback = trimmed;
+        }
       }
       lastKey = null;
       continue;
@@ -246,7 +288,7 @@ function extractTruncatedJsonError(text: string): string | null {
     i += 1;
   }
 
-  return topError ?? nestedErrorMsg ?? topMessage;
+  return topError ?? nestedErrorMsg ?? topMessage ?? arrayErrorFallback;
 }
 
 async function readUpstreamErrorDetail(response: Response): Promise<string | null> {

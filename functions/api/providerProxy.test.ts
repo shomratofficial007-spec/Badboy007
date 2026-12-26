@@ -579,6 +579,69 @@ test('readUpstreamErrorDetail handles split UTF-8 chunks and truncated JSON bodi
     );
     const braceInMsgBody = await braceInMsgRes.json() as { error: string };
     assert.equal(braceInMsgBody.error, 'Provider request failed (HTTP 400): Invalid filter {model}: select a supported model');
+
+    // error array must not mask top-level message (matches full JSON.parse path)
+    const arrayMasksJson = '{"error":["invalid_model"],"message":"Select a supported model","extra":"' + 'x'.repeat(500) + '"}';
+    globalThis.fetch = async () => new Response(arrayMasksJson, {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const arrayMasksRes = await handleProviderChatProxy(
+      new Request('https://worker.example/api/assistant/provider-chat', {
+        method: 'POST',
+        headers: { 'X-Provider-Key': 'k' },
+      }),
+      {
+        providerId: 'groq',
+        baseUrl: 'https://api.groq.com/openai/v1',
+        model: 'llama-3.3-70b-versatile',
+        messages: [{ role: 'user', content: 'hi' }],
+      },
+    );
+    const arrayMasksBody = await arrayMasksRes.json() as { error: string };
+    assert.equal(arrayMasksBody.error, 'Provider request failed (HTTP 400): Select a supported model');
+
+    // object message inside error array preferred over string instruction entries
+    const arrayObjJson = '{"error":[{"message":"real error"},"instruction"],"pad":"' + 'y'.repeat(500) + '"}';
+    globalThis.fetch = async () => new Response(arrayObjJson, {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const arrayObjRes = await handleProviderChatProxy(
+      new Request('https://worker.example/api/assistant/provider-chat', {
+        method: 'POST',
+        headers: { 'X-Provider-Key': 'k' },
+      }),
+      {
+        providerId: 'groq',
+        baseUrl: 'https://api.groq.com/openai/v1',
+        model: 'llama-3.3-70b-versatile',
+        messages: [{ role: 'user', content: 'hi' }],
+      },
+    );
+    const arrayObjBody = await arrayObjRes.json() as { error: string };
+    assert.equal(arrayObjBody.error, 'Provider request failed (HTTP 400): real error');
+
+    // string-only error array is last-resort fallback when no better field exists
+    const arrayOnlyJson = '{"error":["provider instruction","real error message"],"pad":"' + 'z'.repeat(500) + '"}';
+    globalThis.fetch = async () => new Response(arrayOnlyJson, {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const arrayOnlyRes = await handleProviderChatProxy(
+      new Request('https://worker.example/api/assistant/provider-chat', {
+        method: 'POST',
+        headers: { 'X-Provider-Key': 'k' },
+      }),
+      {
+        providerId: 'groq',
+        baseUrl: 'https://api.groq.com/openai/v1',
+        model: 'llama-3.3-70b-versatile',
+        messages: [{ role: 'user', content: 'hi' }],
+      },
+    );
+    const arrayOnlyBody = await arrayOnlyRes.json() as { error: string };
+    assert.equal(arrayOnlyBody.error, 'Provider request failed (HTTP 400): real error message');
   } finally {
     globalThis.fetch = originalFetch;
   }
