@@ -768,3 +768,54 @@ test('readUpstreamErrorDetail handles split UTF-8 chunks and truncated JSON bodi
     globalThis.fetch = originalFetch;
   }
 });
+
+test('upstream 401/403 authentication errors stay provider key errors, not owner login errors', async () => {
+  // Mirrors isOwnerLoginRequiredError() in artifacts/mobile/lib/assistant/ownerAuth.ts;
+  // a rejected provider key must never trigger the app's owner-login/sign-out action.
+  const ownerLoginRequiredPattern =
+    /owner login is required|owner (?:token|authentication).*?(?:invalid|expired|required|401)|(?:401|403).*?(?:owner|auth)/i;
+  const cases = [
+    {
+      status: 401,
+      body: JSON.stringify({ error: { code: 401, message: 'Request had invalid authentication credentials.' } }),
+      detail: 'Request had invalid authentication credentials.',
+    },
+    {
+      status: 403,
+      body: JSON.stringify({ error: { message: 'authentication failed for this provider key' } }),
+      detail: 'authentication failed for this provider key',
+    },
+  ];
+  try {
+    for (const tc of cases) {
+      globalThis.fetch = async () => new Response(tc.body, {
+        status: tc.status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const res = await handleProviderChatProxy(
+        new Request('https://worker.example/api/assistant/provider-chat', {
+          method: 'POST',
+          headers: { 'X-Provider-Key': 'k' },
+        }),
+        {
+          providerId: 'groq',
+          baseUrl: 'https://api.groq.com/openai/v1',
+          model: 'llama-3.3-70b-versatile',
+          messages: [{ role: 'user', content: 'hi' }],
+        },
+      );
+      const body = await res.json() as { code?: string; error?: string; upstreamStatus?: number };
+      assert.equal(res.status, tc.status);
+      assert.equal(body.code, 'PROVIDER_REQUEST_FAILED');
+      assert.equal(body.upstreamStatus, tc.status);
+      assert.ok(String(body.error).includes(tc.detail), String(body.error));
+      assert.equal(ownerLoginRequiredPattern.test(String(body.error)), false, String(body.error));
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // Only the app's own auth/session errors still match the owner-login classifier.
+  assert.equal(ownerLoginRequiredPattern.test('Owner login is required. Enter your Badboy Owner Token to continue.'), true);
+  assert.equal(ownerLoginRequiredPattern.test('Owner authentication failed (HTTP 401).'), true);
+});

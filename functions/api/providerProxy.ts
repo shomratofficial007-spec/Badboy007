@@ -394,12 +394,16 @@ async function fetchValidatedUpstream(
   if (!upstream.ok) {
     const status = upstream.status === 429 ? 429 : upstream.status >= 500 ? 502 : upstream.status;
     const upstreamDetail = await readUpstreamErrorDetail(upstream);
+    // Upstream 401/403 is a rejected provider key, never the app's owner session.
+    // Put the HTTP status after the detail so the app's owner-login classifier
+    // (401/403 followed by "auth"/"owner") cannot read it as an app auth error.
+    const providerKeyError = upstream.status === 401 || upstream.status === 403;
+    const httpStatus = " (HTTP " + upstream.status + ")";
+    const detail = upstreamDetail ? ": " + upstreamDetail : ". " + fallbackSuffix;
     return {
       errorResponse: jsonResponse(status, {
         code: "PROVIDER_REQUEST_FAILED",
-        error: upstreamDetail
-          ? (label + " (HTTP " + upstream.status + "): " + upstreamDetail)
-          : (label + " (HTTP " + upstream.status + "). " + fallbackSuffix),
+        error: providerKeyError ? label + detail + httpStatus : label + httpStatus + detail,
         upstreamStatus: upstream.status,
       }),
     };
