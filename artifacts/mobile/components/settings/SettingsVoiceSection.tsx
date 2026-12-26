@@ -1,6 +1,6 @@
 import { Feather } from '@expo/vector-icons';
-import { useState } from 'react';
 import { useRouter } from 'expo-router';
+import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { BADBOY_VOICE_CATALOG, VOICE_LANGUAGES, badboyVoicePresetsForLanguage, rememberVoiceForLanguage, selectVoiceForLanguage, speak, stopSpeaking, type BadboyVoicePreset } from '@/lib/assistant/voice';
@@ -88,6 +88,10 @@ export function SettingsVoiceSection({
             updateSettings({ wakeWordEnabled: false });
             return;
           }
+          // Explicit user enable is the only path that may clear the
+          // notification Mic Exit latch; clear it BEFORE flipping the
+          // setting so the chat screen's first-mount check cannot race it
+          // and immediately re-disable wake word.
           void clearOfflineWakeWordUserStop().catch(() => false).finally(() => updateSettings({ wakeWordEnabled: true }));
         }} />
         <View style={[styles.rule, { backgroundColor: colors.border }]} />
@@ -131,7 +135,7 @@ export function SettingsVoiceSection({
           {searchedVoices.length === 0 ? <Text style={{ color: colors.mutedForeground, fontSize: 12, padding: 10 }}>কোনো voice পাওয়া যায়নি। অন্য নামে search করে দেখো।</Text> : null}
         </ScrollView>
         <Pressable onPress={() => stopSpeaking()} style={[styles.secondaryButton, { backgroundColor: colors.secondary }]}><Feather name="square" size={13} color={colors.secondaryForeground} /><Text style={{ color: colors.secondaryForeground, fontWeight: '700' }}>নমুনা বন্ধ করুন</Text></Pressable>
-        <View style={[styles.wakeCard, { backgroundColor: colors.accent }]}><Feather name="shield" size={16} color={colors.accentForeground} /><Text style={[styles.wakeText, { color: colors.accentForeground }]}>Offline wake model বর্তমানে “Hey Badboy” phrase শনাক্ত করে; “Oi/ওহে” background wake phrase হিসেবে এখনো model-এ নেই। চালাতে Voice Consent, microphone permission এবং Android 8 (API 26)+ native build দরকার।</Text></View>
+        <View style={[styles.wakeCard, { backgroundColor: colors.accent }]}><Feather name="shield" size={16} color={colors.accentForeground} /><Text style={[styles.wakeText, { color: colors.accentForeground }]}>Offline wake model বর্তমানে “Hey Badboy” phrase শনাক্ত করে; “Oi/ওহে” background wake phrase হিসেবে এখনো model-এ নেই। চালাতে Voice Consent, microphone permission এবং Android 8 (API 26)+ native build দরকার। সব সমর্থিত Android সংস্করণে অ্যাপ foreground-এ খুললে Hey Badboy আবার চালু হয়; reboot বা background auto-restore OS policy ও ডিভাইসভেদে সীমিত হতে পারে, আর battery policy বা process kill হলে listener থেমে যেতে পারে। বাস্তব ফোনে পরীক্ষা প্রয়োজন।</Text></View>
         <Text style={[styles.smallNote, { color: colors.mutedForeground, marginTop: 4 }]}>{describeBanglaVoiceAvailability(settings.voiceLanguage)}</Text>
         <Pressable
           accessibilityRole="button"
@@ -176,7 +180,7 @@ export function SettingsVoiceSection({
 
       <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
         <View style={styles.sectionTitleRow}><Feather name="smartphone" size={17} color={colors.primary} /><Text style={[styles.sectionTitle, { color: colors.foreground }]}>Android Control &amp; Reminders</Text></View>
-        <Text style={[styles.body, { color: colors.mutedForeground }]}>অনুমোদিত অ্যাপ খোলা, Wi-Fi/Bluetooth settings-এ যাওয়া, ফোনে local reminder এবং Calendar event draft তৈরি করা যাবে।</Text>
+        <Text style={[styles.body, { color: colors.mutedForeground }]}>অনুমোদিত অ্যাপ খোলা, Wi-Fi/Bluetooth settings-এ যাওয়া, ফোনে local reminder এবং Calendar event draft তৈরি করা যাবে। কোনো system toggle গোপনে পরিবর্তন করা হবে না।</Text>
         <View style={styles.buttonWrap}>{([['youtube', 'YouTube'], ['chrome', 'Chrome'], ['gmail', 'Gmail'], ['maps', 'Maps'], ['whatsapp', 'WhatsApp'], ['telegram', 'Telegram']] as const).map(([id, label]) => <Pressable key={id} onPress={() => onRunDeviceAction(() => openAllowedApp(id), `${label} খোলার অনুরোধ পাঠানো হয়েছে।`)} style={[styles.secondaryButton, { backgroundColor: colors.secondary, paddingHorizontal: 12 }]}><Text style={{ color: colors.secondaryForeground, fontWeight: '700', fontSize: 12 }}>{label}</Text></Pressable>)}</View>
         <View style={styles.buttonWrap}>{([['wifi', 'Wi-Fi settings'], ['bluetooth', 'Bluetooth'], ['sound', 'Sound'], ['app', 'App settings']] as const).map(([id, label]) => <Pressable key={id} onPress={() => onRunDeviceAction(() => openDeviceSettings(id), `${label} খোলা হয়েছে।`)} style={[styles.secondaryButton, { backgroundColor: colors.secondary, paddingHorizontal: 12 }]}><Text style={{ color: colors.secondaryForeground, fontWeight: '700', fontSize: 12 }}>{label}</Text></Pressable>)}</View>
         <View style={[styles.rule, { backgroundColor: colors.border }]} />
@@ -184,34 +188,33 @@ export function SettingsVoiceSection({
         <TextInput value={reminderTitle} onChangeText={onChangeReminderTitle} maxLength={80} placeholder="কাজের নাম / Title" placeholderTextColor={colors.mutedForeground} style={[styles.input, { color: colors.foreground, borderColor: colors.input }]} />
         <TextInput value={reminderBody} onChangeText={onChangeReminderBody} maxLength={240} placeholder="বিস্তারিত (ঐচ্ছিক)" placeholderTextColor={colors.mutedForeground} style={[styles.input, { color: colors.foreground, borderColor: colors.input }]} />
         <TextInput value={reminderAt} onChangeText={onChangeReminderAt} autoCapitalize="none" placeholder="YYYY-MM-DDTHH:mm (ফোনের local time)" placeholderTextColor={colors.mutedForeground} style={[styles.input, { color: colors.foreground, borderColor: colors.input }]} />
-        <View style={styles.buttonWrap}>
-          <Pressable disabled={reminderDisabled} onPress={onScheduleReminder} style={[styles.secondaryButton, { backgroundColor: colors.primary, opacity: reminderDisabled ? 0.5 : 1 }]}><Feather name="bell" size={14} color={colors.primaryForeground} /><Text style={{ color: colors.primaryForeground, fontWeight: '700' }}>Schedule reminder</Text></Pressable>
-          <Pressable disabled={reminderDisabled} onPress={onCalendarDraft} style={[styles.secondaryButton, { backgroundColor: colors.secondary, opacity: reminderDisabled ? 0.5 : 1 }]}><Feather name="calendar" size={14} color={colors.secondaryForeground} /><Text style={{ color: colors.secondaryForeground, fontWeight: '700' }}>Calendar draft</Text></Pressable>
-        </View>
+        <Pressable onPress={onScheduleReminder} disabled={reminderDisabled} style={[styles.primaryButton, { backgroundColor: colors.primary, opacity: reminderDisabled ? 0.5 : 1 }]}>{deviceActionBusy ? <ActivityIndicator size="small" color={colors.primaryForeground} /> : <Feather name="bell" size={15} color={colors.primaryForeground} />}<Text style={{ color: colors.primaryForeground, fontWeight: '700' }}>ফোনে Reminder সেট করুন</Text></Pressable>
+        <Pressable onPress={onCalendarDraft} disabled={reminderDisabled} style={[styles.secondaryButton, { backgroundColor: colors.secondary, opacity: reminderDisabled ? 0.5 : 1 }]}><Feather name="calendar" size={15} color={colors.secondaryForeground} /><Text style={{ color: colors.secondaryForeground, fontWeight: '700' }}>Calendar-এ event draft খুলুন</Text></Pressable>
+        <Text style={[styles.smallNote, { color: colors.mutedForeground }]}>Android-এর battery saver reminder notification দেরি করাতে পারে। Calendar draft ফোনের Calendar app-এ খুলবে; সংরক্ষণ করতে সেখানে Save চাপতে হবে।</Text>
         {deviceActionError ? <Text style={[styles.smallNote, { color: colors.destructive }]}>{deviceActionError}</Text> : null}
-        {deviceActionBusy ? <ActivityIndicator color={colors.primary} style={{ marginTop: 8 }} /> : null}
       </View>
     </>
   );
 }
 
 const styles = StyleSheet.create({
-  section: { borderWidth: 1, borderRadius: 16, padding: 14, marginBottom: 14, gap: 8 },
-  sectionTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 },
-  sectionTitle: { fontSize: 16, fontWeight: '800' },
-  body: { fontSize: 12, lineHeight: 18 },
+  section: { borderWidth: 1, borderRadius: 14, padding: 14, marginBottom: 12 },
+  sectionTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 },
+  sectionTitle: { fontSize: 14, fontWeight: '700' },
+  rule: { height: 1, marginVertical: 12 },
   label: { fontSize: 13, fontWeight: '700' },
-  smallNote: { fontSize: 11, lineHeight: 16 },
-  rule: { height: 1, marginVertical: 4 },
-  input: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 13 },
-  languageList: { maxHeight: 160, borderWidth: 1, borderRadius: 12 },
-  voiceList: { maxHeight: 200, borderWidth: 1, borderRadius: 12 },
-  listContent: { padding: 6, gap: 6 },
-  languageRow: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, marginBottom: 6 },
-  voiceRow: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6, marginBottom: 6, gap: 8 },
-  sampleButton: { width: 34, height: 34, borderRadius: 17, backgroundColor: '#0EA5E9', alignItems: 'center', justifyContent: 'center' },
-  secondaryButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, borderRadius: 12, paddingVertical: 10, paddingHorizontal: 14, marginTop: 4 },
-  buttonWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 6 },
-  wakeCard: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, borderRadius: 12, padding: 10, marginTop: 10 },
+  body: { fontSize: 12, lineHeight: 18 },
+  smallNote: { fontSize: 11, lineHeight: 16, marginTop: 8 },
+  input: { borderWidth: 1, borderRadius: 13, paddingHorizontal: 12, paddingVertical: 11, marginTop: 4, fontSize: 14 },
+  languageList: { maxHeight: 220, borderWidth: 1, borderRadius: 12 },
+  voiceList: { maxHeight: 190, borderWidth: 1, borderRadius: 12 },
+  listContent: { padding: 6, gap: 5 },
+  languageRow: { minHeight: 42, borderRadius: 9, borderWidth: 1, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  voiceRow: { minHeight: 48, borderRadius: 9, borderWidth: 1, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  sampleButton: { paddingHorizontal: 9, paddingVertical: 7, borderRadius: 8, backgroundColor: '#00d9ff' },
+  secondaryButton: { minHeight: 43, borderRadius: 13, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 8 },
+  primaryButton: { minHeight: 46, borderRadius: 13, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 8 },
+  buttonWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
+  wakeCard: { borderRadius: 12, padding: 12, flexDirection: 'row', gap: 10, marginTop: 10 },
   wakeText: { flex: 1, fontSize: 11, lineHeight: 16 },
 });
