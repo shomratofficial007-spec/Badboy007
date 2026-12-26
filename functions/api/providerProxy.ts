@@ -197,11 +197,24 @@ function extractJsonErrorField(text: string, keys: readonly string[]): string | 
       if (text[cursor] === ":") {
         const parsed = readJsonStringAt(text, cursor);
         if (parsed) return parsed;
+        if (key === "error") {
+          const nested = extractNestedErrorMessage(text, cursor);
+          if (nested) return nested;
+        }
       }
       from = cursor + 1;
     }
   }
   return null;
+}
+
+function extractNestedErrorMessage(text: string, colonIdx: number): string | null {
+  let cursor = colonIdx + 1;
+  while (cursor < text.length && /\s/.test(text[cursor])) cursor += 1;
+  if (text[cursor] !== "{") return null;
+  const closeIdx = text.indexOf("}", cursor + 1);
+  const slice = closeIdx === -1 ? text.slice(cursor) : text.slice(cursor, closeIdx + 1);
+  return extractJsonErrorField(slice, ["message"]);
 }
 
 async function readUpstreamErrorDetail(response: Response): Promise<string | null> {
@@ -244,9 +257,9 @@ async function readUpstreamErrorDetail(response: Response): Promise<string | nul
         detail = parsed.message.trim().slice(0, 240);
       }
     } catch {
-      // Truncated JSON exceeding the 400-byte cap: pull message/error field if present.
+      // Truncated JSON exceeding the 400-byte cap: match JSON.parse priority (error, then message).
       if (text.startsWith("{")) {
-        detail = extractJsonErrorField(text, ["message", "error"]);
+        detail = extractJsonErrorField(text, ["error", "message"]);
       }
     }
     if (!detail) detail = text.slice(0, 240);

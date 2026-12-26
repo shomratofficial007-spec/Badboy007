@@ -519,6 +519,26 @@ test('readUpstreamErrorDetail handles split UTF-8 chunks and truncated JSON bodi
     );
     const noKeyBody = await noKeyRes.json() as { error: string };
     assert.ok(noKeyBody.error.startsWith('Provider request failed (HTTP 400): {"error":{"code":400}'));
+
+    const priorityJson = '{"message":"Bad request","error":"API quota exhausted","details":"' + 'q'.repeat(500) + '"}';
+    globalThis.fetch = async () => new Response(priorityJson, {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const priorityRes = await handleProviderChatProxy(
+      new Request('https://worker.example/api/assistant/provider-chat', {
+        method: 'POST',
+        headers: { 'X-Provider-Key': 'k' },
+      }),
+      {
+        providerId: 'groq',
+        baseUrl: 'https://api.groq.com/openai/v1',
+        model: 'llama-3.3-70b-versatile',
+        messages: [{ role: 'user', content: 'hi' }],
+      },
+    );
+    const priorityBody = await priorityRes.json() as { error: string };
+    assert.equal(priorityBody.error, 'Provider request failed (HTTP 400): API quota exhausted');
   } finally {
     globalThis.fetch = originalFetch;
   }
