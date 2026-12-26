@@ -51,9 +51,12 @@ function redactPhoneAndCardNumbers(value: string): string {
       end += 1;
     }
 
+    // Continuation separators: space/tab and common phone punctuation only.
+    // Newlines are intentionally excluded so a total on one line and a card
+    // number on the next never merge into a single redaction span.
     while (end < value.length && digits > 0) {
       const separatorStart = end;
-      while (end < value.length && end - separatorStart < 4 && /[\s().-]/.test(value[end])) {
+      while (end < value.length && end - separatorStart < 4 && /[ \t().-]/.test(value[end])) {
         end += 1;
       }
       if (end === separatorStart || end >= value.length || !/\d/.test(value[end])) {
