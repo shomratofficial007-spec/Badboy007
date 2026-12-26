@@ -4,6 +4,14 @@ import React from 'react';
 import { SettingsVoiceSection } from '@/components/settings/SettingsVoiceSection';
 
 jest.mock('@expo/vector-icons', () => ({ Feather: () => null }));
+jest.mock('expo-router', () => ({
+  useRouter: () => ({
+    push: jest.fn(),
+    back: jest.fn(),
+    replace: jest.fn(),
+    canGoBack: () => true,
+  }),
+}));
 
 jest.mock('@/lib/assistant/voice', () => {
   const catalog = [

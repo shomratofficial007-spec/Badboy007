@@ -1,4 +1,5 @@
 import { Feather } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
@@ -43,6 +44,7 @@ export function SettingsVoiceSection({
   onChangeReminderBody, onChangeReminderAt, onRunDeviceAction, onScheduleReminder, onCalendarDraft,
   openAllowedApp, openDeviceSettings,
 }: SettingsVoiceSectionProps) {
+  const router = useRouter();
   const [voiceSearch, setVoiceSearch] = useState('');
   const [testStatus, setTestStatus] = useState<VoiceSelfTestStatus>('idle');
   const [testMessage, setTestMessage] = useState('');
@@ -103,6 +105,15 @@ export function SettingsVoiceSection({
         </ScrollView>
         <View style={[styles.rule, { backgroundColor: colors.border }]} />
         <Text style={[styles.label, { color: colors.foreground, marginBottom: 4 }]}>পছন্দের কণ্ঠস্বর · Badboy Voice</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="নতুন Voice UI খুলুন"
+          onPress={() => router.push('/voice')}
+          style={[styles.secondaryButton, { backgroundColor: colors.primary, marginBottom: 8 }]}
+        >
+          <Feather name="radio" size={14} color={colors.primaryForeground} />
+          <Text style={{ color: colors.primaryForeground, fontWeight: '700' }}>নতুন Voice UI · Orb + Wave</Text>
+        </Pressable>
         <Text style={[styles.smallNote, { color: colors.mutedForeground, marginBottom: 8 }]}>Badboy-এর নিজস্ব standard cloud voice। প্রথমবার play করলে voice download হয়ে যাবে (ইন্টারনেট লাগবে)। ভাষা বদলালে সেই ভাষার voice-ই ব্যবহার হবে।</Text>
         {([['মহিলা কণ্ঠ · Female', languagePresets.female], ['পুরুষ কণ্ঠ · Male', languagePresets.male]] as const).map(([groupLabel, presets]) => (
           <View key={groupLabel}>
