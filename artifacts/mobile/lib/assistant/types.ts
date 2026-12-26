@@ -208,10 +208,13 @@ export function mergeAssistantSettings(
     merged.aiFallbackProvider = 'groq';
     merged.aiFallbackModel = 'qwen/qwen3.8-27b';
   }
-  if (retiredProviderContext || retiredModel(merged.aiModel, false, true)) {
+  // Only rewrite the model when the model id itself is retired/banned.
+  // A retired host alone clears aiBaseUrl below; it must not clobber a
+  // ban-free custom model the user already selected.
+  if (retiredModel(merged.aiModel, false, false)) {
     merged.aiModel = 'qwen/qwen3.8-27b';
   }
-  if (retiredFallbackContext || retiredModel(merged.aiFallbackModel, false, true)) {
+  if (retiredFallbackContext || retiredModel(merged.aiFallbackModel, false, false)) {
     merged.aiFallbackModel = 'qwen/qwen3.8-27b';
   }
   // The local backup always targets Groq now; migrate legacy free-router
