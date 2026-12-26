@@ -234,7 +234,7 @@ function recordTruncatedErrorValue(
 
   const third = stack[2];
   if (stack.length === 3 && second.kind === "arr" && third.kind === "obj" && third.key === "message") {
-    matches.arrayObjMsg ??= value;
+    matches.arrayObjMsg = value;
   }
 }
 

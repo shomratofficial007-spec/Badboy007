@@ -724,6 +724,46 @@ test('readUpstreamErrorDetail handles split UTF-8 chunks and truncated JSON bodi
       const parsed = await res.json() as { error: string };
       assert.equal(parsed.error, tc.expected);
     }
+
+    // Last non-empty error[] object message wins; empty/null later entries keep prior (Devin #254)
+    const lastArrayObjMsgCases = [
+      {
+        body: '{"error":[{"message":"generic"},{"message":"real final error"}],"pad":"' + 'x'.repeat(500) + '"}',
+        expected: 'Provider request failed (HTTP 400): real final error',
+      },
+      {
+        body: '{"error":[{"message":"first"},{"message":""}],"pad":"' + 'y'.repeat(500) + '"}',
+        expected: 'Provider request failed (HTTP 400): first',
+      },
+      {
+        body: '{"error":[{"message":"first"},null],"pad":"' + 'z'.repeat(500) + '"}',
+        expected: 'Provider request failed (HTTP 400): first',
+      },
+      {
+        body: '{"error":["string-only-fallback"],"pad":"' + 'w'.repeat(500) + '"}',
+        expected: 'Provider request failed (HTTP 400): string-only-fallback',
+      },
+    ];
+    for (const tc of lastArrayObjMsgCases) {
+      globalThis.fetch = async () => new Response(tc.body, {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const res = await handleProviderChatProxy(
+        new Request('https://worker.example/api/assistant/provider-chat', {
+          method: 'POST',
+          headers: { 'X-Provider-Key': 'k' },
+        }),
+        {
+          providerId: 'groq',
+          baseUrl: 'https://api.groq.com/openai/v1',
+          model: 'llama-3.3-70b-versatile',
+          messages: [{ role: 'user', content: 'hi' }],
+        },
+      );
+      const parsed = await res.json() as { error: string };
+      assert.equal(parsed.error, tc.expected, tc.body.slice(0, 80));
+    }
   } finally {
     globalThis.fetch = originalFetch;
   }
