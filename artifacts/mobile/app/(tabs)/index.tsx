@@ -16,7 +16,6 @@ import {
   Platform,
   Pressable,
   Share,
-  StyleSheet,
   Text,
   useWindowDimensions,
   View,
@@ -36,6 +35,8 @@ import {
   getChatHeaderStatusText,
   getFloatingVoiceStatusText,
 } from '@/lib/assistant/chatVoiceStatus';
+import { getChatSendBlockReason, isEmptyChatSend } from '@/lib/assistant/chatSendGuards';
+import { VOICE_RECORDING_OPTIONS, VOICE_RETRY_TTL_MS, newMessage, chatScreenStyles } from '@/lib/assistant/chatScreenShared';
 import {
   cleanSongQuery,
   isGeneralMusicRequest,
@@ -43,7 +44,7 @@ import {
 import { useAssistant } from '@/context/AssistantContext';
 import { useOwnerAuth } from '@/context/OwnerAuthContext';
 import { isOwnerLoginRequiredError } from '@/lib/assistant/ownerAuth';
-import { RecordingPresets, getRecordingPermissionsAsync, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder, useAudioRecorderState } from 'expo-audio';
+import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder, useAudioRecorderState } from 'expo-audio';
 import { deleteAttachment, searchAgentMemory, streamAgenticReply, streamReply, transcribeAudio, transcribeRecordedAudio, uploadAgentAttachment, type AgenticAttachmentInput, type AgentRouteStatus, type AgentStageStatus } from '@/lib/assistant/api';
 import {
   dictateOnce,
@@ -108,28 +109,6 @@ import {
   isVoiceTranscriptEligibleForAutoSubmit,
   resolveVoiceSubmission,
 } from '@/lib/assistant/voiceConversation';
-
-const VOICE_RECORDING_OPTIONS = {
-  ...RecordingPresets.HIGH_QUALITY,
-  // Android VOICE_COMMUNICATION asks the platform to use AEC/AGC when available.
-  android: {
-    ...RecordingPresets.HIGH_QUALITY.android,
-    audioSource: 'voice_communication' as const,
-  },
-  isMeteringEnabled: true,
-};
-
-/** Failed recordings stay in cache only long enough for an in-app retry. */
-const VOICE_RETRY_TTL_MS = 5 * 60 * 1000;
-
-function newMessage(role: ChatMessage['role'], content = ''): ChatMessage {
-  return {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    role,
-    content,
-    createdAt: new Date().toISOString(),
-  };
-}
 
 export default function ChatScreen() {
   const colors = useColors();
@@ -1041,15 +1020,20 @@ export default function ChatScreen() {
 
   const sendMessage = useCallback(async (rawText: string): Promise<boolean> => {
     const text = rawText.trim();
-    if (!text && !(pendingAttachments?.length ?? 0)) return false;
-    if (busy || attachmentBusy || generationBusyRef.current) {
-      setError('AI আগের উত্তর শেষ করছে। একটু পরে আবার চেষ্টা করুন।');
-      return false;
-    }
-    // Reject unavailable network sends before clearing the composer or adding a
-    // user-message bubble; callers can then safely keep the transcript editable.
-    if (!settings.onlineAI && !awaitingSongName && !isGeneralMusicRequest(text)) {
-      setError('অফলাইন মোড চালু আছে। বার্তা AI-তে পাঠানো হচ্ছে না।');
+    const attachmentCount = pendingAttachments?.length ?? 0;
+    if (isEmptyChatSend(text, attachmentCount)) return false;
+    const blocked = getChatSendBlockReason({
+      text,
+      attachmentCount,
+      busy,
+      attachmentBusy,
+      generationBusy: generationBusyRef.current,
+      onlineAI: settings.onlineAI,
+      awaitingSongName,
+      isGeneralMusicRequest: isGeneralMusicRequest(text),
+    });
+    if (blocked) {
+      setError(blocked);
       return false;
     }
     // Synchronous lock closes the double-submit window before React state
@@ -2461,7 +2445,7 @@ export default function ChatScreen() {
 
   return (
     <KeyboardAvoidingView
-      style={[styles.screen, { backgroundColor: colors.background }]}
+      style={[chatScreenStyles.screen, { backgroundColor: colors.background }]}
       behavior="padding"
       automaticOffset
       keyboardVerticalOffset={0}
@@ -2597,7 +2581,7 @@ export default function ChatScreen() {
           keyExtractor={(item) => item.id}
           renderItem={renderMessage}
           inverted
-          contentContainerStyle={[styles.messageList, { paddingHorizontal: compactLayout ? 10 : 16 }]}
+          contentContainerStyle={[chatScreenStyles.messageList, { paddingHorizontal: compactLayout ? 10 : 16 }]}
           keyboardShouldPersistTaps="handled"
           onScroll={({ nativeEvent }) => {
             const nearLatest = isNearLatestMessageList(nativeEvent.contentOffset.y);
@@ -2615,7 +2599,7 @@ export default function ChatScreen() {
               <Pressable
                 onPress={requestImprovement}
                 disabled={improving || busy}
-                style={styles.improveButton}
+                style={chatScreenStyles.improveButton}
               >
                 {improving ? <ActivityIndicator size="small" color={colors.primary} /> : <Feather name="sliders" size={14} color={colors.primary} />}
                 <Text style={{ color: colors.primary, fontSize: 13, fontWeight: '600' }}>শৈলী সংশোধন</Text>
@@ -2737,9 +2721,3 @@ export default function ChatScreen() {
     </KeyboardAvoidingView>
   );
 }
-
-const styles = StyleSheet.create({
-  screen: { flex: 1 },
-  messageList: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 16 },
-  improveButton: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, padding: 8, marginTop: 4 },
-});
