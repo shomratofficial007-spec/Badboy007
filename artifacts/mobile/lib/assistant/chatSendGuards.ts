@@ -2,6 +2,7 @@
  * Pure pre-flight checks for chat send.
  * Kept outside the screen so the big index file can shrink step by step
  * without changing send behavior.
+ * Source of truth: same messages as main chat screen sendMessage guards.
  */
 
 export type ChatSendGuardInput = {
