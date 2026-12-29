@@ -360,8 +360,11 @@ test("catalog allowedSources only contains sources resolveCapability truly suppo
     const adapter = await resolveCapability(`Use the ${category.id} skill to help`, OWNER, db, { adapterSpec });
     assert.equal(adapter.sourceType, "adapter", category.id);
     observed.add("adapter");
+    // Use a per-category host so the shared per-host outbound rate limiter
+    // cannot spill over from other tests running in the same isolate.
     const connected = await resolveCapability(`Connect ${category.id} MCP and help`, OWNER, db, {
-      mcpEndpoint: "https://mcp.example.com/rpc", fetcher: mockMcpFetch,
+      mcpEndpoint: `https://${category.id.replace(/_/g, "-")}.mcp.example.com/rpc`,
+      fetcher: mockMcpFetch,
     });
     assert.equal(connected.sourceType, "connected", category.id);
     observed.add("connected");
