@@ -4,9 +4,10 @@ import { requestOwnerJson } from "./ownerJsonRequest";
  * Mobile client for the Universal Capability Layer.
  * Labels are honest: a Synthesized skill is never presented as a real MCP.
  */
-export type CapabilitySourceType = "connected" | "adapter" | "synthesized";
+export type CapabilitySourceType = "internal" | "connected" | "adapter" | "synthesized";
 
 export const CAPABILITY_SOURCE_LABELS: Record<CapabilitySourceType, string> = {
+  internal: "Internal (Badboy-র নিজস্ব)",
   connected: "Connected (আসল MCP)",
   adapter: "Adapter",
   synthesized: "Synthesized (Badboy-র বানানো সমতুল্য)",
@@ -60,6 +61,10 @@ export interface CapabilityOperationSpec {
   target: string;
   inputs?: CapabilityInputSpec[];
   steps?: CapabilitySpecStep[];
+  /** Internal-skill operations carry server-computed approval/side-effect flags. */
+  requiresApproval?: boolean;
+  sideEffecting?: boolean;
+  description?: string;
 }
 
 export interface CapabilitySpec {
@@ -68,6 +73,33 @@ export interface CapabilitySpec {
   tools?: CapabilityToolInfo[];
   endpoint?: string;
   operations?: CapabilityOperationSpec[];
+  /** Internal-skill capability metadata (skillId, risk, requiresApproval). */
+  skillId?: string;
+  risk?: CapabilityRisk;
+  requiresApproval?: boolean;
+}
+
+export interface InternalSkillToolSummary {
+  name: string;
+  label: string;
+  description: string;
+  sideEffecting: boolean;
+  requiresApproval: boolean;
+  inputs: CapabilityInputSpec[];
+}
+
+export interface InternalSkillView {
+  id: string;
+  name: string;
+  nameBn: string;
+  description: string;
+  risk: CapabilityRisk;
+  requiresApproval: boolean;
+  configured: boolean;
+  unconfiguredReason?: string;
+  enabled: boolean;
+  tools: InternalSkillToolSummary[];
+  notes?: string;
 }
 
 export interface CapabilityRecord {
@@ -170,6 +202,18 @@ export function createCapabilityClient(request: Requester = requestOwnerJson as 
     async remove(id: string): Promise<void> {
       await request(`/capabilities/${id}`, "DELETE");
     },
+    async listInternalSkills(): Promise<InternalSkillView[]> {
+      const res = await request<{ skills: InternalSkillView[] }>("/capabilities/internal-skills", "GET");
+      return Array.isArray(res.skills) ? res.skills : [];
+    },
+    async toggleInternalSkill(id: string, enabled: boolean): Promise<InternalSkillView> {
+      const res = await request<{ skill: InternalSkillView }>(
+        `/capabilities/internal-skills/${encodeURIComponent(id)}/toggle`,
+        "POST",
+        { enabled },
+      );
+      return res.skill;
+    },
   };
 }
 
@@ -195,6 +239,20 @@ export function capabilityRequiresApproval(capability: CapabilityRecord, operati
   // Connected MCP tool calls are always confirmed by the Owner in the app;
   // the server independently classifies each tool name.
   if (capability.sourceType === "connected") return true;
+  if (capability.sourceType === "internal") {
+    const operations = capability.spec?.operations ?? [];
+    const operationNeedsApproval = (operation: CapabilityOperationSpec): boolean => {
+      if (typeof operation.requiresApproval === "boolean") return operation.requiresApproval;
+      return capability.spec?.requiresApproval === true || operation.sideEffecting === true;
+    };
+    if (operationId) {
+      const operation = operations.find((op) => op.id === operationId);
+      // Unknown selections and missing metadata are never treated as safely read-only.
+      return operation ? operationNeedsApproval(operation) : true;
+    }
+    if (operations.length > 0) return operations.some(operationNeedsApproval);
+    return capability.spec?.requiresApproval !== false;
+  }
   const operations = capability.spec?.operations ?? [];
   if (operationId) {
     const operation = operations.find((op) => op.id === operationId);

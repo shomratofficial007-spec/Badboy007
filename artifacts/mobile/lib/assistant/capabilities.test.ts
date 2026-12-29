@@ -12,9 +12,109 @@ import {
 } from "./capabilities";
 
 test("honest source labels: synthesized is never presented as a real MCP", () => {
+  assert.equal(CAPABILITY_SOURCE_LABELS.internal, "Internal (Badboy-র নিজস্ব)");
   assert.equal(CAPABILITY_SOURCE_LABELS.connected, "Connected (আসল MCP)");
   assert.equal(CAPABILITY_SOURCE_LABELS.adapter, "Adapter");
   assert.equal(CAPABILITY_SOURCE_LABELS.synthesized, "Synthesized (Badboy-র বানানো সমতুল্য)");
+});
+
+test("internal skill discovery and toggle call the owner-scoped endpoints", async () => {
+  const calls: { path: string; method: string; body?: Record<string, unknown> }[] = [];
+  const client = createCapabilityClient(async (path: string, method: "GET" | "POST" | "DELETE", body?: Record<string, unknown>) => {
+    calls.push({ path, method, body });
+    if (method === "GET") {
+      return { skills: [{ id: "content_classification", enabled: true, configured: true }] };
+    }
+    return { skill: { id: "content_classification", enabled: false, configured: true } };
+  });
+  const skills = await client.listInternalSkills();
+  assert.equal(skills[0].id, "content_classification");
+  const toggled = await client.toggleInternalSkill("content_classification", false);
+  assert.equal(toggled.enabled, false);
+  assert.deepEqual(calls, [
+    { path: "/capabilities/internal-skills", method: "GET", body: undefined },
+    {
+      path: "/capabilities/internal-skills/content_classification/toggle",
+      method: "POST",
+      body: { enabled: false },
+    },
+  ]);
+});
+
+test("internal capability approval follows the server-computed operation flags", () => {
+  const internal: CapabilityRecord = {
+    id: "i1",
+    name: "File Management (Internal)",
+    sourceType: "internal",
+    label: "Internal (Badboy-র নিজস্ব)",
+    status: "active",
+    createdAt: "",
+    lastUsedAt: null,
+    spec: {
+      skillId: "file_management",
+      requiresApproval: true,
+      operations: [
+        {
+          id: "list_files",
+          label: "List workspace files",
+          method: "INTERNAL",
+          target: "internal:file_management/list_files",
+          requiresApproval: true,
+          sideEffecting: false,
+          inputs: [],
+        },
+        {
+          id: "write",
+          label: "Write workspace file",
+          method: "INTERNAL",
+          target: "internal:file_management/write",
+          requiresApproval: true,
+          sideEffecting: true,
+          inputs: [
+            { name: "path", type: "string", required: true },
+            { name: "content", type: "string", required: true },
+          ],
+        },
+      ],
+    },
+  };
+  assert.equal(capabilityRequiresApproval(internal, "write"), true);
+  assert.equal(capabilityRequiresApproval(internal, "list_files"), true);
+  assert.equal(capabilityRequiresApproval(internal, "missing"), true);
+  assert.equal(capabilityRequiresApproval(internal), true);
+
+  const readOnly: CapabilityRecord = {
+    ...internal,
+    id: "i2",
+    name: "Content Classification (Internal)",
+    spec: {
+      skillId: "content_classification",
+      requiresApproval: false,
+      operations: [
+        {
+          id: "classify",
+          label: "Classify text",
+          method: "INTERNAL",
+          target: "internal:content_classification/classify",
+          requiresApproval: false,
+          sideEffecting: false,
+          inputs: [{ name: "text", type: "string", required: true }],
+        },
+      ],
+    },
+  };
+  assert.equal(capabilityRequiresApproval(readOnly, "classify"), false);
+  assert.equal(capabilityRequiresApproval(readOnly, "other"), true);
+  assert.equal(capabilityRequiresApproval(readOnly), false);
+  // Missing approval metadata on a non-read-only internal capability fails closed.
+  assert.equal(capabilityRequiresApproval({
+    ...internal,
+    spec: { skillId: "file_management", operations: [] },
+  }), true);
+  assert.deepEqual(buildCapabilityInputs(internal, { path: "notes/a.md", content: "hello" }, "write"), {
+    path: "notes/a.md",
+    content: "hello",
+  });
 });
 
 test("approval detection mirrors the server rule (non-GET fetch steps)", () => {

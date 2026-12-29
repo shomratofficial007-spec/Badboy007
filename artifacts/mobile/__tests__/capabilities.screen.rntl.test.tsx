@@ -26,6 +26,8 @@ jest.mock('@/lib/assistant/capabilities', () => {
       resolveIntent: jest.fn(),
       run: jest.fn(),
       remove: jest.fn(),
+      listInternalSkills: jest.fn(),
+      toggleInternalSkill: jest.fn(),
     },
   };
 });
@@ -53,6 +55,82 @@ const connected = {
   ...synthesized, id: 'c3', name: 'GitHub MCP', sourceType: 'connected', label: 'Connected (আসল MCP)',
   spec: { endpoint: 'https://mcp.example.com/rpc', tools: [{ name: 'search' }, { name: 'create_issue' }] },
 };
+const internalSkill = {
+  id: 'content_classification',
+  name: 'Content Classification',
+  nameBn: 'কনটেন্ট শ্রেণীবিভাগ',
+  description: 'Deterministic classifier',
+  risk: 'read_only',
+  requiresApproval: false,
+  configured: true,
+  enabled: true,
+  tools: [
+    {
+      name: 'classify',
+      label: 'Classify text',
+      description: 'Classifies text',
+      sideEffecting: false,
+      requiresApproval: false,
+      inputs: [{ name: 'text', type: 'string', required: true }],
+    },
+  ],
+};
+const writeSkill = {
+  ...internalSkill,
+  id: 'file_management',
+  name: 'File Management',
+  nameBn: 'ফাইল পরিচালনা',
+  risk: 'high_privilege',
+  requiresApproval: true,
+  configured: true,
+};
+const internalCapability = {
+  ...synthesized,
+  id: 'c6',
+  name: 'Content Classification (Internal)',
+  sourceType: 'internal',
+  label: 'Internal (Badboy-র নিজস্ব)',
+  spec: {
+    skillId: 'content_classification',
+    requiresApproval: false,
+    operations: [
+      {
+        id: 'classify',
+        label: 'Classify text',
+        method: 'INTERNAL',
+        target: 'internal:content_classification/classify',
+        requiresApproval: false,
+        sideEffecting: false,
+        inputs: [{ name: 'text', type: 'string', required: true }],
+      },
+    ],
+  },
+};
+const internalWriteCapability = {
+  ...synthesized,
+  id: 'c7',
+  name: 'File Management (Internal)',
+  sourceType: 'internal',
+  label: 'Internal (Badboy-র নিজস্ব)',
+  spec: {
+    skillId: 'file_management',
+    requiresApproval: true,
+    operations: [
+      {
+        id: 'write',
+        label: 'Write workspace file',
+        method: 'INTERNAL',
+        target: 'internal:file_management/write',
+        requiresApproval: true,
+        sideEffecting: true,
+        inputs: [
+          { name: 'path', type: 'string', required: true },
+          { name: 'content', type: 'string', required: true },
+        ],
+      },
+    ],
+  },
+};
 const itemsAdapter = {
   ...synthesized, id: 'c5', name: 'Items API adapter', sourceType: 'adapter', label: 'Adapter',
   spec: {
@@ -78,6 +156,10 @@ describe('CapabilitiesScreen', () => {
     jest.mocked(capabilityClient.list).mockResolvedValue([synthesized, poster] as never);
     jest.mocked(capabilityClient.run).mockResolvedValue({ ok: true } as never);
     jest.mocked(capabilityClient.remove).mockResolvedValue(undefined as never);
+    jest.mocked(capabilityClient.listInternalSkills).mockResolvedValue([internalSkill] as never);
+    jest.mocked(capabilityClient.toggleInternalSkill).mockResolvedValue({
+      ...internalSkill, enabled: false,
+    } as never);
     jest.mocked(capabilityClient.resolveIntent).mockResolvedValue({
       sourceType: 'synthesized', label: 'Synthesized (Badboy-র বানানো সমতুল্য)', capability: synthesized,
     } as never);
@@ -88,6 +170,60 @@ describe('CapabilitiesScreen', () => {
     expect(screen.getByText('Capabilities')).toBeOnTheScreen();
     expect(screen.getByText('Synthesized (Badboy-র বানানো সমতুল্য)')).toBeOnTheScreen();
     expect(screen.getByText('Adapter')).toBeOnTheScreen();
+  });
+
+  it('discovers internal skills with risk/approval/configuration status and toggles them', async () => {
+    await render(<CapabilitiesScreen />);
+    expect(screen.getByText('Internal skills (1)')).toBeOnTheScreen();
+    expect(screen.getByText(/content_classification · read_only · চালু/)).toBeOnTheScreen();
+    expect(screen.getByText(/Content Classification · কনটেন্ট শ্রেণীবিভাগ/)).toBeOnTheScreen();
+    expect(screen.getByText(/Read-only — Owner & user নিশ্চয়ায়ন ছাড়াই চলবে/)).toBeOnTheScreen();
+    expect(screen.getByText('Configured')).toBeOnTheScreen();
+    await fireEvent.press(screen.getByLabelText('Toggle internal skill content_classification'));
+    await waitFor(() => expect(capabilityClient.toggleInternalSkill).toHaveBeenCalledWith('content_classification', false));
+    await waitFor(() => expect(screen.getByText(/content_classification · read_only · বন্ধ/)).toBeOnTheScreen());
+  });
+
+  it('runs an internal read-only operation without approval and a side-effecting one only after approval', async () => {
+    jest.mocked(capabilityClient.list).mockResolvedValue([internalCapability, internalWriteCapability] as never);
+    await render(<CapabilitiesScreen />);
+
+    await fireEvent.press(screen.getByLabelText('Run Content Classification (Internal)'));
+    expect(screen.getByText('Internal অপারেশন নির্বাচন করুন (শুধু নির্বাচিতটি চলবে):')).toBeOnTheScreen();
+    await fireEvent.changeText(screen.getByLabelText('Input text'), 'Great app');
+    await fireEvent.press(screen.getByLabelText('চালান নিশ্চিত করুন'));
+    await waitFor(() => expect(capabilityClient.run).toHaveBeenCalledWith(
+      'c6', { text: 'Great app' }, false, { operation: 'classify' },
+    ));
+
+    jest.mocked(capabilityClient.run).mockClear();
+    await fireEvent.press(screen.getByLabelText('Run File Management (Internal)'));
+    await fireEvent.changeText(screen.getByLabelText('Input path'), 'notes/a.md');
+    await fireEvent.changeText(screen.getByLabelText('Input content'), 'hello');
+    await fireEvent.press(screen.getByLabelText('চালান নিশ্চিত করুন'));
+    expect(capabilityClient.run).not.toHaveBeenCalled();
+    expect(screen.getByText('Owner & user নিশ্চয়ায়ন প্রয়োজন')).toBeOnTheScreen();
+    expect(screen.getByText(/INTERNAL internal:file_management\/write/)).toBeOnTheScreen();
+    await fireEvent.press(screen.getByLabelText('নিশ্চয়ায়ন করে চালান'));
+    await waitFor(() => expect(capabilityClient.run).toHaveBeenCalledWith(
+      'c7', { path: 'notes/a.md', content: 'hello' }, true, { operation: 'write' },
+    ));
+  });
+
+  it('shows unconfigured internal skills honestly', async () => {
+    jest.mocked(capabilityClient.listInternalSkills).mockResolvedValue([{
+      ...writeSkill,
+      id: 'image_video_generation',
+      name: 'Image & Video Generation',
+      nameBn: 'ছবি ও ভিডিও তৈরি',
+      requiresApproval: true,
+      risk: 'side_effect',
+      configured: false,
+      unconfiguredReason: 'Image/video generation is not configured on this Worker.',
+      tools: [],
+    }] as never);
+    await render(<CapabilitiesScreen />);
+    expect(screen.getByText(/Not configured — Image\/video generation is not configured/)).toBeOnTheScreen();
   });
 
   it('runs a read-only capability without approval, and asks Owner confirmation before a side-effecting one', async () => {

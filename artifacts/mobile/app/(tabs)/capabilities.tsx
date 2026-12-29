@@ -13,6 +13,7 @@ import {
   parseMcpArguments,
   supportsCapabilitiesScreen,
   type CapabilityRecord,
+  type InternalSkillView,
   type ResolveIntentOptions,
   type RunCapabilityOptions,
 } from "@/lib/assistant/capabilities";
@@ -31,6 +32,7 @@ export default function CapabilitiesScreen() {
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
   const [items, setItems] = useState<CapabilityRecord[]>([]);
+  const [internalSkills, setInternalSkills] = useState<InternalSkillView[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -51,9 +53,16 @@ export default function CapabilitiesScreen() {
 
   const supported = supportsCapabilitiesScreen(Platform.OS, Platform.Version);
 
+  const loadInternalSkills = async (): Promise<InternalSkillView[]> => {
+    if (typeof capabilityClient.listInternalSkills !== "function") return [];
+    return capabilityClient.listInternalSkills();
+  };
+
   const reload = async () => {
     try {
-      setItems(await capabilityClient.list());
+      const [rows, skills] = await Promise.all([capabilityClient.list(), loadInternalSkills()]);
+      setItems(rows);
+      setInternalSkills(Array.isArray(skills) ? skills : []);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Capabilities লোড করা যায়নি।");
     }
@@ -62,11 +71,33 @@ export default function CapabilitiesScreen() {
   useEffect(() => {
     let active = true;
     if (!supported) { setLoading(false); return; }
-    void capabilityClient.list().then((rows) => { if (active) setItems(rows); })
+    void Promise.all([capabilityClient.list(), loadInternalSkills()])
+      .then(([rows, skills]) => {
+        if (!active) return;
+        setItems(rows);
+        setInternalSkills(Array.isArray(skills) ? skills : []);
+      })
       .catch((cause) => { if (active) setError(cause instanceof Error ? cause.message : "Capabilities লোড করা যায়নি।"); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [supported]);
+
+  const onToggleInternalSkill = async (skill: InternalSkillView) => {
+    if (busyId) return;
+    setBusyId(`internal:${skill.id}`); setError(null); setNotice(null);
+    try {
+      if (typeof capabilityClient.toggleInternalSkill !== "function") {
+        throw new Error("Internal skill toggle API unavailable.");
+      }
+      const updated = await capabilityClient.toggleInternalSkill(skill.id, !skill.enabled);
+      setInternalSkills((rows) => rows.map((row) => (row.id === updated.id ? updated : row)));
+      setNotice(`${updated.name}: ${updated.enabled ? "চালু" : "বন্ধ"}`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Internal skill আপডেট করা যায়নি।");
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const resolveIntent = async () => {
     if (!intentText.trim() || busyId) return;
@@ -206,7 +237,7 @@ export default function CapabilitiesScreen() {
       let operationId: string | undefined;
       if (operations.length > 0) {
         if (!runOperation || !operations.some((operation) => operation.id === runOperation)) {
-          throw new Error("OpenAPI অপারেশন নির্বাচন করুন।");
+          throw new Error(runTarget.sourceType === "internal" ? "Internal অপারেশন নির্বাচন করুন।" : "OpenAPI অপারেশন নির্বাচন করুন।");
         }
         operationId = runOperation;
       }
@@ -253,7 +284,7 @@ export default function CapabilitiesScreen() {
       <Text style={[styles.eyebrow, { color: colors.primary }]}>UNIVERSAL CAPABILITY LAYER</Text>
       <Text style={[styles.title, { color: colors.foreground }]}>Capabilities</Text>
       <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>
-        “GitHub MCP কানেক্ট করে কাজ করো” বা “Stripe plugin যোগ করে…” বললে Badboy MCP বা OpenAPI adapter চেষ্টা করবে। কার্যকর সমতুল্য না বানাতে পারলে কিছু সংরক্ষণ না করে কারণ জানাবে।
+        “GitHub MCP কানেক্ট করে কাজ করো” বা “Stripe plugin যোগ করে…” বললে Badboy MCP বা OpenAPI adapter চেষ্টা করবে। ১২টি ক্যাটাগরির জন্য Badboy-র নিজস্ব Internal skill আগে থেকেই আছে; কার্যকর কিছু না পেলে কিছু সংরক্ষণ না করে কারণ জানাবে।
       </Text>
 
       <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
@@ -298,6 +329,40 @@ export default function CapabilitiesScreen() {
         <Pressable onPress={() => void resolveIntent()} disabled={busyId !== null || !intentText.trim()} style={[styles.primaryButton, { backgroundColor: colors.primary }]} accessibilityLabel="Capability তৈরি করুন">
           <Text style={[styles.primaryButtonText, { color: colors.primaryForeground }]}>{busyId === "intent" ? "তৈরি হচ্ছে…" : "Connect / তৈরি করুন"}</Text>
         </Pressable>
+      </View>
+
+      <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Internal skills ({internalSkills.length})</Text>
+        <Text style={[styles.meta, { color: colors.mutedForeground }]}>
+          Badboy-র প্রথম পক্ষের skill — external MCP ছাড়াই Universal Capability Layer-এ যুক্ত। Toggle করলে Owner & user-এর জন্য এটি বন্ধ/চালু হবে।
+        </Text>
+        {internalSkills.map((skill) => (
+          <View key={skill.id} style={[styles.row, { borderTopColor: colors.border }]}>
+            <View style={{ flex: 1, gap: 3 }}>
+              <Text style={[styles.rowName, { color: colors.foreground }]}>{skill.name} · {skill.nameBn}</Text>
+              <Text style={[styles.meta, { color: colors.primary }]}>
+                {skill.id} · {skill.risk} · {skill.enabled ? "চালু" : "বন্ধ"}
+              </Text>
+              <Text style={[styles.meta, { color: colors.mutedForeground }]}>
+                {skill.requiresApproval ? "Owner & user নিশ্চয়ায়ন লাগবে" : "Read-only — Owner & user নিশ্চয়ায়ন ছাড়াই চলবে"}
+              </Text>
+              <Text style={[styles.meta, { color: skill.configured ? colors.mutedForeground : colors.primary }]}>
+                {skill.configured ? "Configured" : `Not configured${skill.unconfiguredReason ? ` — ${skill.unconfiguredReason}` : ""}`}
+              </Text>
+              <Text style={[styles.meta, { color: colors.mutedForeground }]}>
+                {skill.tools.length} টি টুল
+              </Text>
+            </View>
+            <Pressable
+              onPress={() => void onToggleInternalSkill(skill)}
+              disabled={busyId !== null}
+              style={[styles.smallButton, { backgroundColor: colors.secondary }]}
+              accessibilityLabel={`Toggle internal skill ${skill.id}`}
+            >
+              <Text style={[styles.smallButtonText, { color: colors.foreground }]}>{skill.enabled ? "বন্ধ করুন" : "চালু করুন"}</Text>
+            </Pressable>
+          </View>
+        ))}
       </View>
 
       <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
@@ -347,7 +412,11 @@ export default function CapabilitiesScreen() {
               contentContainerStyle={{ gap: 8 }}
               keyboardShouldPersistTaps="handled"
               nestedScrollEnabled
-              accessibilityLabel={runTarget?.sourceType === "connected" ? "MCP টুল তালিকা" : "OpenAPI অপারেশন ও ইনপুট তালিকা"}
+              accessibilityLabel={runTarget?.sourceType === "connected"
+                ? "MCP টুল তালিকা"
+                : runTarget?.sourceType === "internal"
+                  ? "Internal অপারেশন ও ইনপুট তালিকা"
+                  : "OpenAPI অপারেশন ও ইনপুট তালিকা"}
             >
               {runTarget?.sourceType === "connected" ? (
                 <View style={{ gap: 6 }}>
@@ -390,7 +459,11 @@ export default function CapabilitiesScreen() {
                 <View style={{ gap: 8 }}>
                   {runOperations.length > 0 ? (
                     <>
-                      <Text style={[styles.meta, { color: colors.mutedForeground }]}>OpenAPI অপারেশন নির্বাচন করুন (শুধু নির্বাচিতটি চালবে):</Text>
+                      <Text style={[styles.meta, { color: colors.mutedForeground }]}>
+                        {runTarget?.sourceType === "internal"
+                          ? "Internal অপারেশন নির্বাচন করুন (শুধু নির্বাচিতটি চলবে):"
+                          : "OpenAPI অপারেশন নির্বাচন করুন (শুধু নির্বাচিতটি চালবে):"}
+                      </Text>
                       {runOperations.map((operation) => (
                         <Pressable
                           key={operation.id}
