@@ -10,7 +10,7 @@ import {
   getCapabilityCategory,
   listCapabilityCategories,
 } from "./capabilityCatalog.ts";
-import { runDeclarativeSkill, validateDeclarativeSpec } from "./capabilities.ts";
+import { INTERNAL_SKILLS } from "./internalSkills/registry.ts";
 
 const EXPECTED_IDS = [
   "file_management",
@@ -26,6 +26,9 @@ const EXPECTED_IDS = [
   "subagent",
   "session_worktree",
 ] as const;
+
+/** Sources `resolveCapability` truly supports (synthesized has no registration path). */
+const RESOLVER_SUPPORTED_SOURCES = ["internal", "connected", "adapter"] as const;
 
 describe("capabilityCatalog", () => {
   it("registers exactly 12 categories with stable ids", () => {
@@ -45,22 +48,44 @@ describe("capabilityCatalog", () => {
   });
 
   it("looks up categories by id", () => {
-    assert.equal(getCapabilityCategory("browser_control")?.preferredSource, "connected");
+    assert.equal(getCapabilityCategory("browser_control")?.preferredSource, "internal");
     assert.equal(getCapabilityCategory("missing"), undefined);
   });
 
-  it("marks high-privilege categories as approval-required and connected-only where required", () => {
+  it("prefers internal for every category and only advertises resolver-supported sources", () => {
+    for (const category of CAPABILITY_CATEGORIES) {
+      assert.equal(category.preferredSource, "internal", category.id);
+      assert.equal(category.allowedSources.includes(category.preferredSource), true, category.id);
+      assert.deepEqual(category.allowedSources, [...RESOLVER_SUPPORTED_SOURCES], category.id);
+      // The Devil issue: never advertise a synthesized source that cannot be registered.
+      assert.equal((category.allowedSources as string[]).includes("synthesized"), false, category.id);
+      assert.equal((category.preferredSource as string) === "synthesized", false, category.id);
+      assert.equal("exampleSynthesizedSpec" in category, false, category.id);
+    }
+  });
+
+  it("catalog ids, names and risk/approval flags match the internal skill registry", () => {
+    assert.deepEqual(
+      INTERNAL_SKILLS.map((skill) => skill.id),
+      CAPABILITY_CATEGORIES.map((category) => category.id),
+    );
+    for (const category of CAPABILITY_CATEGORIES) {
+      const skill = INTERNAL_SKILLS.find((entry) => entry.id === category.id);
+      assert.ok(skill, `missing internal skill for ${category.id}`);
+      assert.equal(skill.name, category.name, category.id);
+      assert.equal(skill.nameBn, category.nameBn, category.id);
+      assert.equal(skill.risk, category.risk, category.id);
+      assert.equal(skill.requiresApproval, category.requiresApproval, category.id);
+    }
+  });
+
+  it("marks high-privilege and side-effect categories as approval-required", () => {
     for (const category of CAPABILITY_CATEGORIES) {
       if (category.risk === "high_privilege" || category.risk === "side_effect") {
         assert.equal(category.requiresApproval, true, category.id);
       }
-      if (
-        category.id === "browser_control" ||
-        category.id === "mini_app_development" ||
-        category.id === "reverse_engineering" ||
-        category.id === "session_worktree"
-      ) {
-        assert.deepEqual(category.allowedSources, ["connected"], category.id);
+      if (category.risk === "read_only") {
+        assert.equal(category.requiresApproval, false, category.id);
       }
     }
   });
@@ -70,47 +95,5 @@ describe("capabilityCatalog", () => {
     assert.equal(/api[_-]?key|secret|password|token|Bearer\s/i.test(blob), false);
     assert.equal(/https?:\/\/(?:localhost|127\.|10\.|192\.168\.)/i.test(blob), false);
     assert.equal(/\beval\s*\(|new Function\b|child_process/.test(blob), false);
-  });
-
-  it("only references whitelisted primitives in example synthesized specs", () => {
-    const allowed = new Set(["guarded_http_fetch", "read_public_docs", "json_transform", "calculator", "current_datetime"]);
-    for (const category of CAPABILITY_CATEGORIES) {
-      const steps = category.exampleSynthesizedSpec?.steps ?? [];
-      for (const step of steps) {
-        assert.ok(allowed.has(step.tool), `${category.id} uses non-whitelisted tool ${step.tool}`);
-      }
-    }
-  });
-
-  it("runs every example synthesized spec through the real runner with a stubbed fetch", async () => {
-    const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      assert.equal(String(input), "https://example.com/resource");
-      assert.equal((init?.method ?? "GET").toUpperCase(), "GET");
-      return new Response('{"label":"news"}', {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }) as typeof fetch;
-
-    for (const category of CAPABILITY_CATEGORIES) {
-      const spec = category.exampleSynthesizedSpec;
-      if (!spec) continue;
-      validateDeclarativeSpec(spec);
-      const inputs: Record<string, unknown> = {};
-      for (const input of spec.inputs) {
-        if (input.type === "string") {
-          inputs[input.name] = input.name === "url" ? "https://example.com/resource" : "sample";
-        } else if (input.type === "number") {
-          inputs[input.name] = 1;
-        } else {
-          inputs[input.name] = true;
-        }
-      }
-      const result = await runDeclarativeSkill(spec, inputs, { fetcher: mockFetch });
-      assert.equal(result.outputs.length, spec.steps.length, category.id);
-      assert.equal(result.outputs[0]?.tool, spec.steps[0]?.tool, category.id);
-      assert.ok(result.outputs[0]?.output.length, category.id);
-      assert.match(result.outputs[0]?.output ?? "", /news|<<<UNTRUSTED_DATA/, category.id);
-    }
   });
 });

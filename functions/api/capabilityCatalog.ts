@@ -1,19 +1,20 @@
 /**
  * Built-in Capability Category Catalog (Badboy007).
  *
- * Metadata-only registry of the 12 skill/MCP categories. Nothing here is
- * auto-connected, auto-run, or credential-bearing. Owners still configure
- * each capability through the existing Universal Capability Layer:
- *   Connected MCP → Adapter → Synthesized
+ * Metadata-only registry of the 12 capability categories. Every category is
+ * implemented as a first-party Badboy internal skill by default, while the
+ * existing Universal Capability Layer cascade (Connected MCP → Adapter) stays
+ * available when the Owner explicitly supplies an endpoint or adapter.
  *
  * Security:
- * - No endpoints, API keys, tokens, or secrets.
- * - High-privilege categories are marked connected-only + approval-required.
- * - Synthesized example specs (when present) use only PRIMITIVE_TOOLS.
+ * - No endpoints, credentials, or executable code in catalog metadata.
+ * - Side-effecting and high-privilege categories are approval-required.
+ * - `preferredSource` and `allowedSources` mirror sources resolveCapability
+ *   can actually register; unimplemented `synthesized` is not advertised.
  */
 
 export type CapabilityRisk = "read_only" | "side_effect" | "high_privilege";
-export type CapabilitySourceType = "connected" | "adapter" | "synthesized";
+export type CapabilitySourceType = "internal" | "connected" | "adapter" | "synthesized";
 
 export interface CapabilityCategoryTool {
   name: string;
@@ -30,49 +31,31 @@ export interface CapabilityCategory {
   descriptionBn: string;
   /** Preferred cascade source; Owner may still choose any allowed source. */
   preferredSource: CapabilitySourceType;
-  /** Sources that are allowed for this category. */
+  /** Sources this category truly supports in resolveCapability. */
   allowedSources: CapabilitySourceType[];
   risk: CapabilityRisk;
   /** Always true for side_effect / high_privilege. */
   requiresApproval: boolean;
-  /** Suggested MCP / tool names for Connected registrations. */
+  /** Built-in internal tool names (also accepted as Connected MCP tool hints). */
   suggestedTools: CapabilityCategoryTool[];
-  /** Optional owner-facing configuration hints (never secrets). */
+  /** Optional owner-facing configuration hints (never credentials). */
   configHints: string[];
-  /**
-   * Optional example declarative spec for Synthesized / Adapter seeds.
-   * Uses only whitelisted primitives. Never contains credentials or code.
-   */
-  exampleSynthesizedSpec?: {
-    name: string;
-    description: string;
-    inputs: Array<{ name: string; type: "string" | "number" | "boolean"; required: boolean }>;
-    steps: Array<{ tool: "guarded_http_fetch" | "read_public_docs" | "json_transform" | "calculator" | "current_datetime"; args?: Record<string, unknown> }>;
-  };
   /** Notes for Owner / developers. */
   notes?: string;
 }
 
 type ToolSeed = readonly [name: string, sideEffecting: boolean, description?: string];
 
-/**
- * Builds one catalog entry from compact positional metadata so the shared
- * category schema is defined once instead of repeated for every category.
- */
+/** Builds one catalog entry from compact positional metadata. */
 function category(
   id: string,
   namePair: readonly [string, string],
   descriptionPair: readonly [string, string],
-  preferredSource: CapabilitySourceType,
-  allowedSources: CapabilitySourceType[],
   risk: CapabilityRisk,
   requiresApproval: boolean,
   toolSeeds: readonly ToolSeed[],
   configHints: string[],
-  extras: {
-    exampleSynthesizedSpec?: CapabilityCategory["exampleSynthesizedSpec"];
-    notes?: string;
-  } = {},
+  notes?: string,
 ): CapabilityCategory {
   return {
     id,
@@ -80,8 +63,8 @@ function category(
     nameBn: namePair[1],
     description: descriptionPair[0],
     descriptionBn: descriptionPair[1],
-    preferredSource,
-    allowedSources,
+    preferredSource: "internal",
+    allowedSources: ["internal", "connected", "adapter"],
     risk,
     requiresApproval,
     suggestedTools: toolSeeds.map(([name, sideEffecting, description]) => ({
@@ -90,200 +73,235 @@ function category(
       ...(description === undefined ? {} : { description }),
     })),
     configHints,
-    ...extras,
+    ...(notes ? { notes } : {}),
   };
 }
 
 /**
  * Canonical ordered catalog of the 12 categories.
- * Stable ids are intentional so UI and tests can key on them.
+ * Stable ids are intentional so UI, internal skill registry, and tests agree.
  */
 export const CAPABILITY_CATEGORIES: readonly CapabilityCategory[] = [
   category(
     "file_management",
-    ["File Management", "\u09ab\u09be\u0987\u09b2 \u09aa\u09b0\u09bf\u099a\u09be\u09b2\u09a8\u09be"],
-    ["Read, write, edit, search (grep), path match (glob), and shell-style operations via a connected MCP or tightly scoped adapters.", "\u09aa\u09dc\u09be, \u09b2\u09c7\u0996\u09be, \u09b8\u09ae\u09cd\u09aa\u09be\u09a6\u09a8\u09be, \u099f\u09c7\u0995\u09cd\u09b8\u099f \u0996\u09cb\u0981\u099c\u09be (grep), \u09a8\u09be\u09ae \u0996\u09cb\u0981\u099c\u09be (glob) \u098f\u09ac\u0982 \u09b6\u09c7\u09b2 \u0985\u09aa\u09be\u09b0\u09c7\u09b6\u09a8 \u2014 Connected MCP \u09ac\u09be \u09b8\u09c0\u09ae\u09bf\u09a4 adapter \u09a6\u09bf\u09df\u09c7\u0964"],
-    "connected",
-    ["connected", "adapter"],
+    ["File Management", "ফাইল পরিচালনা"],
+    [
+      "Read, write, edit, search (grep), match paths (glob), and access a sandboxed device workspace through Badboy's built-in internal skill.",
+      "পড়া, লেখা, সম্পাদনা, টেক্সট খোঁজা (grep), নাম খোঁজা (glob) এবং সীমিত ডিভাইস ফাইল অ্যাক্সেস — Badboy-র নিজস্ব internal skill দিয়ে।",
+    ],
     "high_privilege",
     true,
     [
-      ["read", false, "Read file contents"],
-      ["write", true, "Create or overwrite a file"],
-      ["edit", true, "Patch an existing file"],
-      ["grep", false, "Search text in files"],
-      ["glob", false, "Match paths by pattern"],
-      ["shell", true, "Run a shell command"],
+      ["list_files", false, "List Worker workspace files"],
+      ["read", false, "Read a workspace file"],
+      ["write", true, "Create or overwrite a workspace file"],
+      ["edit", true, "Replace text in a workspace file"],
+      ["grep", false, "Search text in workspace files"],
+      ["glob", false, "Match workspace paths by pattern"],
+      ["device_list_files", false, "List sandboxed device files"],
+      ["device_read_file", false, "Read a sandboxed device file"],
     ],
-    ["Connect an MCP server that exposes safe file tools.", "Write/edit/shell always require Owner & user approval.", "Prefer workspace-scoped MCP endpoints; never embed credentials in the capability spec."],
-    {
-      notes: "Shell and write tools must remain Connected MCP only. Do not synthesize shell from primitives.",
-    },
+    [
+      "Works out of the box; writes/edits and every tool require Owner & user approval.",
+      "Shell execution is not offered by the internal skill; use an explicitly connected dev tool when needed.",
+    ],
+    "Worker workspace lives in D1 (owner-scoped); device files stay inside the app sandbox.",
   ),
   category(
     "web_information",
-    ["Web & Information Gathering", "\u0993\u09df\u09c7\u09ac \u0993 \u09a4\u09a5\u09cd\u09af \u09b8\u0982\u0997\u09cd\u09b0\u09b9"],
-    ["Web search and page fetch/extract. All outbound URLs pass the SSRF guard; results are framed as untrusted data.", "\u0993\u09df\u09c7\u09ac \u09b8\u09be\u09b0\u09cd\u099a \u0993 \u09aa\u09c7\u099c \u09ab\u09c7\u099a/\u098f\u0995\u09cd\u09b8\u099f\u09cd\u09b0\u09cd\u09af\u09be\u0995\u09cd\u099f\u0964 \u09b8\u09ac \u0986\u0989\u099f\u09ac\u09be\u0989\u09a8\u09cd\u09a1 URL SSRF \u0997\u09be\u09b0\u09cd\u09a1 \u09a6\u09bf\u09df\u09c7 \u09af\u09be\u09df; \u09ab\u09b2\u09be\u09ab\u09b2 untrusted \u09b9\u09bf\u09b8\u09c7\u09ac\u09c7 \u09ae\u09cb\u09a1\u09bc\u09be\u09a8\u09cb \u09b9\u09df\u0964"],
-    "adapter",
-    ["connected", "adapter", "synthesized"],
+    ["Web & Information Gathering", "ওয়েব ও তথ্য সংগ্রহ"],
+    [
+      "Web search and public page fetch/extract with the shared SSRF guard; external text is framed as untrusted data.",
+      "ওয়েব সার্চ ও পাবলিক পেজ ফেচ/এক্সট্র্যাক্ট — শেয়ার্ড SSRF গার্ডসহ; বাইরের লেখা untrusted ডেটা হিসেবে মোড়ানো হয়।",
+    ],
     "read_only",
     false,
     [
-      ["websearch", false, "Search the public web"],
-      ["webfetch", false, "Fetch and extract page text"],
+      ["websearch", false, "Search public web sources"],
+      ["webfetch", false, "Fetch and extract a public page"],
       ["open_page", false, "Open a public page and return text"],
     ],
-    ["Adapter/OpenAPI over a public search or docs API, or Connected MCP.", "Synthesized form may use guarded_http_fetch only."],
-    {
-      exampleSynthesizedSpec: {"name": "Public page fetch (synthesized)", "description": "Fetch a single public https URL through the SSRF guard and return text as untrusted data.", "inputs": [{"name": "url", "type": "string", "required": true}], "steps": [{"tool": "guarded_http_fetch", "args": {"url": "{{url}}", "method": "GET"}}]},
-      notes: "Output must always be wrapped with wrapUntrusted on the server path.",
-    },
+    [
+      "webfetch/open_page work without extra configuration.",
+      "websearch uses the server-side search provider bindings when configured; otherwise it reports that web search is unavailable.",
+    ],
+    "Every outbound URL passes the shared https-only SSRF guard and results are wrapped as untrusted data.",
   ),
   category(
     "image_video_generation",
-    ["Image & Video Generation", "\u099b\u09ac\u09bf \u0993 \u09ad\u09bf\u09a1\u09bf\u0993 \u09a4\u09c8\u09b0\u09bf"],
-    ["Generate images or short videos through an external provider MCP/adapter. Credentials stay in server-side Worker bindings only.", "\u09ac\u09be\u09b9\u09cd\u09af\u09bf\u0995 \u09aa\u09cd\u09b0\u09cb\u09ad\u09be\u0987\u09a1\u09be\u09b0 MCP/adapter \u09a6\u09bf\u09df\u09c7 \u099b\u09ac\u09bf \u09ac\u09be \u09ad\u09bf\u09a1\u09bf\u0993 \u09a4\u09c8\u09b0\u09bf\u0964 \u0995\u09cd\u09b0\u09c7\u09a1\u09c7\u09a8\u09b6\u09bf\u09df\u09be\u09b2 \u09b6\u09c1\u09a7\u09c1 server-side Worker bindings-\u098f\u0964"],
-    "connected",
-    ["connected", "adapter"],
+    ["Image & Video Generation", "ছবি ও ভিডিও তৈরি"],
+    [
+      "Generate images or short videos through the built-in internal skill backed by an Owner-configured provider endpoint.",
+      "Owner-কনফিগার করা প্রোভাইডার endpoint দিয়ে Badboy-র internal skill-এ ছবি বা ভিডিও তৈরি।",
+    ],
     "side_effect",
     true,
     [
       ["generate_image", true, "Create an image from a prompt"],
       ["generate_video", true, "Create a short video from a prompt"],
     ],
-    ["Cost-bearing calls require Owner & user approval and outbound rate limits.", "Provider API keys belong in server-side Worker bindings, never in D1 or specs."],
+    [
+      "Provider-backed skill: reported unconfigured until the Owner sets the server-side endpoint bindings.",
+      "Cost-bearing calls require Owner & user approval and outbound rate limits; credentials never enter D1 or specs.",
+    ],
   ),
   category(
     "browser_control",
-    ["Browser Control", "\u09ac\u09cd\u09b0\u09be\u0989\u099c\u09be\u09b0 \u09a8\u09bf\u09df\u09a8\u09cd\u09a4\u09cd\u09b0\u09a3"],
-    ["Antigravity-style Android browser automation: open page, fill fields, click, screenshot.", "\u0985\u09cd\u09af\u09be\u09a8\u09cd\u099f\u09bf\u0997\u09cd\u09b0\u09cd\u09af\u09be\u09ad\u09bf\u099f\u09bf-\u09b8\u09cd\u099f\u09be\u0987\u09b2 \u0985\u09cd\u09af\u09be\u09a8\u09cd\u09a1\u09cd\u09b0\u09df\u09c7\u09a1 \u09ac\u09cd\u09b0\u09be\u0989\u099c\u09be\u09b0 \u0985\u099f\u09cb\u09ae\u09c7\u09b6\u09a8: \u09aa\u09c7\u099c \u0996\u09cb\u09b2\u09be, \u09ab\u09bf\u09b2\u09cd\u09a1 \u09aa\u09c2\u09b0\u09a3, \u0995\u09cd\u09b2\u09bf\u0995, \u09b8\u09cd\u0995\u09cd\u09b0\u09bf\u09a8\u09b6\u099f\u0964"],
-    "connected",
-    ["connected"],
+    ["Browser Control", "ব্রাউজার নিয়ন্ত্রণ"],
+    [
+      "Open, read, click, fill and capture pages in Badboy's in-app browser through the authenticated device bridge.",
+      "Badboy-র ইন-অ্যাপ ব্রাউজারে পেজ খোলা, পড়া, ক্লিক, ফর্ম পূরণ ও স্ক্রিনশট — ডিভাইস ব্রিজের মাধ্যমে।",
+    ],
     "high_privilege",
     true,
     [
-      ["browser_open", true],
-      ["browser_click", true],
-      ["browser_fill", true],
-      ["browser_screenshot", false],
+      ["browser_open", true, "Open a public https page"],
+      ["browser_read", false, "Read visible page text"],
+      ["browser_click", true, "Click an element"],
+      ["browser_fill", true, "Fill a form field"],
+      ["browser_screenshot", false, "Capture the page"],
     ],
-    ["Connected MCP only (e.g. browser_mcp). Never synthesize browser automation.", "Every side-effecting action needs explicit Owner & user approval."],
-    {
-      notes: "Never synthesize from PRIMITIVE_TOOLS.",
-    },
+    [
+      "Needs the Badboy app's device bridge to be signed in.",
+      "URLs are public https-only via the SSRF guard; every action requires Owner & user approval.",
+    ],
   ),
   category(
     "mini_app_development",
-    ["Mini-App Development", "\u09ae\u09bf\u09a8\u09bf \u0985\u09cd\u09af\u09be\u09aa \u09a4\u09c8\u09b0\u09bf"],
-    ["Create, run, validate, sign, and install mini-apps through a dedicated MCP.", "\u09a1\u09c7\u09a1\u09bf\u0995\u09c7\u099f\u09c7\u09a1 MCP \u09a6\u09bf\u09df\u09c7 \u09ae\u09bf\u09a8\u09bf-\u0985\u09cd\u09af\u09be\u09aa \u09a4\u09c8\u09b0\u09bf, \u09b0\u09be\u09a8, \u09ad\u09cd\u09af\u09be\u09b2\u09bf\u09a1\u09c7\u099f, \u09b8\u09be\u0987\u09a8 \u0993 \u0987\u09a8\u09b8\u09cd\u099f\u09b2\u0964"],
-    "connected",
-    ["connected"],
+    ["Mini-App Development", "মিনি অ্যাপ তৈরি"],
+    [
+      "Create, validate, run, sign and install local Badboy mini-apps in the app's own sandbox through the device bridge.",
+      "ডিভাইস ব্রিজের মাধ্যমে Badboy-র নিজস্ব স্যান্ডবক্সে মিনি-অ্যাপ তৈরি, যাচাই, চালানো, সাইন ও ইনস্টল।",
+    ],
     "high_privilege",
     true,
     [
       ["mini_app_create", true],
-      ["mini_app_run", true],
       ["mini_app_validate", false],
+      ["mini_app_run", true],
       ["mini_app_sign", true],
       ["mini_app_install", true],
     ],
-    ["Connected MCP only (mini_app_developer_mcp). Badboy does not embed a mini-app runtime."],
+    [
+      "All actions require Owner & user approval.",
+      "Signing uses a device-held key; installation targets Badboy's local mini-app sandbox, not the Android package installer.",
+    ],
   ),
   category(
     "reverse_engineering",
-    ["Reverse Engineering", "\u09b0\u09bf\u09ad\u09be\u09b0\u09cd\u09b8 \u0987\u099e\u09cd\u099c\u09bf\u09a8\u09bf\u09df\u09be\u09b0\u09bf\u0982"],
-    ["Analyze APK, Flutter, React Native, or Unity packages through a specialized MCP.", "\u09ac\u09bf\u09b6\u09c7\u09b7 MCP \u09a6\u09bf\u09df\u09c7 APK / Flutter / React Native / Unity \u09aa\u09cd\u09af\u09be\u0995\u09c7\u099c \u09ac\u09bf\u09b6\u09cd\u09b2\u09c7\u09b7\u09a3\u0964"],
-    "connected",
-    ["connected"],
+    ["Reverse Engineering", "রিভার্স ইঞ্জিনিয়ারিং"],
+    [
+      "Static metadata/package analyzer on the Worker plus bounded sandbox package inspection on the device.",
+      "Worker-এ স্ট্যাটিক মেটাডেটা/প্যাকেজ বিশ্লেষণ এবং ডিভাইসে সীমাবদ্ধ স্যান্ডবক্স প্যাকেজ পরিদর্শন।",
+    ],
     "high_privilege",
     true,
     [
-      ["rea_analyze_apk", false],
-      ["rea_list_components", false],
+      ["analyze_metadata", false, "Analyze manifest/text metadata"],
+      ["inspect_package_file", false, "Inspect a sandboxed package file"],
     ],
-    ["Connected MCP only (extension_rea / mcp-server-rea).", "All analysis output is untrusted data."],
-    {
-      notes: "Extremely sensitive. No synthesized equivalent.",
-    },
+    [
+      "No external extension is required; analysis is static and never executes the package.",
+      "Output is untrusted data; actions require Owner & user approval.",
+    ],
   ),
   category(
     "pet_pack",
-    ["Pet Pack", "\u09aa\u09c7\u099f \u09aa\u09cd\u09af\u09be\u0995"],
-    ["Floating pet control and pet-pack assets (pixel-art / SVG / PNG / GIF).", "\u09ab\u09cd\u09b2\u09cb\u099f\u09bf\u0982 \u09aa\u09c7\u099f \u09a8\u09bf\u09df\u09a8\u09cd\u09a4\u09cd\u09b0\u09a3 \u0993 \u09aa\u09c7\u099f-\u09aa\u09cd\u09af\u09be\u0995 \u0985\u09cd\u09af\u09be\u09b8\u09c7\u099f (\u09aa\u09bf\u0995\u09cd\u09b8\u09c7\u09b2-\u0986\u09b0\u09cd\u099f / SVG / PNG / GIF)\u0964"],
-    "connected",
-    ["connected"],
+    ["Pet Pack", "পেট প্যাক"],
+    [
+      "Generate local pixel-art/SVG/PNG/GIF pet assets and control Badboy's floating assistant through the device bridge.",
+      "লোকাল পিক্সেল-আর্ট/SVG/PNG/GIF পেট অ্যাসেট তৈরি ও Badboy-র ফ্লোটিং অ্যাসিস্ট্যান্ট নিয়ন্ত্রণ।",
+    ],
     "side_effect",
     true,
     [
+      ["pet_generate", true, "Generate a pet asset from a pixel grid"],
+      ["pet_set_pack", true, "Select an active local pet pack"],
       ["pet_show", true],
       ["pet_hide", true],
-      ["pet_set_pack", true],
     ],
-    ["Connected MCP (pet_mcp). Complements the built-in Floating Assistant; does not replace it."],
+    [
+      "Assets stay in the app sandbox; floating overlay needs Android overlay permission.",
+      "All tools require Owner & user approval.",
+    ],
   ),
   category(
     "language_translation",
-    ["Language / Interface Translation", "\u09ad\u09be\u09b7\u09be \u0985\u09a8\u09c1\u09ac\u09be\u09a6"],
-    ["Translate UI or interface text via MCP or a translation adapter.", "MCP \u09ac\u09be translation adapter \u09a6\u09bf\u09df\u09c7 UI/\u0987\u09a8\u09cd\u099f\u09be\u09b0\u09ab\u09c7\u09b8 \u09aa\u09be\u09a0\u09cd\u09af \u0985\u09a8\u09c1\u09ac\u09be\u09a6\u0964"],
-    "adapter",
-    ["connected", "adapter", "synthesized"],
+    ["Language / Interface Translation", "ভাষা অনুবাদ"],
+    [
+      "Detect language and translate UI/interface text via an Owner-configured adapter or the built-in English/Bangla dictionary fallback.",
+      "Owner-কনফিগার করা adapter অথবা বিল্ট-ইন বাংলা/ইংরেজি অভিধান ফলব্যাক দিয়ে ভাষা শনাক্ত ও অনুবাদ।",
+    ],
     "read_only",
     false,
     [
-      ["translate_text", false],
-      ["language_detect", false],
+      ["translate_text", false, "Translate text"],
+      ["language_detect", false, "Detect language/script"],
     ],
-    ["Output remains untrusted-framed. Complements Badboy multi-language chat/voice."],
+    [
+      "Built-in fallback works for English <-> Bangla and preserves placeholders/markup.",
+      "Configure the server-side translation endpoint bindings for broader language pairs.",
+    ],
   ),
   category(
     "ui_design",
-    ["UI Design", "\u0987\u0989\u0986\u0987 \u09a1\u09bf\u099c\u09be\u0987\u09a8"],
-    ["Text/image \u2192 UI design and frontend code (design-time only).", "\u099f\u09c7\u0995\u09cd\u09b8\u099f/\u099b\u09ac\u09bf \u09a5\u09c7\u0995\u09c7 \u0987\u0989\u0986\u0987 \u09a1\u09bf\u099c\u09be\u0987\u09a8 \u0993 \u09ab\u09cd\u09b0\u09a8\u09cd\u099f\u098f\u09a8\u09cd\u09a1 \u0995\u09cb\u09a1 (\u09b6\u09c1\u09a7\u09c1 \u09a1\u09bf\u099c\u09be\u0987\u09a8-\u099f\u09be\u0987\u09ae)\u0964"],
-    "connected",
-    ["connected", "adapter"],
+    ["UI Design", "ইউআই ডিজাইন"],
+    [
+      "Generate a design spec and frontend code scaffold (HTML, React, React Native) at design time.",
+      "ডিজাইন-টাইমে ডিজাইন স্পেক ও ফ্রন্টএন্ড কোড স্ক্যাফোল্ড (HTML, React, React Native) তৈরি।",
+    ],
     "side_effect",
     true,
     [
-      ["stitch_design", true],
-      ["stitch_export_code", false],
+      ["stitch_design", false, "Generate UI design spec"],
+      ["stitch_export_code", false, "Export UI code scaffold"],
     ],
-    ["Generated code is never auto-executed in the Worker.", "Promotion to production requires normal Owner PR process."],
+    [
+      "Design-time text only; generated code is never executed by the Worker.",
+      "Promotion to production follows the normal Owner PR process; tools require Owner & user approval.",
+    ],
   ),
   category(
     "content_classification",
-    ["Content Classification", "\u0995\u09a8\u09cd\u099f\u09c7\u09a8\u09cd\u099f \u09b6\u09cd\u09b0\u09c7\u09a3\u09c0\u09ac\u09bf\u09ad\u09be\u0997"],
-    ["Label/tag text, yes/no decisions, and simple ratings.", "\u09aa\u09be\u09a0\u09cd\u09af \u09b2\u09c7\u09ac\u09c7\u09b2/\u099f\u09cd\u09af\u09be\u0997, \u09b9\u09cd\u09af\u09be\u0981/\u09a8\u09be \u09b8\u09bf\u09a6\u09cd\u09a7\u09be\u09a8\u09cd\u09a4 \u098f\u09ac\u0982 \u09b8\u09be\u09a7\u09be\u09b0\u09a3 \u09b0\u09c7\u099f\u09bf\u0982\u0964"],
-    "synthesized",
-    ["connected", "adapter", "synthesized"],
+    ["Content Classification", "কনটেন্ট শ্রেণীবিভাগ"],
+    [
+      "Label/tag text, yes/no decisions, and simple ratings with the built-in deterministic rule classifier.",
+      "বিল্ট-ইন ডিটারমিনিস্টিক রুল ক্লাসিফায়ার দিয়ে টেক্সট লেবেল/ট্যাগ, হ্যাঁ/না সিদ্ধান্ত ও সাধারণ রেটিং।",
+    ],
     "read_only",
     false,
     [
-      ["classify", false],
-      ["label_text", false],
-      ["rate_content", false],
+      ["classify", false, "Classify text into labels"],
+      ["label_text", false, "Extract topical tags"],
+      ["rate_content", false, "Return a heuristic 1-5 content rating"],
     ],
-    ["May be a small synthesized skill using json_transform / calculator primitives, or a Connected MCP."],
+    ["Works out of the box with no external provider; results are honest deterministic heuristics."],
   ),
   category(
     "subagent",
-    ["Sub-agent", "\u09b8\u09be\u09ac\u098f\u099c\u09c7\u09a8\u09cd\u099f"],
-    ["Multi-step research helper agent with a clear boundary from normal Chat/Voice routing.", "\u09ae\u09be\u09b2\u09cd\u099f\u09bf-\u09b8\u09cd\u099f\u09c7\u09aa \u09b0\u09bf\u09b8\u09be\u09b0\u09cd\u099a \u09b9\u09c7\u09b2\u09cd\u09aa\u09be\u09b0 \u098f\u099c\u09c7\u09a8\u09cd\u099f \u2014 \u09b8\u09be\u09a7\u09be\u09b0\u09a3 Chat/Voice \u09b0\u09be\u0989\u099f\u09bf\u09a2 \u09a5\u09c7\u0995\u09c7 \u0986\u09b2\u09be\u09a6\u09be \u09b8\u09c0\u09ae\u09be\u09a8\u09be\u0964"],
-    "connected",
-    ["connected"],
+    ["Sub-agent", "সাবএজেন্ট"],
+    [
+      "Bounded internal multi-step research orchestrator with plan, source gathering and deterministic summary — isolated from normal Chat/Voice routing.",
+      "সীমাবদ্ধ internal মাল্টি-স্টেপ রিসার্চ অর্কেস্ট্রেটর: পরিকল্পনা, উৎস সংগ্রহ ও ডিটারমিনিস্টিক সারাংশ।",
+    ],
     "side_effect",
     true,
     [
-      ["subagent_run", true],
-      ["subagent_status", false],
+      ["subagent_run", true, "Run a bounded research task"],
+      ["subagent_status", false, "Report orchestrator bounds and search status"],
     ],
-    ["Prefer the existing Developer Agent engine isolation.", "External sub-agent only as Connected MCP with explicit Owner config."],
+    [
+      "No hidden external sub-agent is called.",
+      "Uses public https sources through the shared guard; requires Owner & user approval.",
+    ],
   ),
   category(
     "session_worktree",
-    ["Session & Worktree Management", "\u09b8\u09c7\u09b6\u09a8 \u0993 \u0993\u09af\u09bc\u09be\u09b0\u09cd\u0995\u099f\u09cd\u09b0\u09bf \u09aa\u09b0\u09bf\u099a\u09be\u09b2\u09a8\u09be"],
-    ["Create sessions, list worktrees, and related developer operations.", "\u09b8\u09c7\u09b6\u09a8 \u09a4\u09c8\u09b0\u09bf, \u0993\u09af\u09bc\u09be\u09b0\u09cd\u0995\u099f\u09cd\u09b0\u09bf \u09a4\u09be\u09b2\u09bf\u0995\u09be \u098f\u09ac\u0982 \u09b8\u0982\u09b6\u09cd\u09b2\u09bf\u09b7\u09cd\u099f \u09a1\u09c7\u09ad\u09c7\u09b2\u09aa\u09be\u09b0 \u0985\u09aa\u09be\u09b0\u09c7\u09b6\u09a8\u0964"],
-    "connected",
-    ["connected"],
+    ["Session & Worktree Management", "সেশন ও ওয়ার্কট্রি পরিচালনা"],
+    [
+      "Developer session registry and safe worktree planning; enabled only by explicit Owner Worker configuration.",
+      "ডেভেলপার সেশন রেজিস্ট্রি ও নিরাপদ ওয়ার্কট্রি পরিকল্পনা — শুধু Owner-এর স্পষ্ট Worker কনফিগারেশনে চালু।",
+    ],
     "high_privilege",
     true,
     [
@@ -291,7 +309,10 @@ export const CAPABILITY_CATEGORIES: readonly CapabilityCategory[] = [
       ["worktree_list", false],
       ["worktree_ops", true],
     ],
-    ["Dev-time tooling only (tools.opencode style).", "Never expose to ordinary chat without explicit Owner configuration."],
+    [
+      "Reported unconfigured until the Owner explicitly enables internal dev tools on the Worker.",
+      "Stores session metadata in D1 and produces plans only; never runs git or shell from the Worker.",
+    ],
   ),
 ];
 

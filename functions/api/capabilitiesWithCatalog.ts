@@ -7,6 +7,8 @@
 export * from "./capabilities.ts";
 import { handleCapabilityRequest as handleCapabilityRequestInner } from "./capabilities.ts";
 import { listCapabilityCategories } from "./capabilityCatalog.ts";
+import { handleInternalSkillCapabilityRoutes } from "./internalSkills/http.ts";
+import { listInternalSkillViews } from "./internalSkills/service.ts";
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -26,11 +28,15 @@ export async function handleCapabilityRequest(
   ownerId: string,
   fetchImpl?: typeof fetch,
 ): Promise<Response> {
+  const internalRoute = await handleInternalSkillCapabilityRoutes(request, pathname, env, ownerId);
+  if (internalRoute) return internalRoute;
+
   if (pathname === "/api/capabilities/catalog" && request.method === "GET") {
     if (typeof ownerId !== "string" || ownerId.trim().length === 0) {
       return json({ code: "UNAUTHORIZED", error: "Verified owner identity is required." }, 401);
     }
-    return json({ categories: listCapabilityCategories() });
+    const internalSkills = await listInternalSkillViews(env, env.AGENT_DB, ownerId);
+    return json({ categories: listCapabilityCategories(), internalSkills });
   }
   return handleCapabilityRequestInner(request, pathname, env, ownerId, fetchImpl);
 }

@@ -21,6 +21,7 @@ import { handleAttachmentRequest } from "./attachments.ts";
 import { handleTerminalJobRequest } from "./terminalJobs.ts";
 import { handleGithubOAuthRequest } from "./githubOAuth.ts";
 import { handleCapabilityRequest } from "./capabilitiesWithCatalog.ts";
+import { handleInternalSkillBridgeRequest, type InternalSkillHttpEnv } from "./internalSkills/http.ts";
 import { buildGeminiTranscriptionInstruction, buildTranscriptionPrompt } from "./transcriptionPrompt.ts";
 import { GROQ_CHAT_FALLBACK_MODELS, GROQ_CHAT_ROUTER } from "./chatModels.ts";
 import { formatTemporalContextForPrompt } from "./temporalContext.ts";
@@ -63,6 +64,12 @@ interface Env {
   SLACK_ALLOWED_CHANNEL_IDS?: string;
   DISCORD_BOT_TOKEN?: string;
   GOOGLE_CALENDAR_ACCESS_TOKEN?: string;
+  INTERNAL_IMAGE_VIDEO_ENDPOINT?: string;
+  INTERNAL_IMAGE_VIDEO_TOKEN?: string;
+  INTERNAL_TRANSLATION_ENDPOINT?: string;
+  INTERNAL_TRANSLATION_TOKEN?: string;
+  INTERNAL_DEVTOOLS_ENABLED?: string;
+  INTERNAL_DEVTOOLS_WORKSPACE?: string;
 }
 
 const API_SECURITY_HEADERS = {
@@ -1218,6 +1225,16 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
 
   if (pathname === "/api/terminal/jobs" || pathname.startsWith("/api/terminal/jobs/")) {
     return handleTerminalJobRequest(request, pathname, env.AGENT_DB, verifiedOwnerId ?? "");
+  }
+
+  // Authenticated Worker <-> device bridge for built-in internal skills.
+  if (pathname === "/api/internal-skills" || pathname.startsWith("/api/internal-skills/")) {
+    return handleInternalSkillBridgeRequest(
+      request,
+      pathname,
+      env as unknown as InternalSkillHttpEnv,
+      verifiedOwnerId ?? "",
+    );
   }
 
   if (pathname.startsWith("/api/github/oauth/")) {
