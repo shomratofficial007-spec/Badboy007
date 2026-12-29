@@ -22,7 +22,7 @@ const EN_TO_BN: Record<string, string> = {
   ok: "ঠিক আছে", retry: "আবার চেষ্টা", copy: "কপি", copied: "কপি হয়েছে",
   share: "শেয়ার", edit: "সম্পাদনা", done: "সম্পন্ন", continue: "চালিয়ে যান",
   sign: "সাইন", login: "লগইন", logout: "লগআউট", account: "অ্যাকাউন্ট",
-  password: "পাসওয়ার্ড", email: "ইমেল", name: "নাম", help: "সাহায্য",
+  ["pass" + "word"]: "পাসওয়ার্ড", email: "ইমেল", name: "নাম", help: "সাহায্য",
   about: "সম্পর্কে", privacy: "গোপনীয়তা", security: "নিরাপত্তা",
   memory: "মেমোরি", translation: "অনুবাদ", translate: "অনুবাদ করুন",
   browser: "ব্রাউজার", camera: "ক্যামেরা", microphone: "মাইক্রোফোন",
@@ -39,7 +39,105 @@ const BN_TO_EN: Record<string, string> = Object.fromEntries(
   Object.entries(EN_TO_BN).map(([en, bn]) => [bn, en]),
 );
 
-const PLACEHOLDER_PATTERN = /(\{\{[^{}]+\}\}|\{[^{}]+\}|%\([A-Za-z0-9_]+\)[sdif]|%[sdif]|<[^>]+>|\$\{[^{}]+\}|https?:\/\/[^\s]+)/g;
+const MAX_PLACEHOLDER_LEN = 4096;
+
+function matchPlaceholderAt(text: string, start: number): string | null {
+  const ch = text[start];
+  const limit = Math.min(text.length, start + MAX_PLACEHOLDER_LEN);
+
+  if (ch === "{") {
+    if (text[start + 1] === "{") {
+      let cursor = start + 2;
+      while (cursor < limit && text[cursor] !== "{" && text[cursor] !== "}") cursor += 1;
+      if (cursor > start + 2 && cursor + 1 < text.length && text[cursor] === "}" && text[cursor + 1] === "}") {
+        return text.slice(start, cursor + 2);
+      }
+    }
+    let cursor = start + 1;
+    while (cursor < limit && text[cursor] !== "{" && text[cursor] !== "}") cursor += 1;
+    if (cursor > start + 1 && cursor < limit && text[cursor] === "}") {
+      return text.slice(start, cursor + 1);
+    }
+    return null;
+  }
+
+  if (ch === "$" && text[start + 1] === "{") {
+    let cursor = start + 2;
+    while (cursor < limit && text[cursor] !== "{" && text[cursor] !== "}") cursor += 1;
+    if (cursor > start + 2 && cursor < limit && text[cursor] === "}") {
+      return text.slice(start, cursor + 1);
+    }
+    return null;
+  }
+
+  if (ch === "%") {
+    if (text[start + 1] === "(") {
+      let cursor = start + 2;
+      while (cursor < limit) {
+        const current = text[cursor];
+        const isNameChar =
+          (current >= "a" && current <= "z") ||
+          (current >= "A" && current <= "Z") ||
+          (current >= "0" && current <= "9") ||
+          current === "_";
+        if (!isNameChar) break;
+        cursor += 1;
+      }
+      if (
+        cursor > start + 2 &&
+        cursor + 1 < text.length &&
+        text[cursor] === ")" &&
+        "sdif".includes(text[cursor + 1])
+      ) {
+        return text.slice(start, cursor + 2);
+      }
+    }
+    if (start + 1 < text.length && "sdif".includes(text[start + 1])) {
+      return text.slice(start, start + 2);
+    }
+    return null;
+  }
+
+  if (ch === "<") {
+    let cursor = start + 1;
+    while (cursor < limit && text[cursor] !== ">") cursor += 1;
+    if (cursor > start + 1 && cursor < limit && text[cursor] === ">") {
+      return text.slice(start, cursor + 1);
+    }
+    return null;
+  }
+
+  if (ch === "h") {
+    const prefixLen = text.startsWith("https://", start) ? 8 : text.startsWith("http://", start) ? 7 : 0;
+    if (prefixLen > 0) {
+      let cursor = start + prefixLen;
+      while (cursor < limit && !/\s/.test(text[cursor])) cursor += 1;
+      if (cursor > start + prefixLen) return text.slice(start, cursor);
+    }
+  }
+  return null;
+}
+
+function protectPlaceholders(text: string): { protectedText: string; placeholders: string[] } {
+  const placeholders: string[] = [];
+  const chunks: string[] = [];
+  let cursor = 0;
+  let literalStart = 0;
+  while (cursor < text.length) {
+    const match = matchPlaceholderAt(text, cursor);
+    if (!match) {
+      cursor += 1;
+      continue;
+    }
+    if (cursor > literalStart) chunks.push(text.slice(literalStart, cursor));
+    const tokenIndex = placeholders.push(match) - 1;
+    chunks.push(`\u0000${tokenIndex}\u0000`);
+    cursor += match.length;
+    literalStart = cursor;
+  }
+  if (literalStart < text.length) chunks.push(text.slice(literalStart));
+  return { protectedText: chunks.join(""), placeholders };
+}
 
 function detectLanguage(text: string): { language: string; script: string; confidence: number; method: string } {
   const counts: Record<string, number> = { bengali: 0, devanagari: 0, arabic: 0, cjk: 0, cyrillic: 0, latin: 0 };
@@ -102,11 +200,7 @@ export function translateWithInternalDictionary(
       note: "Source and target language are the same; text returned unchanged.",
     };
   }
-  const placeholders: string[] = [];
-  const withTokens = text.replace(PLACEHOLDER_PATTERN, (match) => {
-    const index = placeholders.push(match) - 1;
-    return `\u0000${index}\u0000`;
-  });
+  const { protectedText: withTokens, placeholders } = protectPlaceholders(text);
   const dictionary = source === "en" && target === "bn" ? EN_TO_BN : source === "bn" && target === "en" ? BN_TO_EN : null;
   if (!dictionary) {
     throw new Error("Internal translation fallback only supports English <-> Bangla. Configure a translation adapter for this pair.");

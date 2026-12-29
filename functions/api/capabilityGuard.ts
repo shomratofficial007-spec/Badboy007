@@ -18,7 +18,7 @@ function parseIpv4(host: string): number[] | null {
       return [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
     }
     if (/^0x[0-9a-f]+$/i.test(host)) {
-      const n = parseInt(host, 16);
+      const n = Number.parseInt(host, 16);
       if (!Number.isFinite(n) || n > 0xffffffff) return null;
       return [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
     }
@@ -58,8 +58,8 @@ function isPrivateIpv6(host: string): boolean {
   // URL serialization turns ::ffff:127.0.0.1 into ::ffff:7f00:1 — decode that form too.
   const mappedHex = h.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
   if (mappedHex) {
-    const hi = parseInt(mappedHex[1], 16);
-    const lo = parseInt(mappedHex[2], 16);
+    const hi = Number.parseInt(mappedHex[1], 16);
+    const lo = Number.parseInt(mappedHex[2], 16);
     return isPrivateIpv4([(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255]);
   }
   return false;

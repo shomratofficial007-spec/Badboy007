@@ -27,7 +27,7 @@ function requireWorkspace(context: InternalSkillContext): { db: InternalSkillDat
 export function normalizeWorkspacePath(raw: string): string {
   let path = raw.trim().replace(/\\/g, "/");
   if (path.startsWith("./")) path = path.slice(2);
-  path = path.replace(/^\/+/, "").replace(/\/+/g, "/");
+  path = stripLeadingSlashes(path).replace(/\/+/g, "/");
   if (!path || path.length > 240) throw new Error("File path is invalid.");
   if (!/^[A-Za-z0-9._/-]+$/.test(path)) throw new Error("File path contains unsupported characters.");
   if (path.endsWith("/")) throw new Error("File path must point to a file.");
@@ -38,10 +38,24 @@ export function normalizeWorkspacePath(raw: string): string {
   return segments.join("/");
 }
 
+function stripLeadingSlashes(value: string): string {
+  let start = 0;
+  while (start < value.length && value[start] === "/") start += 1;
+  return value.slice(start);
+}
+
+function trimSlashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value[start] === "/") start += 1;
+  while (end > start && value[end - 1] === "/") end -= 1;
+  return value.slice(start, end);
+}
+
 function optionalWorkspacePrefix(inputs: Record<string, unknown>): string {
   const raw = optionalString(inputs, "prefix", { maxLength: 200 });
   if (!raw) return "";
-  const cleaned = raw.replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
+  const cleaned = trimSlashes(raw.replace(/\\/g, "/"));
   if (!cleaned) return "";
   if (!/^[A-Za-z0-9._/-]+$/.test(cleaned) || cleaned.split("/").some((part) => part === ".." || part === ".")) {
     throw new Error("Prefix is invalid.");

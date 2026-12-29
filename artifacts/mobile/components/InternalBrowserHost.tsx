@@ -10,9 +10,41 @@ interface PendingCommand {
   timer: ReturnType<typeof setTimeout>;
 }
 
-function escapeForScript(value: string): string {
-  return JSON.stringify(value);
-}
+type BrowserCommand =
+  | { op: 'read'; limit: number }
+  | { op: 'click'; selector: string }
+  | { op: 'fill'; selector: string; text: string };
+
+type BrowserCommandPayload = BrowserCommand & { id: string };
+
+/**
+ * Static page-side bridge installed with injectedJavaScript. Commands arrive
+ * as JSON strings through react-native-webview's postMessage command and are
+ * answered via window.ReactNativeWebView.postMessage; never via dynamic code.
+ */
+const BROWSER_HOST_SCRIPT = [
+  '(function(){',
+  'if(window.__badboyInternalBrowserHostInstalled){return;}',
+  'window.__badboyInternalBrowserHostInstalled=true;',
+  'window.addEventListener("message",function(event){',
+  'var raw=event&&event.data;',
+  'if(typeof raw!=="string"){return;}',
+  'var a;',
+  'try{a=JSON.parse(raw);}catch(e){return;}',
+  'if(!a||typeof a!=="object"||typeof a.id!=="string"){return;}',
+  'try{',
+  'var r;',
+  'if(a.op==="read"){var t=(document.body&&document.body.innerText)||"";r=t.slice(0,a.limit);}',
+  'else if(a.op==="click"){var el=document.querySelector(a.selector);if(!el){throw new Error("Element not found");}el.click();r="clicked";}',
+  'else if(a.op==="fill"){var field=document.querySelector(a.selector);if(!field){throw new Error("Element not found");}field.focus();field.value=a.text;field.dispatchEvent(new Event("input",{bubbles:true}));field.dispatchEvent(new Event("change",{bubbles:true}));r="filled";}',
+  'else{throw new Error("Unsupported browser command");}',
+  'window.ReactNativeWebView.postMessage(JSON.stringify({id:a.id,ok:true,result:String(r)}));',
+  '}catch(e){',
+  'window.ReactNativeWebView.postMessage(JSON.stringify({id:a.id,ok:false,error:String((e&&e.message)||e)}));',
+  '}',
+  '});',
+  '})();',
+].join('');
 
 /**
  * Hidden WebView host that attaches to the internal browser controller.
@@ -28,7 +60,7 @@ export default function InternalBrowserHost() {
   const commandId = useRef(0);
 
   const adapter = useMemo<BrowserHostAdapter>(() => {
-    const runScript = (body: string): Promise<string> => new Promise((resolve, reject) => {
+    const runScript = (command: BrowserCommand): Promise<string> => new Promise((resolve, reject) => {
       const ref = webRef.current;
       if (!ref) {
         reject(new Error('The in-app browser WebView is not ready.'));
@@ -41,10 +73,8 @@ export default function InternalBrowserHost() {
         reject(new Error('Browser command timed out.'));
       }, 10_000);
       pending.current.set(id, { resolve, reject, timer });
-      const message = (ok: boolean, expression: string) =>
-        `window.ReactNativeWebView.postMessage(JSON.stringify({ id: ${escapeForScript(id)}, ok: ${ok}, ${ok ? 'result' : 'error'}: String(${expression}) }));`;
-      const script = `(function(){try{var r=(function(){${body}})();${message(true, 'r')}}catch(e){${message(false, '(e&&e.message)||e')}}})();true;`;
-      ref.injectJavaScript(script);
+      const payload: BrowserCommandPayload = { ...command, id };
+      ref.postMessage(JSON.stringify(payload));
     });
 
     return {
@@ -71,20 +101,13 @@ export default function InternalBrowserHost() {
       },
       async read(maxChars) {
         const limit = Math.max(1, Math.min(8000, Math.floor(maxChars)));
-        const text = await runScript(
-          `var t=(document.body&&document.body.innerText)||'';return t.slice(0,${limit});`,
-        );
-        return text;
+        return runScript({ op: 'read', limit });
       },
       async click(selector) {
-        await runScript(
-          `var s=${escapeForScript(selector)};var el=document.querySelector(s);if(!el)throw new Error('Element not found');el.click();return 'clicked';`,
-        );
+        await runScript({ op: 'click', selector });
       },
       async fill(selector, text) {
-        await runScript(
-          `var s=${escapeForScript(selector)};var v=${escapeForScript(text)};var el=document.querySelector(s);if(!el)throw new Error('Element not found');el.focus();el.value=v;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return 'filled';`,
-        );
+        await runScript({ op: 'fill', selector, text });
       },
     };
   }, []);
@@ -118,6 +141,8 @@ export default function InternalBrowserHost() {
         javaScriptEnabled
         domStorageEnabled
         setSupportMultipleWindows={false}
+        injectedJavaScriptBeforeContentLoaded={BROWSER_HOST_SCRIPT}
+        injectedJavaScript={BROWSER_HOST_SCRIPT}
         onLoadEnd={() => {
           const waiter = loadWaiter.current;
           if (waiter) {

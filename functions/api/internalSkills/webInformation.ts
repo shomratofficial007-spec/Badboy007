@@ -10,22 +10,34 @@ import { omniSearch } from "../omniSearch.ts";
 import { requireString } from "./validation.ts";
 import type { InternalSkillContext, InternalSkillDefinition } from "./types.ts";
 
+const NAMED_ENTITIES: Record<string, string> = {
+  nbsp: " ",
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  "#39": "'",
+  "#x27": "'",
+};
+
 function decodeEntities(text: string): string {
-  return text
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&#x27;/gi, "'")
-    .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => {
-      const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
-    })
-    .replace(/&#(\d+);/g, (_m, dec: string) => {
-      const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
-    });
+  // Single pass so "&amp;lt;" becomes "&lt;" rather than being double-decoded.
+  return text.replace(
+    /&(nbsp|amp|lt|gt|quot|#39|#x27|#x[0-9a-f]{1,6}|#[0-9]{1,7});/gi,
+    (match, body: string) => {
+      const lower = body.toLowerCase();
+      if (lower === "#39" || lower === "#x27") return "'";
+      if (lower.startsWith("#x")) {
+        const code = Number.parseInt(lower.slice(2), 16);
+        return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
+      }
+      if (lower.startsWith("#")) {
+        const code = Number.parseInt(lower.slice(1), 10);
+        return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
+      }
+      return NAMED_ENTITIES[lower] ?? match;
+    },
+  );
 }
 
 export function extractReadableText(raw: string, contentType = ""): string {
@@ -35,8 +47,10 @@ export function extractReadableText(raw: string, contentType = ""): string {
     .replace(/<!--[\s\S]*?-->/g, " ")
     .replace(/<(script|style|noscript|template|svg)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
     .replace(/<\/?(?:p|div|section|article|header|footer|main|aside|li|tr|br|h[1-6])[^>]*>/gi, "\n")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/[ \t]+\n/g, "\n")
+    .replace(/<[^<>]*>/g, " ")
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .replace(/[ \t]{2,}/g, " ");
   return decodeEntities(stripped).trim().slice(0, 12_000);

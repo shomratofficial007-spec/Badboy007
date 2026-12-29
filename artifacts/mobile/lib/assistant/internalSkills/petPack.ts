@@ -18,7 +18,7 @@ export interface PetDependencies {
 function parseHexColor(hex: string): [number, number, number] {
   const clean = hex.trim().replace(/^#/, '');
   if (!/^[0-9a-fA-F]{6}$/.test(clean)) throw new Error('Palette entries must be #RRGGBB colors.');
-  return [parseInt(clean.slice(0, 2), 16), parseInt(clean.slice(2, 4), 16), parseInt(clean.slice(4, 6), 16)];
+  return [Number.parseInt(clean.slice(0, 2), 16), Number.parseInt(clean.slice(2, 4), 16), Number.parseInt(clean.slice(4, 6), 16)];
 }
 
 function validateName(raw: unknown): string {

@@ -22,7 +22,13 @@ function requireSessionStorage(context: InternalSkillContext) {
 }
 
 function slugify(value: string): string {
-  const slug = value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48);
+  const slug = value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .split("-")
+    .filter(Boolean)
+    .join("-")
+    .slice(0, 48);
   return slug || "session";
 }
 
@@ -36,7 +42,10 @@ function validateBranch(raw: string | undefined): string {
 
 function worktreePlan(title: string, branch: string, workspace?: string) {
   const slug = slugify(title);
-  const base = (workspace || "/workspace").replace(/\/+$/, "");
+  const workspaceValue = workspace || "/workspace";
+  let baseEnd = workspaceValue.length;
+  while (baseEnd > 0 && workspaceValue[baseEnd - 1] === "/") baseEnd -= 1;
+  const base = workspaceValue.slice(0, baseEnd);
   return {
     sessionSlug: slug,
     branch,

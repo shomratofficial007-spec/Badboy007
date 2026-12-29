@@ -109,14 +109,11 @@ export function validateMiniAppHtml(html: string): MiniAppValidation {
 
 function randomHex(length: number): string {
   const cryptoObj = (globalThis as { crypto?: { getRandomValues?: (array: Uint8Array) => Uint8Array } }).crypto;
-  const bytes = new Uint8Array(length);
-  if (cryptoObj?.getRandomValues) {
-    cryptoObj.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < length; i += 1) {
-      bytes[i] = Math.floor(Math.random() * 256) ^ ((Date.now() >>> (i % 24)) & 0xff);
-    }
+  if (!cryptoObj?.getRandomValues) {
+    throw new Error('Secure random generation is unavailable on this device; cannot create a mini-app signing key.');
   }
+  const bytes = new Uint8Array(length);
+  cryptoObj.getRandomValues(bytes);
   return toHex(bytes);
 }
 

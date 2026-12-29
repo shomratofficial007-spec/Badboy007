@@ -20,7 +20,7 @@ export function wrapUntrusted(content: string, source = "external"): string {
     .slice(0, 20_000)
     // External content must not be able to forge the closing marker and break
     // out of the untrusted block (prompt-injection framing escape).
-    .replace(/<<<\s*\/?\s*(?:END_)?UNTRUSTED_DATA[^>]*>>>/gi, "[marker-removed]");
+    .replace(/<{3}[^>\n]{0,120}UNTRUSTED_DATA[^>\n]{0,120}>{3}/gi, "[marker-removed]");
   const safeSource = source.replace(/[^A-Za-z0-9._:/[\]]/g, "").slice(0, 200) || "external";
   return [
     `<<<UNTRUSTED_DATA source="${safeSource}">>>`,

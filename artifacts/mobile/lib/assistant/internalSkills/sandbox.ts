@@ -109,7 +109,13 @@ export function validateRelativePath(raw: unknown, options: { allowEmpty?: boole
 
 /** Safe directory slug for user-provided names that were already validated. */
 export function slugifyName(name: string): string {
-  const slug = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  const slug = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .split('-')
+    .filter(Boolean)
+    .join('-');
   if (!slug || slug.length > 60) throw new Error('Name cannot be used as a sandbox folder.');
   return slug;
 }
@@ -179,7 +185,7 @@ export function createMemorySandboxFs(rootUri = 'memory://internal-skills/'): Sa
         if (name) names.add(name);
       }
       if (names.size === 0 && !dirs.has(uri)) throw new Error('Directory not found.');
-      return [...names].sort();
+      return [...names].sort((a, b) => a.localeCompare(b));
     },
     async ensureDir(uri) {
       dirs.add(uri);
