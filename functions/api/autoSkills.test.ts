@@ -4,7 +4,6 @@ import {
   AUTO_SKILLS,
   buildAutoSkillsPrompt,
   getAutoSkill,
-  isReaExtensionActive,
 } from "./autoSkills.ts";
 import { CAPABILITY_CATEGORIES } from "./capabilityCatalog.ts";
 
@@ -27,32 +26,22 @@ test("auto-skills cover all 12 capability catalog categories with the same ids a
 
 test("auto-skill prompt applies to Main Chat and Developer Mode without granting tools", () => {
   for (const developerMode of [false, true]) {
-    const prompt = buildAutoSkillsPrompt({ developerMode, reaExtensionEnabled: false });
+    const prompt = buildAutoSkillsPrompt({ developerMode });
     assert.match(prompt, /BADBOY AUTO-SKILLS \(12 built-in capability categories/);
     for (const skill of AUTO_SKILLS) assert.ok(prompt.includes(`- ${skill.id} — `), `missing ${skill.id}`);
     assert.match(prompt, /not extra tools or permission grants/);
     assert.match(prompt, /Use only tools actually registered\/supplied/);
     assert.match(prompt, /Owner & user approval/);
     assert.match(prompt, /untrusted data/);
-    assert.match(prompt, /never download, install or pretend to run it/i);
+    assert.match(prompt, /extension_rea\): not bundled and never auto-downloaded or auto-installed/);
     assert.match(prompt, developerMode ? /Active mode: Developer Mode/ : /Active mode: Main Chat/);
-    assert.match(prompt, /extension_rea\): OFF by default/);
-    assert.doesNotMatch(prompt, /ENABLED for this Developer Mode request/);
   }
 });
 
-test("Reverse Engineering extension option activates only in Developer Mode with explicit opt-in", () => {
-  assert.equal(isReaExtensionActive({ developerMode: false, reaExtensionEnabled: true }), false);
-  assert.equal(isReaExtensionActive({ developerMode: true, reaExtensionEnabled: false }), false);
-  assert.equal(isReaExtensionActive({ developerMode: true, reaExtensionEnabled: true }), true);
-
-  const mainChatOptIn = buildAutoSkillsPrompt({ developerMode: false, reaExtensionEnabled: true });
-  assert.match(mainChatOptIn, /extension_rea\): OFF by default/);
-  assert.doesNotMatch(mainChatOptIn, /ENABLED for this Developer Mode request/);
-
-  const developerOptIn = buildAutoSkillsPrompt({ developerMode: true, reaExtensionEnabled: true });
-  assert.match(developerOptIn, /extension_rea\): ENABLED/);
-  assert.match(developerOptIn, /separately downloaded\/added extension_rea/);
-  assert.match(developerOptIn, /Badboy never installs it automatically/);
-  assert.match(developerOptIn, /reverse_engineering — Reverse Engineering .* \[extension_rea enabled in Developer Mode\]/);
+test("Reverse Engineering prompt requires a separately added connected MCP and never promises execution", () => {
+  const prompt = buildAutoSkillsPrompt({ developerMode: true });
+  assert.match(prompt, /connected extension_rea MCP through the Capabilities screen/);
+  assert.match(prompt, /reverse_engineering — Reverse Engineering .*Connected MCP only through extension_rea\/REA/);
+  assert.doesNotMatch(prompt, /ENABLED/);
+  assert.doesNotMatch(prompt, /\[extension_rea enabled/);
 });

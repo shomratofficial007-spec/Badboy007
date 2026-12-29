@@ -361,7 +361,7 @@ test("onRequestPost - chat reply language honors every selected voice locale", a
       assert.match(systemPrompt, new RegExp(`- ${skillId} — `));
     }
     assert.match(systemPrompt, /Active mode: Main Chat/);
-    assert.match(systemPrompt, /extension_rea\): OFF by default/);
+    assert.match(systemPrompt, /extension_rea\): not bundled and never auto-downloaded or auto-installed/);
   } finally {
     globalThis.fetch = originalFetch;
   }

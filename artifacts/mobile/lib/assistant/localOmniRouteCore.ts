@@ -655,8 +655,6 @@ export interface LocalAgenticWorkflowInput {
   temporalContext?: string;
   voiceLanguage: string;
   developerMode: boolean;
-  /** Optional Developer Mode setting for a separately added extension_rea MCP. */
-  reaExtensionEnabled?: boolean;
   mode?: 'single' | 'tools' | 'multi';
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   memoryContext: string;
@@ -679,10 +677,7 @@ export async function runLocalAgenticWorkflow(input: LocalAgenticWorkflowInput):
   const notify = (name: LocalAgentStage, status: 'started' | 'completed' | 'failed') => input.onStage?.(name, status);
   const selectedLanguage = (typeof input.voiceLanguage === 'string' ? input.voiceLanguage.trim() : '') || 'bn-BD';
   const responseLanguage = resolveLanguageName(selectedLanguage);
-  const autoSkillsPrompt = buildMobileAutoSkillsPrompt({
-    developerMode: input.developerMode,
-    reaExtensionEnabled: input.developerMode === true && input.reaExtensionEnabled === true,
-  });
+  const autoSkillsPrompt = buildMobileAutoSkillsPrompt({ developerMode: input.developerMode });
   const system = [buildSystemPrompt(input.personality, input.developerMode, selectedLanguage, input.temporalContext), autoSkillsPrompt]
     .filter(Boolean)
     .join('\n\n');

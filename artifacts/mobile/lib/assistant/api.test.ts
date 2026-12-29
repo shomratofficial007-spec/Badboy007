@@ -120,7 +120,7 @@ test('streamReply in Developer mode sends owner-authenticated native agentic req
     assert.equal(sent.message, 'হ্যালো');
     assert.equal(sent.developerMode, true);
     assert.equal(sent.engine, 'native');
-    assert.equal(sent.reaExtensionEnabled, undefined);
+    assert.equal('reaExtensionEnabled' in sent, false);
     assert.equal(sent.mode, 'multi');
     assert.equal(sent.provider, undefined);
     assert.equal(sent.voiceLanguage, 'bn-BD');
@@ -130,36 +130,6 @@ test('streamReply in Developer mode sends owner-authenticated native agentic req
     assert.match(sent.personality, /code, commands, URLs/);
     assert.match(sent.personality, /Bangla transliteration or a simpler Bangla phrase/);
     assert.deepEqual(chunks, ['বাংলা উত্তর', 'সম্পূর্ণ']);
-  } finally {
-    chainKeysAvailable = true;
-  }
-});
-
-test('Developer Mode forwards reaExtensionEnabled only when the optional extension toggle is on', async () => {
-  const { streamReply } = await apiPromise;
-  chainKeysAvailable = false;
-  const sentPayloads: any[] = [];
-  try {
-    fetchHandler = async (_input, init) => {
-      sentPayloads.push(JSON.parse(String(init.body)));
-      return streamResponse(['data: {"content":"ok"}\n\n', 'data: [DONE]\n\n']);
-    };
-    await streamReply('hello', {
-      personality: 'helpful',
-      voiceLanguage: 'en-US',
-      developerMode: true,
-      developerReaExtensionEnabled: true,
-    } as any, () => undefined);
-    await streamReply('hello', {
-      personality: 'helpful',
-      voiceLanguage: 'en-US',
-      developerMode: true,
-      developerReaExtensionEnabled: false,
-    } as any, () => undefined);
-    assert.equal(sentPayloads.length, 2);
-    assert.equal(sentPayloads[0].reaExtensionEnabled, true);
-    assert.equal(sentPayloads[0].engine, 'native');
-    assert.equal('reaExtensionEnabled' in sentPayloads[1], false);
   } finally {
     chainKeysAvailable = true;
   }
@@ -304,7 +274,6 @@ test('selected-provider chat injects the live device clock into the Worker-proxi
   const chunks: string[] = [];
   await streamReply('hello', {
     personality: 'helpful', voiceLanguage: 'fr-FR', developerMode: false,
-    developerReaExtensionEnabled: true,
   } as any, (chunk) => chunks.push(chunk));
   assert.equal(url, 'https://worker.example/api/assistant/provider-chat');
   assert.match(body.messages[0].content, /Live device clock/);
@@ -321,7 +290,7 @@ test('selected-provider chat injects the live device clock into the Worker-proxi
     assert.ok(body.messages[0].content.includes(`- ${skillId} — `), `missing ${skillId}`);
   }
   assert.match(body.messages[0].content, /Mode: Main Chat/);
-  assert.match(body.messages[0].content, /extension_rea option: OFF by default/);
+  assert.match(body.messages[0].content, /extension_rea\): not bundled and never auto-downloaded or auto-installed/);
   assert.deepEqual(chunks, ['Provider reply']);
 });
 

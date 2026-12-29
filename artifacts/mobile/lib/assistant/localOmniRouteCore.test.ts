@@ -339,19 +339,14 @@ test('Local OmniRoute exposes executed-tool count so a failed workflow is never 
 });
 
 
-test('Local OmniRoute injects all 12 auto-skills and gates extension_rea in Developer Mode', async () => {
+test('Local OmniRoute injects all 12 auto-skills in Main Chat and Developer Mode with honest REA guidance', async () => {
   const systemPrompts: string[] = [];
-  for (const input of [
-    { developerMode: false, reaExtensionEnabled: true },
-    { developerMode: true, reaExtensionEnabled: false },
-    { developerMode: true, reaExtensionEnabled: true },
-  ]) {
+  for (const developerMode of [false, true]) {
     await runLocalAgenticWorkflow({
       message: 'hello',
       personality: 'helpful',
       voiceLanguage: 'en-US',
-      developerMode: input.developerMode,
-      reaExtensionEnabled: input.reaExtensionEnabled,
+      developerMode,
       mode: 'single',
       history: [],
       memoryContext: '',
@@ -367,7 +362,7 @@ test('Local OmniRoute injects all 12 auto-skills and gates extension_rea in Deve
       onChunk: () => undefined,
     });
   }
-  assert.equal(systemPrompts.length, 3);
+  assert.equal(systemPrompts.length, 2);
   for (const prompt of systemPrompts) {
     assert.match(prompt, /BADBOY AUTO-SKILLS \(12 built-in capability categories/);
     for (const id of [
@@ -379,12 +374,9 @@ test('Local OmniRoute injects all 12 auto-skills and gates extension_rea in Deve
     }
     assert.match(prompt, /not extra tools/);
     assert.match(prompt, /Owner & user approval/);
+    assert.match(prompt, /extension_rea\): not bundled and never auto-downloaded or auto-installed/);
+    assert.doesNotMatch(prompt, /ENABLED/);
   }
   assert.match(systemPrompts[0], /Mode: Main Chat/);
-  assert.match(systemPrompts[0], /extension_rea option: OFF by default/);
-  assert.doesNotMatch(systemPrompts[0], /extension_rea option: ENABLED/);
   assert.match(systemPrompts[1], /Mode: Developer Mode/);
-  assert.match(systemPrompts[1], /extension_rea option: OFF by default/);
-  assert.match(systemPrompts[2], /Mode: Developer Mode/);
-  assert.match(systemPrompts[2], /extension_rea option: ENABLED in Developer Mode/);
 });

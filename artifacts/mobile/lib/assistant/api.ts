@@ -512,10 +512,7 @@ function buildChainMessages(
       role: 'system',
       content: settings.personality + '\n\n' + temporalContext + '\n\n' + buildLanguageInstruction(settings.voiceLanguage)
         + (settings.developerMode ? '\nDeveloper mode is enabled. Preserve existing behavior and explain code changes clearly.' : '')
-        + '\n\n' + buildMobileAutoSkillsPrompt({
-          developerMode: settings.developerMode,
-          reaExtensionEnabled: settings.developerMode === true && settings.developerReaExtensionEnabled === true,
-        })
+        + '\n\n' + buildMobileAutoSkillsPrompt({ developerMode: settings.developerMode })
         + (memoryContext ? '\n\nRelevant project memory:\n' + memoryContext.slice(0, 5000) : '')
         + (skillContext ? '\n\nLocal skill guidance:\n' + skillContext.slice(0, 4000) : ''),
     },
@@ -1322,7 +1319,6 @@ export async function streamAgenticReply(
           skillContext: safeSkillContext,
           developerMode: settings.developerMode,
           ...(settings.developerMode ? { engine: 'native' } : {}),
-          ...(settings.developerMode === true && settings.developerReaExtensionEnabled === true ? { reaExtensionEnabled: true } : {}),
           // Ordinary chat is single-pass; explicit tool intents keep tool calling without planner/reviewer. Developer Mode retains all stages.
           mode: workflowMode,
           enabledPlugins: enabledPluginIds,
@@ -1383,7 +1379,6 @@ export async function streamAgenticReply(
         temporalContext: deviceClock,
         voiceLanguage: settings.voiceLanguage,
         developerMode: settings.developerMode,
-        reaExtensionEnabled: settings.developerReaExtensionEnabled === true,
         mode: workflowMode,
         history,
         memoryContext: safeMemoryContext,

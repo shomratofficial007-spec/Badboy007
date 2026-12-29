@@ -46,8 +46,6 @@ export interface AssistantSettings {
   autoImprove: boolean;
   developerMode: boolean;
   developerEngine: DeveloperEngineMode;
-  /** Optional Developer Mode option for the separately added extension_rea MCP. Default OFF. */
-  developerReaExtensionEnabled: boolean;
   voiceProcessingConsent: boolean;
   voiceInputEnabled: boolean;
   voiceOutputEnabled: boolean;
@@ -93,7 +91,6 @@ export const DEFAULT_SETTINGS: AssistantSettings = {
   autoImprove: true,
   developerMode: false,
   developerEngine: 'native',
-  developerReaExtensionEnabled: false,
   voiceProcessingConsent: false,
   voiceInputEnabled: true,
   voiceOutputEnabled: true,
@@ -143,9 +140,6 @@ export function mergeAssistantSettings(
   if (merged.developerEngine !== 'native') {
     merged.developerEngine = 'native';
   }
-  // Optional Reverse Engineering extension stays OFF unless explicitly enabled
-  // as a real boolean; Main Chat never activates it (server gates on Developer Mode).
-  merged.developerReaExtensionEnabled = partial.developerReaExtensionEnabled === true;
   // Retired providers from older installs must never survive a settings
   // reload: anything outside the current provider unions maps onto the
   // Server AI (Groq-first) route so chat keeps working without a preset

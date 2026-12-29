@@ -2196,28 +2196,7 @@ test("agentic tool loop exposes capability tools only when the capabilities plug
 });
 
 
-test("reaExtensionEnabled is validated and only active in Developer Mode", () => {
-  assert.equal(validateAgenticPayload({ message: "hello", reaExtensionEnabled: "yes" }).ok, false);
-  assert.equal(validateAgenticPayload({ message: "hello", reaExtensionEnabled: 1 }).ok, false);
-
-  const defaulted = validateAgenticPayload({ message: "hello" });
-  assert.equal(defaulted.ok, true);
-  if (defaulted.ok) assert.equal(defaulted.value.reaExtensionEnabled, false);
-
-  const mainChatOptIn = validateAgenticPayload({ message: "hello", reaExtensionEnabled: true });
-  assert.equal(mainChatOptIn.ok, true);
-  if (mainChatOptIn.ok) assert.equal(mainChatOptIn.value.reaExtensionEnabled, false);
-
-  const developerOptIn = validateAgenticPayload({ message: "hello", developerMode: true, reaExtensionEnabled: true });
-  assert.equal(developerOptIn.ok, true);
-  if (developerOptIn.ok) assert.equal(developerOptIn.value.reaExtensionEnabled, true);
-
-  const developerDefault = validateAgenticPayload({ message: "hello", developerMode: true });
-  assert.equal(developerDefault.ok, true);
-  if (developerDefault.ok) assert.equal(developerDefault.value.reaExtensionEnabled, false);
-});
-
-test("agentic Main Chat and Developer Mode system prompts include all 12 auto-skills and gate extension_rea", async () => {
+test("agentic Main Chat and Developer Mode system prompts include all 12 auto-skills and honest REA guidance", async () => {
   const systemPrompts: string[] = [];
   globalThis.fetch = async (_input, init) => {
     const payload = JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content: unknown }> };
@@ -2226,27 +2205,22 @@ test("agentic Main Chat and Developer Mode system prompts include all 12 auto-sk
   };
   try {
     for (const body of [
-      { message: "hello", mode: "single", developerMode: false, reaExtensionEnabled: true },
-      { message: "hello", mode: "single", developerMode: true, reaExtensionEnabled: false },
-      { message: "hello", mode: "single", developerMode: true, reaExtensionEnabled: true },
+      { message: "hello", mode: "single", developerMode: false },
+      { message: "hello", mode: "single", developerMode: true },
     ]) {
       const response = await handleAgenticAssistantRequest(agentRequest(body), { GROQ_API_KEY: "server-key" });
       assert.equal(response.status, 200);
       await response.text();
     }
-    assert.equal(systemPrompts.length, 3);
+    assert.equal(systemPrompts.length, 2);
     for (const prompt of systemPrompts) {
       assert.match(prompt, /BADBOY AUTO-SKILLS \(12 built-in capability categories/);
       for (const skill of AUTO_SKILLS) assert.ok(prompt.includes(`- ${skill.id} — `), `missing ${skill.id}`);
+      assert.match(prompt, /extension_rea\): not bundled and never auto-downloaded or auto-installed/);
+      assert.doesNotMatch(prompt, /ENABLED/);
     }
     assert.match(systemPrompts[0], /Active mode: Main Chat/);
-    assert.match(systemPrompts[0], /extension_rea\): OFF by default/);
-    assert.doesNotMatch(systemPrompts[0], /ENABLED for this Developer Mode request/);
     assert.match(systemPrompts[1], /Active mode: Developer Mode/);
-    assert.match(systemPrompts[1], /extension_rea\): OFF by default/);
-    assert.doesNotMatch(systemPrompts[1], /ENABLED for this Developer Mode request/);
-    assert.match(systemPrompts[2], /Active mode: Developer Mode/);
-    assert.match(systemPrompts[2], /extension_rea\): ENABLED for this Developer Mode request/);
   } finally {
     globalThis.fetch = originalFetch;
   }

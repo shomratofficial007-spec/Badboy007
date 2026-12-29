@@ -4,7 +4,6 @@ import {
   AUTO_SKILL_IDS,
   BUILT_IN_AUTO_SKILLS,
   buildMobileAutoSkillsPrompt,
-  isReaAutoSkillActive,
 } from './autoSkills';
 
 const EXPECTED_IDS = [
@@ -33,27 +32,20 @@ test('mobile auto-skills cover all 12 capability categories in stable order', ()
 
 test('mobile auto-skill prompt covers Main Chat and Developer Mode without granting tools', () => {
   for (const developerMode of [false, true]) {
-    const prompt = buildMobileAutoSkillsPrompt({ developerMode, reaExtensionEnabled: false });
+    const prompt = buildMobileAutoSkillsPrompt({ developerMode });
     for (const id of EXPECTED_IDS) assert.ok(prompt.includes(`- ${id} — `), `missing ${id}`);
     assert.match(prompt, /not extra tools/);
     assert.match(prompt, /Owner & user approval/);
     assert.match(prompt, /untrusted data/);
-    assert.match(prompt, /extension_rea option: OFF by default/);
+    assert.match(prompt, /extension_rea\): not bundled and never auto-downloaded or auto-installed/);
+    assert.match(prompt, /requires the separately added connected extension_rea MCP via Capabilities/);
     assert.match(prompt, developerMode ? /Mode: Developer Mode/ : /Mode: Main Chat/);
   }
 });
 
-test('mobile Reverse Engineering option requires Developer Mode and explicit opt-in', () => {
-  assert.equal(isReaAutoSkillActive({ developerMode: false, reaExtensionEnabled: true }), false);
-  assert.equal(isReaAutoSkillActive({ developerMode: true, reaExtensionEnabled: false }), false);
-  assert.equal(isReaAutoSkillActive({ developerMode: true, reaExtensionEnabled: true }), true);
-
-  const main = buildMobileAutoSkillsPrompt({ developerMode: false, reaExtensionEnabled: true });
-  assert.match(main, /extension_rea option: OFF by default/);
-  assert.doesNotMatch(main, /extension_rea option: ENABLED/);
-
-  const developer = buildMobileAutoSkillsPrompt({ developerMode: true, reaExtensionEnabled: true });
-  assert.match(developer, /extension_rea option: ENABLED in Developer Mode/);
-  assert.match(developer, /still requires the separately added connected extension_rea MCP/);
-  assert.match(developer, /never install it/);
+test('mobile Reverse Engineering guidance never claims the extension is enabled', () => {
+  const prompt = buildMobileAutoSkillsPrompt({ developerMode: true });
+  assert.match(prompt, /reverse_engineering — Reverse Engineering: Connected extension_rea MCP only/);
+  assert.match(prompt, /reverse_engineering[^]*never download\/install it/);
+  assert.doesNotMatch(prompt, /ENABLED|enabled in Developer Mode/);
 });

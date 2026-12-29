@@ -2,7 +2,7 @@
 
 > **Status:** Built-in **metadata catalog + API + mobile client helper** in the Universal Capability Layer, plus **12 real built-in auto-skills** used automatically in Main Chat + Developer Mode.
 > **Runtime:** `GET /api/capabilities/catalog` · `functions/api/capabilityCatalog.ts` · auto-skill prompt pack `functions/api/autoSkills.ts` + `artifacts/mobile/lib/assistant/autoSkills.ts`
-> **UI:** The 12 categories are **not** listed as a screen and are **not** stored in D1. Only Reverse Engineering (`extension_rea`) has a UI option: an optional Developer Mode toggle (default OFF) that stays harmless unless the Owner & user separately added/downloaded `extension_rea`.
+> **UI:** The 12 categories are **not** listed as a screen, have no dedicated toggle, and are **not** stored in D1. Reverse Engineering (`extension_rea`) is not bundled/auto-installed; it works only if the Owner & user separately connect a capability/MCP through the Capabilities screen and approve its run.
 > **No hardcoding of secrets/endpoints:** Owners still connect real MCP servers or declare adapters/synthesized skills through the existing cascade.
 
 ## Architecture (unchanged cascade)
@@ -26,7 +26,7 @@ All 12 categories are automatically injected as routing/workflow guidance into t
 - No D1 rows, no D1 migration, no seeding; definitions are code-level only.
 - No new UI listing for the 12 categories; they are applied automatically by the model.
 - Auto-skills never grant tools or bypass the server allowlist. Each skill uses only tools actually registered/supplied for that request, states honest limits when a connected MCP/adapter/extension is missing, treats external output as untrusted data, and keeps side-effecting/high-privilege actions behind explicit **Owner & user** approval.
-- **Reverse Engineering (`extension_rea`)** is the only category with UI: `Settings > Developer Mode` shows an optional switch, default OFF. Turning it ON only activates REA guidance for Developer Mode; actual analysis still requires a separately downloaded/added connected `extension_rea` MCP. Badboy never downloads or installs extensions automatically, and Main Chat never activates this option.
+- **Reverse Engineering (`extension_rea`)** has no UI toggle (removed until a real integration exists). It is not bundled, downloaded, or installed automatically; auto-skill guidance only explains that a separately connected `extension_rea` MCP must be added via the Capabilities screen and run with Owner & user approval. Otherwise Badboy states the limitation honestly and never claims an APK was analyzed.
 - Model-only skills such as translation, classification, and UI design text work directly; execution-backed categories use existing registered read-only tools or connected capabilities when available.
 
 ## Registered categories (12)
@@ -73,7 +73,6 @@ Returns `{ categories: CapabilityCategory[] }` for a verified Owner. No secrets 
 | `functions/api/autoSkills.test.ts` | Auto-skill coverage, safety, REA gating tests |
 | `artifacts/mobile/lib/assistant/autoSkills.ts` | Compact mobile/local auto-skill prompt pack |
 | `artifacts/mobile/lib/assistant/autoSkills.test.ts` | Mobile auto-skill prompt tests |
-| `artifacts/mobile/components/settings/SettingsDeveloperSection.tsx` | Optional Developer Mode `extension_rea` toggle (only REA UI) |
 
 ## Change policy
 
@@ -81,5 +80,6 @@ Returns `{ categories: CapabilityCategory[] }` for a verified Owner. No secrets 
 - Wiring a real MCP → Owner configures at runtime (or a separate feature PR under CONTRIBUTING rules).
 - Changing an auto-skill category → update `capabilityCatalog.ts`, `functions/api/autoSkills.ts`, `artifacts/mobile/lib/assistant/autoSkills.ts`, tests and this doc together; never add D1 seeding or extra UI lists.
 - Never hardcode provider URLs, API keys, or identity text into the catalog.
+- Do not add prompt-only UI toggles for connected-only categories; the `extension_rea` toggle was removed until a real execution integration exists.
 
-*Implemented 2026-12-29 — additive catalog + API + client helper, then 12 built-in auto-skills for Main Chat + Developer Mode with optional Developer Mode `extension_rea` toggle; existing capability behaviour preserved.*
+*Implemented 2026-12-29 — additive catalog + API + client helper, then 12 built-in auto-skills for Main Chat + Developer Mode with no D1 registration and no dedicated UI toggle; existing capability behaviour preserved.*

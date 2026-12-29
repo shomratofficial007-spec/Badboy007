@@ -225,34 +225,6 @@ describe('SettingsDeveloperSection', () => {
     expect(onConnectGithub).toHaveBeenCalledTimes(1);
   });
 
-  it('shows the optional Reverse Engineering extension toggle only in Developer Mode', async () => {
-    const { props, view } = await renderSection();
-    expect(view.getByText('Reverse Engineering · extension_rea (Optional)')).toBeOnTheScreen();
-    expect(view.getByText(/Badboy নিজে থেকে কিছু download বা install করবে না/)).toBeOnTheScreen();
-    expect(view.getByText(/Owner & user অনুমোদন লাগবে/)).toBeOnTheScreen();
-    const toggle = view.getByLabelText('extension_rea ব্যবহার করুন');
-    expect(toggle.props.value).toBe(false);
-    await fireEvent(toggle, 'valueChange', true);
-    expect(props.updateSettings).toHaveBeenCalledWith({ developerReaExtensionEnabled: true });
-
-    await view.rerender(
-      <SettingsDeveloperSection
-        {...(buildProps({
-          settings: { onlineAI: true, developerMode: true, developerEngine: 'native', developerReaExtensionEnabled: true },
-        }) as any)}
-      />,
-    );
-    expect(view.getByLabelText('extension_rea ব্যবহার করুন').props.value).toBe(true);
-
-    await view.rerender(
-      <SettingsDeveloperSection
-        {...(buildProps({ settings: { onlineAI: true, developerMode: false, developerEngine: 'native' } }) as any)}
-      />,
-    );
-    expect(view.queryByLabelText('extension_rea ব্যবহার করুন')).toBeNull();
-    expect(view.queryByText('Reverse Engineering · extension_rea (Optional)')).toBeNull();
-  });
-
   it('shows the connected GitHub login and disconnect action', async () => {
     const onDisconnectGithub = jest.fn();
     const view = await render(

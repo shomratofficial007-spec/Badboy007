@@ -346,7 +346,7 @@ function systemInstruction(personality: string, developerMode: boolean, voiceLan
   // knows its own current feature set, including features added later.
   const featureKnowledge = `WHAT YOU ARE AND WHAT YOU CAN DO (answer feature questions only from this; never invent features):\n${FEATURE_KNOWLEDGE_SUMMARY}`;
   // Automatic routing guidance for the 12 built-in capability categories.
-  const autoSkills = buildAutoSkillsPrompt({ developerMode, reaExtensionEnabled: false });
+  const autoSkills = buildAutoSkillsPrompt({ developerMode });
   // Hardcoded Badboy007 identity (generated from the protected
   // prompts/badboy007-system-prompt.md): placed AFTER the custom
   // personality so no personality text can override who Badboy is.
