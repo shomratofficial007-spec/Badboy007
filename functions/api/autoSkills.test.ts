@@ -38,10 +38,13 @@ test("auto-skill prompt applies to Main Chat and Developer Mode without granting
   }
 });
 
-test("Reverse Engineering prompt requires a separately added connected MCP and never promises execution", () => {
+test("auto-skill prompt makes all 12 internal skills first-party and honest about configuration and approval", () => {
   const prompt = buildAutoSkillsPrompt({ developerMode: true });
-  assert.match(prompt, /connected extension_rea MCP through the Capabilities screen/);
-  assert.match(prompt, /reverse_engineering — Reverse Engineering .*Connected MCP only through extension_rea\/REA/);
+  assert.match(prompt, /Internal skills: all 12 categories have first-party internal implementations in the Universal Capability Layer/);
+  assert.match(prompt, /provider-backed skills \(image_video_generation, session_worktree\) remain unconfigured until explicit Worker configuration/);
+  assert.match(prompt, /reverse_engineering — Reverse Engineering .*built-in internal reverse_engineering skill/);
+  assert.match(prompt, /no separate connected MCP is required/);
+  assert.match(prompt, /if a required internal skill is disabled\/unconfigured/i);
   assert.doesNotMatch(prompt, /ENABLED/);
   assert.doesNotMatch(prompt, /\[extension_rea enabled/);
 });

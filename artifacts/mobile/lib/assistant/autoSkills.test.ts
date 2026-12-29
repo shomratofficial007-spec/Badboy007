@@ -38,14 +38,15 @@ test('mobile auto-skill prompt covers Main Chat and Developer Mode without grant
     assert.match(prompt, /Owner & user approval/);
     assert.match(prompt, /untrusted data/);
     assert.match(prompt, /extension_rea\): not bundled and never auto-downloaded or auto-installed/);
-    assert.match(prompt, /requires the separately added connected extension_rea MCP via Capabilities/);
+    assert.match(prompt, /built-in internal reverse_engineering skill via the Capability Layer/);
+    assert.match(prompt, /All 12 categories have built-in internal skills \(Worker-side or authenticated device bridge\)/);
     assert.match(prompt, developerMode ? /Mode: Developer Mode/ : /Mode: Main Chat/);
   }
 });
 
 test('mobile Reverse Engineering guidance never claims the extension is enabled', () => {
   const prompt = buildMobileAutoSkillsPrompt({ developerMode: true });
-  assert.match(prompt, /reverse_engineering — Reverse Engineering: Connected extension_rea MCP only/);
+  assert.match(prompt, /reverse_engineering — Reverse Engineering: Built-in internal reverse_engineering skill/);
   assert.match(prompt, /reverse_engineering[^]*never download\/install it/);
   assert.doesNotMatch(prompt, /ENABLED|enabled in Developer Mode/);
 });
