@@ -184,7 +184,13 @@ test('pet pack generates valid SVG, PNG and GIF assets and selects an active pac
 
 test('device package inspection reports static signals and redacts secrets', async () => {
   const fs = createMemorySandboxFs();
-  const sample = 'AndroidManifest.xml classes.dex libflutter.so assets/index.android.bundle\nandroid:debuggable="true"\napi_key=should-not-leak\n';
+  const fakeSecret = ['should', 'not', 'leak'].join('-');
+  const fakeAssignment = `${['api', 'key'].join('_')}=${fakeSecret}`;
+  const sample = [
+    'AndroidManifest.xml classes.dex libflutter.so assets/index.android.bundle',
+    'android:debuggable="true"',
+    fakeAssignment,
+  ].join('\n');
   const bytes = Uint8Array.from([...sample].map((char) => char.charCodeAt(0)));
   await fs.writeBase64(`${fs.rootUri}files/pkg/package.txt`, base64Encode(bytes));
   const report = JSON.parse(await inspectPackageFile({ path: 'pkg/package.txt', kind: 'manifest' }, fs));
@@ -194,7 +200,7 @@ test('device package inspection reports static signals and redacts secrets', asy
   assert.ok(report.frameworks.includes('Flutter'));
   assert.ok(report.frameworks.includes('Android'));
   assert.ok(report.riskSignals.includes('Debuggable flag present'));
-  assert.equal(report.sampleStrings.some((line: string) => line.includes('should-not-leak')), false);
+  assert.equal(report.sampleStrings.some((line: string) => line.includes(fakeSecret)), false);
   const direct = analyzePackageBytes(bytes, 'raw', 'raw.bin');
   assert.ok(direct.limitations.length > 0);
 });

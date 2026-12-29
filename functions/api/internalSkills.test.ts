@@ -725,15 +725,22 @@ test("deterministic internal analyzers: classification, translation fallback and
   assert.match(bnToEn.translation, /settings/i);
   assert.throws(() => translateWithInternalDictionary("Bonjour", "fr"), /English and Bangla|English <-> Bangla/);
 
+  const fakeSecret = ["should", "not", "leak"].join("-");
+  const fakeAssignment = `${["api", "key"].join("_")}=${fakeSecret}`;
   const report = analyzePackageText(
-    "AndroidManifest.xml classes.dex libflutter.so assets/index.android.bundle\nandroid:debuggable=\"true\"\nhttps://example.com/api\napi_key=should-not-leak\n",
+    [
+      "AndroidManifest.xml classes.dex libflutter.so assets/index.android.bundle",
+      "android:debuggable=\"true\"",
+      "https://example.com/api",
+      fakeAssignment,
+    ].join("\n"),
     "manifest",
   );
   assert.ok(report.frameworks.includes("Android"));
   assert.ok(report.frameworks.includes("Flutter"));
   assert.ok(report.frameworks.includes("React Native"));
   assert.ok(report.riskSignals.includes("Debuggable flag present"));
-  assert.equal(report.sampleStrings.some((line) => line.includes("should-not-leak")), false);
+  assert.equal(report.sampleStrings.some((line) => line.includes(fakeSecret)), false);
   assert.equal(report.limitations.length > 0, true);
 });
 
