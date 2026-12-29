@@ -260,15 +260,6 @@ export const CAPABILITY_CATEGORIES: readonly CapabilityCategory[] = [
       { name: "rate_content", sideEffecting: false },
     ],
     configHints: ["May be a small synthesized skill using json_transform / calculator primitives, or a Connected MCP."],
-    exampleSynthesizedSpec: {
-      name: "Simple label transform (synthesized)",
-      description: "Transform structured classification input with the json_transform primitive.",
-      inputs: [
-        { name: "payload", type: "string", required: true },
-        { name: "label", type: "string", required: true },
-      ],
-      steps: [{ tool: "json_transform", args: { expression: "label" } }],
-    },
   },
   {
     id: "subagent",

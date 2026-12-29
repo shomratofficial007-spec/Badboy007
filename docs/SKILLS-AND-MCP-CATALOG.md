@@ -1,8 +1,8 @@
 # Badboy007 — Skills & MCP Catalog (Implemented)
 
-> **Status:** Implemented as a **built-in metadata catalog** in the Universal Capability Layer.  
-> **Runtime:** `GET /api/capabilities/catalog` · `functions/api/capabilityCatalog.ts`  
-> **UI:** Capabilities screen shows the catalog (unconfigured by default).  
+> **Status:** Built-in **metadata catalog + API + mobile client helper** in the Universal Capability Layer.
+> **Runtime:** `GET /api/capabilities/catalog` · `functions/api/capabilityCatalog.ts`
+> **UI:** Not wired to a screen yet; exposed through the API and `listCatalog()` client helper.
 > **No hardcoding of secrets/endpoints:** Owners still connect real MCP servers or declare adapters/synthesized skills through the existing cascade.
 
 ## Architecture (unchanged cascade)
@@ -39,8 +39,8 @@ Security invariants remain:
 ## How registration works
 
 - The catalog is **code-level metadata** (`CAPABILITY_CATEGORIES`). It is **not** auto-inserted into D1.
-- Owner opens **Capabilities** → sees the catalog → creates a capability via intent / MCP endpoint / OpenAPI URL as before.
-- `exampleSynthesizedSpec` entries (web fetch, classify) only use whitelisted primitives (`guarded_http_fetch`, `json_transform`, …).
+- Owner still registers capabilities through the existing intent / MCP endpoint / OpenAPI URL flow.
+- `exampleSynthesizedSpec` entries (web fetch) only use whitelisted primitives and are executed by tests through the real declarative runner.
 - High-privilege categories (`browser_control`, `mini_app_development`, `reverse_engineering`, `session_worktree`) allow **Connected only**.
 
 ## API
@@ -57,9 +57,8 @@ Returns `{ categories: CapabilityCategory[] }` for a verified Owner. No secrets 
 |------|------|
 | `functions/api/capabilityCatalog.ts` | Catalog definitions + helpers |
 | `functions/api/capabilityCatalog.test.ts` | Unit tests (12 ids, no secrets, whitelist) |
-| `functions/api/capabilities.ts` | Route `GET /api/capabilities/catalog` |
+| `functions/api/capabilitiesWithCatalog.ts` | Route `GET /api/capabilities/catalog` wrapper imported by `[[path]].ts` |
 | `artifacts/mobile/lib/assistant/capabilities.ts` | `listCatalog()` client |
-| `artifacts/mobile/app/(tabs)/capabilities.tsx` | Catalog UI section |
 
 ## Change policy
 
@@ -67,4 +66,4 @@ Returns `{ categories: CapabilityCategory[] }` for a verified Owner. No secrets 
 - Wiring a real MCP → Owner configures at runtime (or a separate feature PR under CONTRIBUTING rules).
 - Never hardcode provider URLs, API keys, or identity text into the catalog.
 
-*Implemented 2026-12-29 — additive catalog + API + UI; existing capability behaviour preserved.*
+*Implemented 2026-12-29 — additive catalog + API + client helper; existing capability behaviour preserved.*

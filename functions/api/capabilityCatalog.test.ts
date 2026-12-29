@@ -10,6 +10,7 @@ import {
   getCapabilityCategory,
   listCapabilityCategories,
 } from "./capabilityCatalog.ts";
+import { runDeclarativeSkill, validateDeclarativeSpec } from "./capabilities.ts";
 
 const EXPECTED_IDS = [
   "file_management",
@@ -78,6 +79,38 @@ describe("capabilityCatalog", () => {
       for (const step of steps) {
         assert.ok(allowed.has(step.tool), `${category.id} uses non-whitelisted tool ${step.tool}`);
       }
+    }
+  });
+
+  it("runs every example synthesized spec through the real runner with a stubbed fetch", async () => {
+    const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      assert.equal(String(input), "https://example.com/resource");
+      assert.equal((init?.method ?? "GET").toUpperCase(), "GET");
+      return new Response('{"label":"news"}', {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    for (const category of CAPABILITY_CATEGORIES) {
+      const spec = category.exampleSynthesizedSpec;
+      if (!spec) continue;
+      validateDeclarativeSpec(spec);
+      const inputs: Record<string, unknown> = {};
+      for (const input of spec.inputs) {
+        if (input.type === "string") {
+          inputs[input.name] = input.name === "url" ? "https://example.com/resource" : "sample";
+        } else if (input.type === "number") {
+          inputs[input.name] = 1;
+        } else {
+          inputs[input.name] = true;
+        }
+      }
+      const result = await runDeclarativeSkill(spec, inputs, { fetcher: mockFetch });
+      assert.equal(result.outputs.length, spec.steps.length, category.id);
+      assert.equal(result.outputs[0]?.tool, spec.steps[0]?.tool, category.id);
+      assert.ok(result.outputs[0]?.output.length, category.id);
+      assert.match(result.outputs[0]?.output ?? "", /news|<<<UNTRUSTED_DATA/, category.id);
     }
   });
 });
