@@ -17,6 +17,7 @@
  * - Credentials are never persisted in D1, specs, or logs.
  */
 import { fetchWithTimeout, ProviderResponseError, ProviderTimeoutError } from "./providerHttp.ts";
+import { listCapabilityCategories } from "./capabilityCatalog.ts";
 
 export type SourceType = "connected" | "adapter" | "synthesized";
 export const SOURCE_LABELS: Record<SourceType, string> = {
@@ -1454,6 +1455,10 @@ export async function handleCapabilityRequest(
   if (!env.AGENT_DB) return json({ code: "DB_NOT_CONFIGURED", error: "Capability storage is not configured." }, 503);
   if (!hasVerifiedOwnerIdentity(ownerId)) return json({ code: "UNAUTHORIZED", error: "Verified owner identity is required." }, 401);
   const db = env.AGENT_DB;
+
+  if (pathname === "/api/capabilities/catalog" && request.method === "GET") {
+    return json({ categories: listCapabilityCategories() });
+  }
 
   if (pathname === "/api/capabilities" && request.method === "GET") {
     const rows = await listCapabilities(db, ownerId);

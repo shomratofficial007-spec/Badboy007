@@ -91,7 +91,7 @@ export const CAPABILITY_CATEGORIES: readonly CapabilityCategory[] = [
       { name: "generate_image", sideEffecting: true },
       { name: "generate_video", sideEffecting: true },
     ],
-    configHints: ["Credentials only in Worker Secrets.", "Cost-bearing calls need approval."],
+    configHints: ["Credentials only in server-side Worker bindings.", "Cost-bearing calls need approval."],
   },
   {
     id: "browser_control",
