@@ -8,6 +8,7 @@ test('default assistant settings preserve Badboy identity, Bangla voice and priv
   assert.equal(DEFAULT_SETTINGS.onlineAI, true);
   assert.equal(DEFAULT_SETTINGS.developerMode, false);
   assert.equal(DEFAULT_SETTINGS.developerEngine, 'native');
+  assert.equal(DEFAULT_SETTINGS.developerReaExtensionEnabled, false);
   assert.equal(DEFAULT_SETTINGS.aiModel, 'qwen/qwen3.8-27b');
   assert.equal(DEFAULT_SETTINGS.aiFallbackProvider, 'groq');
   assert.equal(DEFAULT_SETTINGS.aiFallbackModel, 'qwen/qwen3.8-27b');
@@ -232,4 +233,13 @@ test('default roadmap keeps all planned Badboy capabilities explicitly enabled',
     integrations: true,
     localMemoryControls: true,
   });
+});
+
+
+test('developerReaExtensionEnabled stays off unless explicitly enabled as a real boolean', () => {
+  assert.equal(mergeAssistantSettings({}).developerReaExtensionEnabled, false);
+  assert.equal(mergeAssistantSettings({ developerReaExtensionEnabled: false }).developerReaExtensionEnabled, false);
+  assert.equal(mergeAssistantSettings({ developerReaExtensionEnabled: true }).developerReaExtensionEnabled, true);
+  assert.equal(mergeAssistantSettings({ developerReaExtensionEnabled: 'true' as never }).developerReaExtensionEnabled, false);
+  assert.equal(mergeAssistantSettings({ developerReaExtensionEnabled: 1 as never }).developerReaExtensionEnabled, false);
 });

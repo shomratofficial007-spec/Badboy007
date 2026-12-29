@@ -1,5 +1,6 @@
 import { Feather } from '@expo/vector-icons';
 import { ActivityIndicator, Linking, Pressable, ScrollView, Share, Text, TextInput, View } from 'react-native';
+import { SettingSwitch } from '@/components/settings/SettingSwitch';
 import type { AssistantSettings } from '@/lib/assistant/types';
 import type { DevPlan, ModuleCategory, PluginItem, ProjectBrain, QAResult, PRResult } from '@/lib/assistant/developer';
 import type { DeveloperProjectMemoryRecord, DeveloperProjectRecord } from '@/lib/assistant/developerData';
@@ -167,6 +168,21 @@ export function SettingsDeveloperSection({ colors, styles, sectionCard, settings
                   </Pressable>
                 </View>
               ) : null}
+            </View>
+
+            {/* Optional Reverse Engineering extension (extension_rea) */}
+            <View style={[styles.infoCard, { borderColor: colors.border, backgroundColor: colors.background }]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Feather name="search" size={16} color={colors.primary} />
+                <Text style={[styles.label, { color: colors.foreground }]}>Reverse Engineering · extension_rea (Optional)</Text>
+              </View>
+              <SettingSwitch
+                colors={colors}
+                title="extension_rea ব্যবহার করুন"
+                subtitle="ঐচ্ছিক ও ডিফল্টে বন্ধ। চালু করলে শুধু আগে থেকে download/add করা connected extension_rea MCP দিয়ে APK / Flutter / React Native / Unity বিশ্লেষণ করা যাবে; Badboy নিজে থেকে কিছু download বা install করবে না। Analysis output untrusted data এবং side-effecting action-এ Owner & user অনুমোদন লাগবে।"
+                value={settings.developerReaExtensionEnabled === true}
+                onValueChange={(value) => updateSettings({ developerReaExtensionEnabled: value })}
+              />
             </View>
 
             {/* Navigation Modules Tabs */}

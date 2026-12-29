@@ -59,7 +59,13 @@ Owner Token দিয়ে লগইন করলে Badboy তোমাকে **�
 - লেখা (write) operation, side-effecting ধাপ এবং connected MCP টুলের জন্য Capabilities স্ক্রিনে আলাদা action ও Owner & user অনুমোদন লাগে; চ্যাট নিজে থেকে সেগুলো চালায় না
 - সমর্থন না করা MCP/OpenAPI রূপান্তর ব্যর্থতা সৎভাবে জানানো হয়, ভুয়া synthesized skill হিসেবে সেভ করা হয় না
 
-### ৯. স্ক্রিন অ্যাওয়ারনেস
+### ৯. বিল্ট-ইন অটো-স্কিল (১২টি ক্যাপাবিলিটি ক্যাটাগরি)
+- Main Chat ও Developer Mode-এ ১২টি ক্যাপাবিলিটি ক্যাটাগরি স্বয়ংক্রিয় auto-skill হিসেবে কাজ করে: File Management, Web & Information Gathering, Image & Video Generation, Browser Control, Mini-App Development, Reverse Engineering, Pet Pack, Language Translation, UI Design, Content Classification, Sub-agent এবং Session & Worktree Management
+- এগুলো D1-এ সেভ হয় না এবং আলাদা UI তালিকায় দেখানো হয় না; শুধু আসল registered tool বা connected capability থাকলেই কাজ করে, না থাকলে সৎভাবে জানায়
+- Side-effecting বা high-privilege কাজে Owner & user অনুমোদন লাগে; চ্যাট নিজে থেকে write বা MCP action চালায় না
+- Reverse Engineering (`extension_rea`) শুধু Developer Mode সেটিংসে একটি ঐচ্ছিক টগল হিসেবে আছে (ডিফল্টে বন্ধ)। Badboy নিজে থেকে কিছু download বা install করে না; আগে থেকে download/add করা connected `extension_rea` থাকলে এবং টগল চালু করলে তবেই এটি ব্যবহার হবে
+
+### ১০. স্ক্রিন অ্যাওয়ারনেস
 - Android Accessibility সেটিংসে চালু করলে স্ক্রিনের লেখা পড়তে পারে
 - শুধু তখনই কাজ করে যখন ইউজার নিজে চালু করে
 
