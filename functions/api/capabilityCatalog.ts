@@ -114,8 +114,8 @@ export const CAPABILITY_CATEGORIES: readonly CapabilityCategory[] = [
     id: "image_video_generation",
     name: "Image & Video Generation",
     nameBn: "\u099b\u09ac\u09bf \u0993 \u09ad\u09bf\u09a1\u09bf\u0993 \u09a4\u09c8\u09b0\u09bf",
-    description: "Generate images or short videos through an external provider MCP/adapter. Credentials stay in Worker secrets only.",
-    descriptionBn: "\u09ac\u09be\u09b9\u09cd\u09af\u09bf\u0995 \u09aa\u09cd\u09b0\u09cb\u09ad\u09be\u0987\u09a1\u09be\u09b0 MCP/adapter \u09a6\u09bf\u09df\u09c7 \u099b\u09ac\u09bf \u09ac\u09be \u09ad\u09bf\u09a1\u09bf\u0993 \u09a4\u09c8\u09b0\u09bf\u0964 \u0995\u09cd\u09b0\u09c7\u09a1\u09c7\u09a8\u09b6\u09bf\u09df\u09be\u09b2 \u09b6\u09c1\u09a7\u09c1 Worker secrets-\u098f\u0964",
+    description: "Generate images or short videos through an external provider MCP/adapter. Credentials stay in server-side Worker bindings only.",
+    descriptionBn: "\u09ac\u09be\u09b9\u09cd\u09af\u09bf\u0995 \u09aa\u09cd\u09b0\u09cb\u09ad\u09be\u0987\u09a1\u09be\u09b0 MCP/adapter \u09a6\u09bf\u09df\u09c7 \u099b\u09ac\u09bf \u09ac\u09be \u09ad\u09bf\u09a1\u09bf\u0993 \u09a4\u09c8\u09b0\u09bf\u0964 \u0995\u09cd\u09b0\u09c7\u09a1\u09c7\u09a8\u09b6\u09bf\u09df\u09be\u09b2 \u09b6\u09c1\u09a7\u09c1 server-side Worker bindings-\u098f\u0964",
     preferredSource: "connected",
     allowedSources: ["connected", "adapter"],
     risk: "side_effect",
@@ -126,7 +126,7 @@ export const CAPABILITY_CATEGORIES: readonly CapabilityCategory[] = [
     ],
     configHints: [
       "Cost-bearing calls require Owner & user approval and outbound rate limits.",
-      "Provider API keys belong in Cloudflare Worker Secrets, never in D1 or specs.",
+      "Provider API keys belong in server-side Worker bindings, never in D1 or specs.",
     ],
   },
   {
