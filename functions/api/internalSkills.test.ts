@@ -43,6 +43,7 @@ import {
 import { handleInternalSkillBridgeRequest } from "./internalSkills/http.ts";
 import { analyzePackageText } from "./internalSkills/reverseEngineering.ts";
 import { translateWithInternalDictionary } from "./internalSkills/languageTranslation.ts";
+import { extractReadableText } from "./internalSkills/webInformation.ts";
 import { classifyText } from "./internalSkills/contentClassification.ts";
 import type {
   InternalDeviceBridge,
@@ -721,6 +722,19 @@ test("deterministic internal analyzers: classification, translation fallback and
   const placeholder = translateWithInternalDictionary("Save {{user_name}} in settings", "bn");
   assert.match(placeholder.translation, /\{\{user_name\}\}/);
   assert.equal(placeholder.preserved_placeholders, 1);
+  const mixedPlaceholders = translateWithInternalDictionary(
+    "Open <b>settings</b> at https://example.com/{{path}} with %s",
+    "bn",
+  );
+  assert.match(mixedPlaceholders.translation, /<b>/);
+  assert.match(mixedPlaceholders.translation, /https:\/\/example\.com\/\{\{path\}\}/);
+  assert.match(mixedPlaceholders.translation, /%s/);
+  assert.equal(mixedPlaceholders.preserved_placeholders, 4);
+
+  const decodedText = extractReadableText("<p>&amp;lt;b&amp;gt; &amp;amp; &lt;ok&gt;</p>", "text/html");
+  assert.ok(decodedText.includes("&lt;b&gt;"));
+  assert.ok(decodedText.includes("&amp;"));
+  assert.ok(decodedText.includes("<ok>"));
   const bnToEn = translateWithInternalDictionary("সেটিংস", "en", "bn");
   assert.match(bnToEn.translation, /settings/i);
   assert.throws(() => translateWithInternalDictionary("Bonjour", "fr"), /English and Bangla|English <-> Bangla/);
@@ -841,6 +855,323 @@ test("existing connected/adapter/synthesized capabilities still work alongside i
   );
   assert.equal(internalRun.status, 200);
   assert.equal(await deleteCapability(db, OWNER, adapter.capability_id), true);
+});
+
+test("file_management workspace tools are owner-scoped, path-confined and approval-gated", async () => {
+  const db = new MemoryDb();
+  const runtime = (approved = true) => ({
+    env: {} as InternalSkillEnv,
+    db,
+    ownerId: OWNER,
+    approved,
+    now: new Date("2026-12-29T00:00:00.000Z"),
+  });
+
+  await assert.rejects(
+    runInternalSkillTool("file_management", "write", { path: "../secret.txt", content: "x" }, runtime()),
+    /File path is invalid/,
+  );
+  await assert.rejects(
+    runInternalSkillTool("file_management", "write", { path: "dir/", content: "x" }, runtime()),
+    /must point to a file/,
+  );
+  await assert.rejects(
+    runInternalSkillTool("file_management", "write", { path: "bad name.txt", content: "x" }, runtime()),
+    /unsupported characters/,
+  );
+  await assert.rejects(
+    runInternalSkillTool("file_management", "write", { path: "a.txt", content: "x" }, runtime(false)),
+    ApprovalRequiredError,
+  );
+  await assert.rejects(
+    runInternalSkillTool("file_management", "write", { path: "a.txt", content: "x", extra: 1 }, runtime()),
+    /Unknown input/,
+  );
+
+  const written = await runInternalSkillTool(
+    "file_management",
+    "write",
+    { path: "./notes//todo.md", content: "hello world\nsecond line" },
+    runtime(),
+  );
+  assert.match(written.output, /"saved":true/);
+  assert.equal(written.trusted, true);
+  await runInternalSkillTool(
+    "file_management",
+    "write",
+    { path: "docs\\readme.md", content: "Other doc" },
+    runtime(),
+  );
+
+  const listed = await runInternalSkillTool("file_management", "list_files", { prefix: "/notes/" }, runtime());
+  assert.match(listed.output, /UNTRUSTED_DATA/);
+  assert.match(listed.output, /notes\/todo\.md/);
+  assert.match(listed.output, /"count":1/);
+  await assert.rejects(
+    runInternalSkillTool("file_management", "list_files", { prefix: "../" }, runtime()),
+    /Prefix is invalid/,
+  );
+
+  const read = await runInternalSkillTool("file_management", "read", { path: "notes/todo.md" }, runtime());
+  assert.match(read.output, /hello world/);
+  await assert.rejects(
+    runInternalSkillTool("file_management", "read", { path: "missing.md" }, runtime()),
+    /File not found/,
+  );
+
+  const edited = await runInternalSkillTool(
+    "file_management",
+    "edit",
+    { path: "notes/todo.md", find: "hello", replace: "hi" },
+    runtime(),
+  );
+  assert.match(edited.output, /"edited":true/);
+  await assert.rejects(
+    runInternalSkillTool("file_management", "edit", { path: "notes/todo.md", find: "missing", replace: "x" }, runtime()),
+    /not found in the file/,
+  );
+
+  const grep = await runInternalSkillTool(
+    "file_management",
+    "grep",
+    { pattern: "second", prefix: "notes" },
+    runtime(),
+  );
+  assert.match(grep.output, /"count":1/);
+  assert.match(grep.output, /"line":2/);
+  await assert.rejects(
+    runInternalSkillTool("file_management", "grep", { pattern: "[unterminated" }, runtime()),
+    /not a valid regular expression/,
+  );
+  await assert.rejects(
+    runInternalSkillTool("file_management", "grep", { pattern: "(a+)+" }, runtime()),
+    /too complex/,
+  );
+
+  const glob = await runInternalSkillTool(
+    "file_management",
+    "glob",
+    { pattern: "**/*.md" },
+    runtime(),
+  );
+  assert.match(glob.output, /docs\/readme\.md/);
+  assert.match(glob.output, /notes\/todo\.md/);
+  await assert.rejects(
+    runInternalSkillTool("file_management", "glob", { pattern: "x".repeat(201) }, runtime()),
+    /200 characters/,
+  );
+
+  const otherOwner = await runInternalSkillTool("file_management", "list_files", {}, {
+    env: {}, db, ownerId: "other-owner", approved: true,
+  });
+  assert.match(otherOwner.output, /"count":0/);
+
+  const deviceCalls: Array<{ skillId: string; toolName: string; inputs: Record<string, unknown> }> = [];
+  const device: InternalDeviceBridge = {
+    async dispatch(skillId, toolName, inputs) {
+      deviceCalls.push({ skillId, toolName, inputs });
+      return { output: JSON.stringify({ skillId, toolName }) };
+    },
+  };
+  const deviceList = await runInternalSkillTool(
+    "file_management",
+    "device_list_files",
+    { path: "docs" },
+    { ...runtime(), device },
+  );
+  assert.match(deviceList.output, /device_list_files/);
+  const deviceRead = await runInternalSkillTool(
+    "file_management",
+    "device_read_file",
+    { path: "docs/a.txt", max_chars: 100 },
+    { ...runtime(), device },
+  );
+  assert.match(deviceRead.output, /device_read_file/);
+  assert.equal(deviceCalls.length, 2);
+  await assert.rejects(
+    runInternalSkillTool("file_management", "device_list_files", { path: "/etc" }, { ...runtime(), device }),
+    /relative sandbox path/,
+  );
+});
+
+test("browser, pet, mini-app, reverse-engineering, subagent and media tools validate and dispatch honestly", async () => {
+  const db = new MemoryDb();
+  const calls: Array<{ skillId: string; toolName: string; inputs: Record<string, unknown> }> = [];
+  const device: InternalDeviceBridge = {
+    async dispatch(skillId, toolName, inputs) {
+      calls.push({ skillId, toolName, inputs });
+      return { output: JSON.stringify({ skillId, toolName }) };
+    },
+  };
+  const opts = (approved = true, extra: Record<string, unknown> = {}) => ({
+    env: {} as InternalSkillEnv,
+    db,
+    ownerId: OWNER,
+    approved,
+    device,
+    ...extra,
+  });
+
+  await assert.rejects(
+    runInternalSkillTool("browser_control", "browser_open", { url: "https://example.com" }, opts(false)),
+    ApprovalRequiredError,
+  );
+  await runInternalSkillTool("browser_control", "browser_open", { url: "https://example.com/a?b=1" }, opts());
+  await assert.rejects(
+    runInternalSkillTool("browser_control", "browser_click", { selector: `div${String.fromCharCode(0)}` }, opts()),
+    /control characters/,
+  );
+  await assert.rejects(
+    runInternalSkillTool("browser_control", "browser_click", { selector: "x".repeat(301) }, opts()),
+    /300 characters/,
+  );
+  await runInternalSkillTool("browser_control", "browser_click", { selector: "button.primary" }, opts());
+  await runInternalSkillTool("browser_control", "browser_fill", { selector: "#name", text: "" }, opts());
+  await runInternalSkillTool("browser_control", "browser_read", { max_chars: 50 }, opts());
+  await runInternalSkillTool("browser_control", "browser_screenshot", {}, opts());
+
+  await assert.rejects(
+    runInternalSkillTool("pet_pack", "pet_generate", { name: "bad/name", grid: "#", format: "svg" }, opts()),
+    /name/i,
+  );
+  await assert.rejects(
+    runInternalSkillTool("pet_pack", "pet_generate", { name: "Cat", grid: "#.\n###", format: "svg" }, opts()),
+    /same width/,
+  );
+  await assert.rejects(
+    runInternalSkillTool("pet_pack", "pet_generate", { name: "Cat", grid: "#", format: "jpg" }, opts()),
+    /format must be/,
+  );
+  await assert.rejects(
+    runInternalSkillTool("pet_pack", "pet_generate", { name: "Cat", grid: "#", palette: "#fff" }, opts()),
+    /RRGGBB/,
+  );
+  const petGenerated = await runInternalSkillTool(
+    "pet_pack",
+    "pet_generate",
+    { name: "Cat", grid: "#.\n##", format: "png", palette: "#00d9ff" },
+    opts(),
+  );
+  assert.match(petGenerated.output, /pet_generate/);
+  assert.equal((calls[calls.length - 1].inputs as { format: string }).format, "png");
+  await runInternalSkillTool("pet_pack", "pet_set_pack", { name: "Cat" }, opts());
+  await runInternalSkillTool("pet_pack", "pet_show", {}, opts());
+  await runInternalSkillTool("pet_pack", "pet_hide", {}, opts());
+
+  await assert.rejects(
+    runInternalSkillTool("mini_app_development", "mini_app_validate", { name: "bad/name" }, opts()),
+    /name/i,
+  );
+  await assert.rejects(
+    runInternalSkillTool("mini_app_development", "mini_app_validate", { name: "Notes" }, opts(false)),
+    ApprovalRequiredError,
+  );
+  for (const [tool, inputs] of [
+    ["mini_app_create", { name: "Notes", description: "Local notes" }],
+    ["mini_app_validate", { name: "Notes" }],
+    ["mini_app_run", { name: "Notes" }],
+    ["mini_app_sign", { name: "Notes" }],
+    ["mini_app_install", { name: "Notes" }],
+  ] as const) {
+    const result = await runInternalSkillTool("mini_app_development", tool, inputs, opts());
+    assert.match(result.output, new RegExp(tool));
+  }
+
+  const analyzed = await runInternalSkillTool("reverse_engineering", "analyze_metadata", {
+    text: [
+      "AndroidManifest.xml classes.dex libunity.so usesCleartextTraffic=\"true\"",
+      "webView.addJavascriptInterface android:exported=\"true\"",
+    ].join("\n"),
+    kind: "manifest",
+  }, opts());
+  assert.match(analyzed.output, /"frameworks":\["Unity","Android"\]/);
+  assert.match(analyzed.output, /Cleartext traffic enabled/);
+  assert.match(analyzed.output, /[a-f0-9]{64}/);
+  await runInternalSkillTool("reverse_engineering", "inspect_package_file", { path: "app.apk", kind: "apk" }, opts());
+  await assert.rejects(
+    runInternalSkillTool("reverse_engineering", "inspect_package_file", { path: "/data/app.apk" }, opts()),
+    /relative sandbox path/,
+  );
+
+  const status = await runInternalSkillTool("subagent", "subagent_status", {}, opts(true, {
+    env: { TAVILY_API_KEY: "test-placeholder-token" },
+  }));
+  assert.match(status.output, /"webSearchConfigured":true/);
+  const unconfiguredStatus = await runInternalSkillTool("subagent", "subagent_status", {}, opts());
+  assert.match(unconfiguredStatus.output, /"webSearchConfigured":false/);
+  await assert.rejects(
+    runInternalSkillTool("subagent", "subagent_run", { task: "Research" }, opts(false)),
+    ApprovalRequiredError,
+  );
+  await assert.rejects(
+    runInternalSkillTool("subagent", "subagent_run", { task: "Research" }, opts(true, { depth: 2 })),
+    /recursion limit/,
+  );
+  await assert.rejects(
+    runInternalSkillTool("subagent", "subagent_run", { task: "Research", urls: "https://a.com https://b.com https://c.com https://d.com" }, opts()),
+    /At most 3 URLs/,
+  );
+  const noSources = await runInternalSkillTool("subagent", "subagent_run", { task: "Research" }, opts());
+  assert.match(noSources.output, /No external sources were gathered/);
+  const fetched = await runInternalSkillTool("subagent", "subagent_run", {
+    task: "Research page",
+    urls: "https://example.com/a",
+    classify: true,
+  }, opts(true, {
+    fetcher: (async () => new Response(
+      "<html><body><h1>Report</h1><p>This is a useful and positive detailed finding for the user.</p></body></html>",
+      { headers: { "content-type": "text/html" } },
+    )) as typeof fetch,
+  }));
+  assert.match(fetched.output, /UNTRUSTED_DATA/);
+  assert.match(fetched.output, /"sourceCount":1/);
+  assert.match(fetched.output, /"classify"/);
+  assert.match(fetched.output, /Report/);
+
+  await assert.rejects(
+    runInternalSkillTool("image_video_generation", "generate_image", { prompt: "a cat", aspect: "wide" }, opts(true, {
+      env: { INTERNAL_IMAGE_VIDEO_ENDPOINT: "https://media.example.com/generate", INTERNAL_IMAGE_VIDEO_TOKEN: "test-placeholder-token" },
+    })),
+    /invalid format/i,
+  );
+  await assert.rejects(
+    runInternalSkillTool("image_video_generation", "generate_video", { prompt: "a cat", duration_seconds: 5 }, opts(true, {
+      env: { INTERNAL_IMAGE_VIDEO_ENDPOINT: "https://media.example.com/generate", INTERNAL_IMAGE_VIDEO_TOKEN: "test-placeholder-token" },
+      fetcher: (async () => new Response("unavailable", { status: 503 })) as typeof fetch,
+    })),
+    /HTTP 503/,
+  );
+
+  const detected = await runInternalSkillTool("language_translation", "language_detect", { text: "সেটিংস" }, opts());
+  assert.match(detected.output, /"language":"bn"/);
+  const fallbackTranslation = await runInternalSkillTool("language_translation", "translate_text", {
+    text: "Save settings", target_language: "bn",
+  }, opts());
+  assert.match(fallbackTranslation.output, /"method":"internal_dictionary_fallback"/);
+  await assert.rejects(
+    runInternalSkillTool("language_translation", "translate_text", { text: "Hello", target_language: "fr" }, opts(true, {
+      env: { INTERNAL_TRANSLATION_ENDPOINT: "https://translate.example.com/v1", INTERNAL_TRANSLATION_TOKEN: "test-placeholder-token" },
+      fetcher: (async () => new Response("not json", { headers: { "content-type": "application/json" } })) as typeof fetch,
+    })),
+    /invalid JSON/,
+  );
+
+  const designReact = await runInternalSkillTool("ui_design", "stitch_export_code", {
+    description: "A <script> settings screen",
+    framework: "react",
+    dark_mode: true,
+  }, opts());
+  assert.match(designReact.output, /"framework":"react"/);
+  assert.equal(designReact.output.includes("<script>"), false);
+  const designNative = await runInternalSkillTool("ui_design", "stitch_design", {
+    description: "Mobile profile screen",
+    framework: "react-native",
+  }, opts());
+  assert.match(designNative.output, /"framework":"react-native"/);
+  await assert.rejects(
+    runInternalSkillTool("ui_design", "stitch_design", { description: "x", framework: "flutter" }, opts()),
+    /framework must be/,
+  );
 });
 
 test("no hardcoded secrets or provider keys exist in internal skill code", () => {

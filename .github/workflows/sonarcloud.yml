@@ -87,8 +87,10 @@ jobs:
           functions/api/terminalCommandPolicy.test.ts
           functions/api/terminalJobs.test.ts
           functions/api/githubOAuth.test.ts
+          functions/api/autoSkills.test.ts
           functions/api/capabilities.test.ts
           functions/api/capabilityCatalog.test.ts
+          functions/api/internalSkills.test.ts
           &&
           node --experimental-strip-types scripts/chat-provider-coverage.test.ts
           &&
