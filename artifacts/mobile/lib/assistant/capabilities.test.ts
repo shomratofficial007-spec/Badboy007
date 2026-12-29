@@ -34,22 +34,29 @@ test("client calls the owner-scoped capability endpoints", async () => {
   const calls: { path: string; method: string; body?: Record<string, unknown> }[] = [];
   const client = createCapabilityClient(async (path: string, method: "GET" | "POST" | "DELETE", body?: Record<string, unknown>) => {
     calls.push({ path, method, body });
+    if (path === "/capabilities/catalog") {
+      return { categories: [{ id: "file_management", name: "File Management" }] };
+    }
     if (method === "GET") return { capabilities: [] };
     if (path.endsWith("/intent")) return { sourceType: "synthesized", label: "Synthesized (Badboy-র বানানো সমতুল্য)", capability: { id: "c1" } };
     return { ok: true };
   });
   await client.list();
+  const catalog = await client.listCatalog();
+  assert.equal(catalog.length, 1);
+  assert.equal(catalog[0].id, "file_management");
   const resolved = await client.resolveIntent("Acme MCP কানেক্ট করে কাজ করো");
   assert.equal(resolved.sourceType, "synthesized");
   await client.run("c1", { url: "https://example.com" }, false);
   await client.remove("c1");
   assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), [
     "GET /capabilities",
+    "GET /capabilities/catalog",
     "POST /capabilities/intent",
     "POST /capabilities/c1/run",
     "DELETE /capabilities/c1",
   ]);
-  assert.equal(calls[2].body?.approved, false);
+  assert.equal(calls[3].body?.approved, false);
 });
 
 test("Android gate: API 24+ supported, older Android gets the fallback", () => {

@@ -13,6 +13,13 @@ export const CAPABILITY_SOURCE_LABELS: Record<CapabilitySourceType, string> = {
 };
 
 export type CapabilityRisk = "read_only" | "side_effect" | "high_privilege";
+
+export interface CapabilityCategoryTool {
+  name: string;
+  sideEffecting: boolean;
+  description?: string;
+}
+
 export interface CapabilityCategory {
   id: string;
   name: string;
@@ -23,7 +30,7 @@ export interface CapabilityCategory {
   allowedSources: CapabilitySourceType[];
   risk: CapabilityRisk;
   requiresApproval: boolean;
-  suggestedTools: Array<{ name: string; sideEffecting: boolean; description?: string }>;
+  suggestedTools: CapabilityCategoryTool[];
   configHints: string[];
   notes?: string;
 }
@@ -87,48 +94,52 @@ export interface RunCapabilityOptions {
   mcpTool?: string;
   /** Tool arguments for a connected MCP tool (never persisted server-side). */
   mcpArguments?: Record<string, unknown>;
-  /** Per-request MCP provider bearer token. Never persisted. */
+  /** Per-request MCP provider bearer token. Never persisted in results or logs. */
   authToken?: string;
+  /** Selected OpenAPI operation id for adapter capabilities. */
+  operation?: string;
 }
 
-/** Max UTF-8 byte size for MCP tool arguments JSON. */
+/** Hard cap mirroring the Worker so an oversized argument blob is rejected early. */
 export const MAX_MCP_ARGUMENTS_BYTES = 16_384;
 
+/** UTF-8 byte length without relying on TextEncoder (missing on some Android 7 runtimes). */
 function utf8ByteLength(value: string): number {
   let bytes = 0;
-  for (let index = 0; index < value.length; index++) {
+  for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index);
-    if (code <= 0x7f) bytes += 1;
-    else if (code <= 0x7ff) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff) {
-      bytes += 4;
-      index += 1;
-    } else bytes += 3;
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) { bytes += 4; index += 1; }
+    else bytes += 3;
   }
   return bytes;
 }
 
-/** Parse MCP tool arguments JSON entered in the run form. */
-export function parseMcpArguments(raw: string): Record<string, unknown> {
-  const trimmed = raw.trim();
-  if (!trimmed) return {};
-  if (utf8ByteLength(trimmed) > MAX_MCP_ARGUMENTS_BYTES) {
-    throw new Error("MCP arguments exceed the size limit.");
+/**
+ * Parse the JSON arguments typed in the connected-tool run form. Empty input
+ * means "no arguments"; anything that is not a plain JSON object is rejected
+ * with a Bangla message before a network call is made.
+ */
+export function parseMcpArguments(text: string): Record<string, unknown> {
+  const raw = text.trim();
+  if (!raw) return {};
+  if (utf8ByteLength(raw) > MAX_MCP_ARGUMENTS_BYTES) {
+    throw new Error(`Arguments ${MAX_MCP_ARGUMENTS_BYTES} বাইটের বেশি হতে পারবে না।`);
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(trimmed);
+    parsed = JSON.parse(raw);
   } catch {
-    throw new Error("MCP arguments must be valid JSON.");
+    throw new Error("Arguments বৈধ JSON হতে হবে।");
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("MCP arguments must be a JSON object.");
+    throw new Error("Arguments একটি JSON object ({...}) হতে হবে।");
   }
   return parsed as Record<string, unknown>;
 }
 
-function createCapabilityClient(requestFn: Requester = requestOwnerJson as Requester) {
-  const request = requestFn;
+export function createCapabilityClient(request: Requester = requestOwnerJson as Requester) {
   return {
     async list(): Promise<CapabilityRecord[]> {
       const res = await request<{ capabilities: CapabilityRecord[] }>("/capabilities", "GET");
@@ -138,28 +149,26 @@ function createCapabilityClient(requestFn: Requester = requestOwnerJson as Reque
       const res = await request<{ categories: CapabilityCategory[] }>("/capabilities/catalog", "GET");
       return Array.isArray(res.categories) ? res.categories : [];
     },
-    async resolveIntent(text: string, options: ResolveIntentOptions = {}): Promise<{ capability: CapabilityRecord; sourceType: CapabilitySourceType; label: string }> {
-      const body: Record<string, unknown> = { text };
-      if (options.mcpEndpoint) body.mcpEndpoint = options.mcpEndpoint;
-      if (options.openApiUrl) body.openApiUrl = options.openApiUrl;
-      if (options.authToken) body.authToken = options.authToken;
-      return request("/capabilities/intent", "POST", body);
+    async resolveIntent(text: string, opts: ResolveIntentOptions = {}): Promise<{ sourceType: CapabilitySourceType; label: string; capability: CapabilityRecord }> {
+      return request("/capabilities/intent", "POST", {
+        text,
+        ...(opts.mcpEndpoint ? { mcpEndpoint: opts.mcpEndpoint } : {}),
+        ...(opts.openApiUrl ? { openApiUrl: opts.openApiUrl } : {}),
+        ...(opts.authToken ? { authToken: opts.authToken } : {}),
+      });
     },
-    async run(
-      id: string,
-      inputs: Record<string, unknown>,
-      approved: boolean,
-      options: RunCapabilityOptions & { operation?: string } = {},
-    ): Promise<{ label: string; sourceType: CapabilitySourceType; outputs: unknown }> {
-      const body: Record<string, unknown> = { inputs, approved };
-      if (options.mcpTool) body.mcpTool = options.mcpTool;
-      if (options.mcpArguments) body.mcpArguments = options.mcpArguments;
-      if (options.authToken) body.authToken = options.authToken;
-      if (options.operation) body.operation = options.operation;
-      return request(`/capabilities/${encodeURIComponent(id)}/run`, "POST", body);
+    async run(id: string, inputs: Record<string, unknown>, approved = false, opts: RunCapabilityOptions = {}): Promise<unknown> {
+      return request(`/capabilities/${id}/run`, "POST", {
+        inputs,
+        approved,
+        ...(opts.mcpTool ? { mcpTool: opts.mcpTool } : {}),
+        ...(opts.mcpArguments ? { mcpArguments: opts.mcpArguments } : {}),
+        ...(opts.authToken ? { authToken: opts.authToken } : {}),
+        ...(opts.operation ? { operation: opts.operation } : {}),
+      });
     },
     async remove(id: string): Promise<void> {
-      await request(`/capabilities/${encodeURIComponent(id)}`, "DELETE");
+      await request(`/capabilities/${id}`, "DELETE");
     },
   };
 }
@@ -236,30 +245,18 @@ export function buildCapabilityInputs(
     if (input.type === "number") {
       const parsed = Number(raw);
       if (!Number.isFinite(parsed)) throw new Error(`${input.name} একটি সংখ্যা হতে হবে।`);
-      if (isIntegerInputFormat(input.format)) {
-        if (!/^-?\d+$/.test(raw)) {
-          throw new Error(
-            `Invalid integer for field "${input.name}": "${raw}". Use digits only.`,
-          );
-        }
-        if (!Number.isSafeInteger(parsed)) {
-          throw new Error(
-            `Integer too large for safe JSON number (${input.name}). Max ±9007199254740991.`,
-          );
-        }
+      // Never round an integer (e.g. int64) before sending: reject values that
+      // JavaScript cannot represent exactly instead of silently changing them.
+      if (isIntegerInputFormat(input.format) && (!/^-?\d+$/.test(raw) || !Number.isSafeInteger(parsed))) {
+        throw new Error(`${input.name} নিরাপদ পূর্ণসংখ্যা হতে হবে।`);
       }
       out[input.name] = parsed;
     } else if (input.type === "boolean") {
       const lowered = raw.toLowerCase();
-      if (lowered === "true" || lowered === "yes" || lowered === "1") {
-        out[input.name] = true;
-      } else if (lowered === "false" || lowered === "no" || lowered === "0") {
-        out[input.name] = false;
-      } else {
-        throw new Error(
-          `Invalid boolean for field "${input.name}": "${raw}". Use true/false/yes/no/1/0.`,
-        );
+      if (!["true", "false", "1", "0", "yes", "no"].includes(lowered)) {
+        throw new Error(`${input.name} true অথবা false হতে হবে।`);
       }
+      out[input.name] = lowered === "true" || lowered === "1" || lowered === "yes";
     } else {
       out[input.name] = raw;
     }
