@@ -284,7 +284,7 @@ test('browser random tokens use expo-crypto native CSPRNG only', async () => {
 
 // ---- Issues 9, 10, 12, 15: browser host script/replies ------------------
 
-const BROWSER_TOKEN = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+const BROWSER_SESSION_VALUE = '0123456789abcdef'.repeat(4);
 
 function createBrowserSandbox() {
   const replies: string[] = [];
@@ -366,16 +366,16 @@ function makeBrowserEvent(data: unknown, source: unknown = undefined, stopped?: 
 
 test('injected browser script accepts authenticated commands on document and window with dedupe', async () => {
   const { buildBrowserHostScript, parseBrowserHostReply } = await loadBrowserScript();
-  const script = buildBrowserHostScript(BROWSER_TOKEN);
+  const script = buildBrowserHostScript(BROWSER_SESSION_VALUE);
 
   // Android: WebView dispatches a non-bubbling MessageEvent on document.
   const android = createBrowserSandbox();
   vm.runInContext(script, android.context);
-  const readCommand = JSON.stringify({ id: 'cmd-1', token: BROWSER_TOKEN, op: 'read', limit: 5 });
+  const readCommand = JSON.stringify({ id: 'cmd-1', token: BROWSER_SESSION_VALUE, op: 'read', limit: 5 });
   const readEvent = makeBrowserEvent(readCommand, android.windowObject, android.stopped);
   android.docListeners[0](readEvent);
   assert.equal(android.replies.length, 1);
-  const reply = parseBrowserHostReply(android.replies[0], BROWSER_TOKEN);
+  const reply = parseBrowserHostReply(android.replies[0], BROWSER_SESSION_VALUE);
   assert.deepEqual(reply, { id: 'cmd-1', ok: true, result: 'Hello' });
   // Replaying the same command through the window listener is ignored (dedupe).
   android.winListeners[0](readEvent);
@@ -385,31 +385,31 @@ test('injected browser script accepts authenticated commands on document and win
   // iOS: WebView dispatches the event on window only.
   const ios = createBrowserSandbox();
   vm.runInContext(script, ios.context);
-  ios.winListeners[0](makeBrowserEvent(JSON.stringify({ id: 'cmd-2', token: BROWSER_TOKEN, op: 'read', limit: 8 })));
+  ios.winListeners[0](makeBrowserEvent(JSON.stringify({ id: 'cmd-2', token: BROWSER_SESSION_VALUE, op: 'read', limit: 8 })));
   assert.equal(ios.replies.length, 1);
-  assert.deepEqual(parseBrowserHostReply(ios.replies[0], BROWSER_TOKEN), { id: 'cmd-2', ok: true, result: 'Hello br' });
-  ios.winListeners[0](makeBrowserEvent(JSON.stringify({ id: 'cmd-2', token: BROWSER_TOKEN, op: 'read', limit: 8 })));
+  assert.deepEqual(parseBrowserHostReply(ios.replies[0], BROWSER_SESSION_VALUE), { id: 'cmd-2', ok: true, result: 'Hello br' });
+  ios.winListeners[0](makeBrowserEvent(JSON.stringify({ id: 'cmd-2', token: BROWSER_SESSION_VALUE, op: 'read', limit: 8 })));
   assert.equal(ios.replies.length, 1);
 
   // Click and fill operations work and error replies are structured.
   vm.runInContext(script, android.context);
-  android.docListeners[0](makeBrowserEvent(JSON.stringify({ id: 'cmd-3', token: BROWSER_TOKEN, op: 'click', selector: '#q' }), android.windowObject));
+  android.docListeners[0](makeBrowserEvent(JSON.stringify({ id: 'cmd-3', token: BROWSER_SESSION_VALUE, op: 'click', selector: '#q' }), android.windowObject));
   assert.deepEqual(android.clicks, ['#q']);
-  android.docListeners[0](makeBrowserEvent(JSON.stringify({ id: 'cmd-4', token: BROWSER_TOKEN, op: 'fill', selector: '#q', text: 'typed' }), android.windowObject));
+  android.docListeners[0](makeBrowserEvent(JSON.stringify({ id: 'cmd-4', token: BROWSER_SESSION_VALUE, op: 'fill', selector: '#q', text: 'typed' }), android.windowObject));
   assert.equal(android.field.value, 'typed');
   assert.deepEqual(android.focuses, ['#q']);
   assert.deepEqual(android.fieldEvents, ['input', 'change']);
-  android.docListeners[0](makeBrowserEvent(JSON.stringify({ id: 'cmd-5', token: BROWSER_TOKEN, op: 'click', selector: '#missing' }), android.windowObject));
-  assert.deepEqual(parseBrowserHostReply(android.replies[1], BROWSER_TOKEN), { id: 'cmd-3', ok: true, result: 'clicked' });
-  assert.deepEqual(parseBrowserHostReply(android.replies[2], BROWSER_TOKEN), { id: 'cmd-4', ok: true, result: 'filled' });
-  assert.equal(parseBrowserHostReply(android.replies[3], BROWSER_TOKEN)?.id, 'cmd-5');
-  assert.equal(parseBrowserHostReply(android.replies[3], BROWSER_TOKEN)?.ok, false);
-  assert.match(parseBrowserHostReply(android.replies[3], BROWSER_TOKEN)?.error ?? '', /Element not found/);
+  android.docListeners[0](makeBrowserEvent(JSON.stringify({ id: 'cmd-5', token: BROWSER_SESSION_VALUE, op: 'click', selector: '#missing' }), android.windowObject));
+  assert.deepEqual(parseBrowserHostReply(android.replies[1], BROWSER_SESSION_VALUE), { id: 'cmd-3', ok: true, result: 'clicked' });
+  assert.deepEqual(parseBrowserHostReply(android.replies[2], BROWSER_SESSION_VALUE), { id: 'cmd-4', ok: true, result: 'filled' });
+  assert.equal(parseBrowserHostReply(android.replies[3], BROWSER_SESSION_VALUE)?.id, 'cmd-5');
+  assert.equal(parseBrowserHostReply(android.replies[3], BROWSER_SESSION_VALUE)?.ok, false);
+  assert.match(parseBrowserHostReply(android.replies[3], BROWSER_SESSION_VALUE)?.error ?? '', /Element not found/);
 });
 
 test('injected browser script ignores forged commands, iframe sources and reads only authenticated replies', async () => {
   const { buildBrowserHostScript, parseBrowserHostReply } = await loadBrowserScript();
-  const script = buildBrowserHostScript(BROWSER_TOKEN);
+  const script = buildBrowserHostScript(BROWSER_SESSION_VALUE);
   const sandbox = createBrowserSandbox();
   vm.runInContext(script, sandbox.context);
 
@@ -426,40 +426,40 @@ test('injected browser script ignores forged commands, iframe sources and reads 
 
   // Even with the right token, commands claiming to come from another frame are ignored.
   sandbox.docListeners[0](makeBrowserEvent(JSON.stringify({
-    id: 'iframe-cmd', token: BROWSER_TOKEN, op: 'click', selector: '#q',
+    id: 'iframe-cmd', token: BROWSER_SESSION_VALUE, op: 'click', selector: '#q',
   }), { otherFrame: true }));
   assert.deepEqual(sandbox.clicks, []);
   assert.equal(sandbox.replies.length, 0);
 
   // The token is never placed on a global property.
   assert.equal('token' in sandbox.windowObject, false);
-  assert.equal(Object.values(sandbox.windowObject).includes(BROWSER_TOKEN), false);
+  assert.equal(Object.values(sandbox.windowObject).includes(BROWSER_SESSION_VALUE), false);
 
   // A top page message cannot forge a native reply shape or hijack the token.
   const valid = JSON.stringify({
-    channel: 'badboy-internal-browser-reply', id: 'cmd-1', token: BROWSER_TOKEN, ok: true, result: 'x',
+    channel: 'badboy-internal-browser-reply', id: 'cmd-1', token: BROWSER_SESSION_VALUE, ok: true, result: 'x',
   });
-  assert.equal(parseBrowserHostReply(valid, BROWSER_TOKEN)?.result, 'x');
+  assert.equal(parseBrowserHostReply(valid, BROWSER_SESSION_VALUE)?.result, 'x');
   assert.equal(parseBrowserHostReply(valid, 'different-token'), null);
-  assert.equal(parseBrowserHostReply(JSON.stringify({ id: 'cmd-1', ok: true, result: 'forged' }), BROWSER_TOKEN), null);
+  assert.equal(parseBrowserHostReply(JSON.stringify({ id: 'cmd-1', ok: true, result: 'forged' }), BROWSER_SESSION_VALUE), null);
   assert.equal(parseBrowserHostReply(JSON.stringify({
-    channel: 'wrong-channel', id: 'cmd-1', token: BROWSER_TOKEN, ok: true, result: 'x',
-  }), BROWSER_TOKEN), null);
+    channel: 'wrong-channel', id: 'cmd-1', token: BROWSER_SESSION_VALUE, ok: true, result: 'x',
+  }), BROWSER_SESSION_VALUE), null);
   assert.equal(parseBrowserHostReply(JSON.stringify({
-    channel: 'badboy-internal-browser-reply', id: 'cmd-1', token: BROWSER_TOKEN, ok: true,
-  }), BROWSER_TOKEN), null);
+    channel: 'badboy-internal-browser-reply', id: 'cmd-1', token: BROWSER_SESSION_VALUE, ok: true,
+  }), BROWSER_SESSION_VALUE), null);
   assert.equal(parseBrowserHostReply(JSON.stringify({
-    channel: 'badboy-internal-browser-reply', id: 'cmd-1', token: BROWSER_TOKEN, ok: false, error: 'boom',
-  }), BROWSER_TOKEN)?.error, 'boom');
-  assert.equal(parseBrowserHostReply('not-json', BROWSER_TOKEN), null);
-  assert.equal(parseBrowserHostReply({ channel: 'badboy-internal-browser-reply' }, BROWSER_TOKEN), null);
-  assert.equal(parseBrowserHostReply('x'.repeat(64_001), BROWSER_TOKEN), null);
+    channel: 'badboy-internal-browser-reply', id: 'cmd-1', token: BROWSER_SESSION_VALUE, ok: false, error: 'boom',
+  }), BROWSER_SESSION_VALUE)?.error, 'boom');
+  assert.equal(parseBrowserHostReply('not-json', BROWSER_SESSION_VALUE), null);
+  assert.equal(parseBrowserHostReply({ channel: 'badboy-internal-browser-reply' }, BROWSER_SESSION_VALUE), null);
+  assert.equal(parseBrowserHostReply('x'.repeat(64_001), BROWSER_SESSION_VALUE), null);
 });
 
 test('injected browser script captures native bridge and JSON before page scripts mutate them', async () => {
   const { buildBrowserHostScript, parseBrowserHostReply } = await loadBrowserScript();
   const sandbox = createBrowserSandbox();
-  vm.runInContext(buildBrowserHostScript(BROWSER_TOKEN), sandbox.context);
+  vm.runInContext(buildBrowserHostScript(BROWSER_SESSION_VALUE), sandbox.context);
 
   // Page scripts overwrite the public bridge and JSON globals after injection.
   vm.runInContext(
@@ -467,10 +467,10 @@ test('injected browser script captures native bridge and JSON before page script
     + 'JSON.stringify = function(){ return "forged"; }; JSON.parse = function(){ return null; };',
     sandbox.context,
   );
-  const command = JSON.stringify({ id: 'cmd-1', token: BROWSER_TOKEN, op: 'read', limit: 4 });
+  const command = JSON.stringify({ id: 'cmd-1', token: BROWSER_SESSION_VALUE, op: 'read', limit: 4 });
   sandbox.docListeners[0](makeBrowserEvent(command, sandbox.windowObject));
   assert.equal(sandbox.replies.length, 1);
-  assert.deepEqual(parseBrowserHostReply(sandbox.replies[0], BROWSER_TOKEN), {
+  assert.deepEqual(parseBrowserHostReply(sandbox.replies[0], BROWSER_SESSION_VALUE), {
     id: 'cmd-1', ok: true, result: 'Hell',
   });
 });
@@ -479,7 +479,7 @@ test('browser script installs no bridge inside a nested frame and validates toke
   const { buildBrowserHostScript, isAllowedBrowserNavigation, parseBrowserHostReply } = await loadBrowserScript();
   const nested = createBrowserSandbox();
   nested.windowObject.top = { different: true };
-  vm.runInContext(buildBrowserHostScript(BROWSER_TOKEN), nested.context);
+  vm.runInContext(buildBrowserHostScript(BROWSER_SESSION_VALUE), nested.context);
   assert.equal(nested.docListeners.length, 0);
   assert.equal(nested.winListeners.length, 0);
   assert.equal((nested.windowObject as Record<string, unknown>).__badboyInternalBrowserHostInstalled, undefined);
