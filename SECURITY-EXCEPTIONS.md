@@ -25,13 +25,32 @@
 - Removal condition: delete this entry and the workflow allowlist entry as soon as the lockfile no longer resolves a vulnerable `parse5`.
 
 
-## Active: tar 6.2.1 — 25 GitHub advisories (see workflow allowlist for exact IDs)
+## Active: tar 6.2.1 — 35 GitHub advisories (see workflow allowlist for exact IDs)
 
-- Status: **active exception, documented 2026-12-11; enforced by `.github/workflows/required-checks.yml`.**
-- Dependency path: `nodejs-mobile-react-native → nodejs-mobile-gyp@0.4.0 → make-fetch-happen@13.0.1 → cacache@18.0.4 → tar@6.2.1` (see `pnpm-lock.yaml`). This is **build-time tooling only**: it fetches/extracts Node-gyp resources on developer/CI machines during the native build. It is not shipped in the APK — the APK carries `libnode.so` plus the app JS bundle, and `badboy-terminal.js` uses Node builtins only.
-- Severity: critical/high/moderate advisories with vulnerable ranges up to `<8.0.2`. A fix requires a `cacache`/`nodejs-mobile-gyp` release that consumes `tar >= 8.0.2` (or a `nodejs-mobile-react-native` upgrade carrying one); forcing `tar` 8.x under `cacache` 18.x without upstream compatibility proof risks breaking native builds.
-- Review conclusion: keep the locked version until upstream ships the compatible upgrade; re-check on every dependency update. Any other advisory — including future `tar` advisories beyond the allowlisted IDs — still fails Dependency Review.
-- Removal condition: delete this entry (and the workflow allowlist) as soon as the lockfile no longer resolves `tar < 8.0.2` for build tooling.
+- Status: **active exception, documented 2026-12-11; reviewed 2026-12-30.** Enforced by `.github/workflows/required-checks.yml`.
+- Review date: `2026-12-30`
+- Owner: `Owner`
+- Dependency path: `nodejs-mobile-react-native → nodejs-mobile-gyp@0.4.0 → make-fetch-happen@13.0.1 → cacache@18.0.4 → tar@6.2.1`, plus `nodejs-mobile-gyp@0.4.0 → tar@6.2.1` (see `pnpm-lock.yaml`). This is **build-time tooling only**: it fetches/extracts Node-gyp resources on developer/CI machines during the native build. It is not shipped in the APK — the APK carries `libnode.so` plus the app JS bundle, and `badboy-terminal.js` uses Node builtins only.
+- Severity: critical/high/moderate/low advisories with vulnerable ranges up to `<=8.2.0`. All reported advisories are cleared by `tar >= 8.2.3`.
+- Override attempt (2026-12-30): `tar@8.2.3` cleared every `tar` advisory in `pnpm audit --json`, but introduced a verified breaking API change in `nodejs-mobile-gyp@0.4.0/lib/install.js`: its streaming install path passes `tar.extract({ strip, cwd, filter, onwarn })` directly to `stream.pipeline`, while `tar@8` changed `extract()` to an async Promise API requiring `input` or `file` and no longer returns a Node stream (a local smoke test with `tar@8.2.3` confirmed `extract({ strip, cwd })` does not return a stream). `tar@7.5.24` keeps the legacy stream API but still fails the live audit with 20 blocking advisories because the fixes require `tar >= 8.x`. Overriding `tar` without an upstream-compatible `nodejs-mobile-gyp` release would break native build tooling, so `tar@6.2.1` remains locked.
+- Exposure review: the vulnerable parser is reachable only when local/CI build tooling extracts a tar archive (for example a Node headers archive). The mobile app and Worker do not expose this dependency to runtime input, and CI build jobs do not receive production signing/API secrets. An attacker would need to control an archive consumed by developer/CI tooling.
+- Newly documented advisories (2026-12-30):
+
+| Advisory | Package | Affected version range | Patched version | Why not overridden | Risk / exploitability | Review date | Owner |
+|---|---|---|---|---|---|---|---|
+| GHSA-hjrx-998g-jwmr | tar | `<8.1.1` | `>=8.1.1` | Fix requires `tar` 8.x; breaks `nodejs-mobile-gyp` stream `extract()` API | Build-time only; malicious archive required | 2026-12-30 | Owner |
+| GHSA-9pfw-68pj-348w | tar | `<=8.1.2` | `>=8.1.3` | Fix requires `tar` 8.x; breaks `nodejs-mobile-gyp` stream `extract()` API | Build-time only; malicious archive required | 2026-12-30 | Owner |
+| GHSA-2h56-6pjq-xv8m | tar | `<=8.1.5` | `>=8.1.6` | Fix requires `tar` 8.x; breaks `nodejs-mobile-gyp` stream `extract()` API | Build-time only; malicious archive required | 2026-12-30 | Owner |
+| GHSA-5mp5-f8vr-fwgg | tar | `<=8.0.3` | `>=8.0.4` | Fix requires `tar` 8.x; breaks `nodejs-mobile-gyp` stream `extract()` API | Build-time only; malicious archive required | 2026-12-30 | Owner |
+| GHSA-qm2x-gh7j-rqqf | tar | `<=8.0.2` | `>=8.0.3` | Fix requires `tar` 8.x; breaks `nodejs-mobile-gyp` stream `extract()` API | Build-time only; malicious archive required | 2026-12-30 | Owner |
+| GHSA-8282-h5g3-523j | tar | `<=8.0.4` | `>=8.0.5` | Fix requires `tar` 8.x; breaks `nodejs-mobile-gyp` stream `extract()` API | Build-time only; malicious archive required | 2026-12-30 | Owner |
+| GHSA-844h-fxvq-x544 | tar | `<=8.0.4` | `>=8.0.5` | Fix requires `tar` 8.x; breaks `nodejs-mobile-gyp` stream `extract()` API | Build-time only; malicious archive required | 2026-12-30 | Owner |
+| GHSA-p4w4-63wp-74wq | tar | `<=8.0.4` | `>=8.0.5` | Fix requires `tar` 8.x; breaks `nodejs-mobile-gyp` stream `extract()` API | Build-time only; malicious archive required | 2026-12-30 | Owner |
+| GHSA-fv35-hr65-fh5c | tar | `>=6.1.9 <8.0.0` | `>=8.0.0` | Fix requires `tar` 8.x; breaks `nodejs-mobile-gyp` stream `extract()` API | Build-time only; malicious archive required | 2026-12-30 | Owner |
+| GHSA-q375-c72j-q2hj | tar | `<=8.2.0` | `>=8.2.1` | Fix requires `tar` 8.x; breaks `nodejs-mobile-gyp` stream `extract()` API | Build-time only; malicious archive required | 2026-12-30 | Owner |
+
+- Review conclusion: keep the locked version until `nodejs-mobile-gyp` (or its parent `nodejs-mobile-react-native`) ships a release compatible with `tar >= 8.2.3`; re-check on every dependency update. Any other advisory — including future `tar` advisories beyond the allowlisted IDs — still fails Dependency Review.
+- Removal condition: delete this entry (and the workflow allowlist) as soon as upstream ships a `tar >= 8.2.3` compatible dependency chain and native builds are verified with it, or a separately authorized, tested compatibility patch allows `tar >= 8.2.3`.
 
 ## Active: css-what 6.2.2 — GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff
 

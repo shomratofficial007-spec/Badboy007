@@ -72,7 +72,7 @@ overrides:
   # pnpm 10.8.1 (pinned by packageManager) reads package.json; pnpm 11+ reads
   # this file. Entries without a package.json counterpart are workspace-only.
   proxy-addr: 2.0.8
-  brace-expansion: 5.0.12
+  brace-expansion: 5.1.6
   node-forge: 1.5.0
   "ws@^7.0.0": 7.5.14
   "ws@^8.0.0": 8.23.1
@@ -90,7 +90,10 @@ overrides:
   qs: 6.16.1
   uuid: ">=11.1.1"
   glob: ">=14.0.6"
-  minimatch: ">=11.0.1"
+  minimatch: 11.0.30
+  "ua-parser-js@<1.0.0": 0.7.42
+  "ua-parser-js@>=1.0.0 <2.0.0": 1.0.42
+  "ua-parser-js@>=2.0.0": 2.0.11
   cross-spawn: ">=7.1.0"
   zod: ">=4.6.6"
   # orval pins js-yaml below the CVE fix; this override enforces >=4.3.2.
