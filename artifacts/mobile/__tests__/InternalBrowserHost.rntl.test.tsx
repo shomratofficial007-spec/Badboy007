@@ -121,6 +121,7 @@ describe('InternalBrowserHost', () => {
         url: 'https://example.com/page',
         data: JSON.stringify({
           channel: BROWSER_HOST_REPLY_CHANNEL,
+          __badboyResponse: true,
           id: command.id,
           token,
           ok: true,
@@ -130,6 +131,67 @@ describe('InternalBrowserHost', () => {
     });
     const result = JSON.parse(await readPromise) as { text: string };
     expect(result.text).toBe('real authenticated page text');
+  });
+
+  it('rejects cross-origin, missing-nonce and unknown-command messages and blocks metadata redirects', async () => {
+    await render(<InternalBrowserHost />);
+    const open = browserController.open('https://example.com/secure');
+    await waitFor(() => expect(screen.getByTestId('browser-webview')).toBeOnTheScreen());
+    const props = mockWebViewProps.current!;
+    const token = tokenFromInjectedScript(props.injectedJavaScript);
+    props.onLoadEnd();
+    await open;
+
+    expect(props.onShouldStartLoadWithRequest({
+      url: 'https://169.254.169.254/latest/meta-data/', isTopFrame: true,
+    })).toBe(false);
+
+    const readPromise = browserController.read(20);
+    const command = JSON.parse(mockPosted[mockPosted.length - 1]) as { id: string; token: string };
+    const baseReply = {
+      channel: BROWSER_HOST_REPLY_CHANNEL,
+      __badboyResponse: true,
+      id: command.id,
+      token,
+      ok: true,
+      result: 'accepted',
+    };
+
+    props.onMessage({
+      nativeEvent: {
+        url: 'https://evil.example/secure',
+        data: JSON.stringify(baseReply),
+      },
+    });
+    props.onMessage({
+      nativeEvent: {
+        url: 'https://example.com/secure',
+        data: JSON.stringify({ ...baseReply, token: undefined }),
+      },
+    });
+    props.onMessage({
+      nativeEvent: {
+        url: 'https://example.com/secure',
+        data: JSON.stringify({ ...baseReply, id: 'cmd-unknown' }),
+      },
+    });
+
+    // None of the spoofed messages may resolve the pending command.
+    await expect(Promise.race([
+      readPromise.then((value) => `resolved:${JSON.stringify(value)}`),
+      new Promise((resolve) => setTimeout(() => resolve('still-pending'), 20)),
+    ])).resolves.toBe('still-pending');
+
+    props.onMessage({
+      nativeEvent: { url: 'https://example.com/secure', data: JSON.stringify(baseReply) },
+    });
+    const result = JSON.parse(await readPromise) as { text: string };
+    expect(result.text).toBe('accepted');
+
+    // A duplicate native delivery is ignored after the command is consumed.
+    expect(() => props.onMessage({
+      nativeEvent: { url: 'https://example.com/secure', data: JSON.stringify(baseReply) },
+    })).not.toThrow();
   });
 
   it('detaches from the browser controller when unmounted', async () => {

@@ -437,7 +437,7 @@ test('injected browser script ignores forged commands, iframe sources and reads 
 
   // A top page message cannot forge a native reply shape or hijack the token.
   const valid = JSON.stringify({
-    channel: 'badboy-internal-browser-reply', id: 'cmd-1', token: BROWSER_SESSION_VALUE, ok: true, result: 'x',
+    channel: 'badboy-internal-browser-reply', __badboyResponse: true, id: 'cmd-1', token: BROWSER_SESSION_VALUE, ok: true, result: 'x',
   });
   assert.equal(parseBrowserHostReply(valid, BROWSER_SESSION_VALUE)?.result, 'x');
   assert.equal(parseBrowserHostReply(valid, 'different-token'), null);
@@ -446,11 +446,14 @@ test('injected browser script ignores forged commands, iframe sources and reads 
     channel: 'wrong-channel', id: 'cmd-1', token: BROWSER_SESSION_VALUE, ok: true, result: 'x',
   }), BROWSER_SESSION_VALUE), null);
   assert.equal(parseBrowserHostReply(JSON.stringify({
-    channel: 'badboy-internal-browser-reply', id: 'cmd-1', token: BROWSER_SESSION_VALUE, ok: true,
+    channel: 'badboy-internal-browser-reply', __badboyResponse: true, id: 'cmd-1', token: BROWSER_SESSION_VALUE, ok: true,
   }), BROWSER_SESSION_VALUE), null);
   assert.equal(parseBrowserHostReply(JSON.stringify({
-    channel: 'badboy-internal-browser-reply', id: 'cmd-1', token: BROWSER_SESSION_VALUE, ok: false, error: 'boom',
+    channel: 'badboy-internal-browser-reply', __badboyResponse: true, id: 'cmd-1', token: BROWSER_SESSION_VALUE, ok: false, error: 'boom',
   }), BROWSER_SESSION_VALUE)?.error, 'boom');
+  assert.equal(parseBrowserHostReply(JSON.stringify({
+    channel: 'badboy-internal-browser-reply', id: 'cmd-1', token: BROWSER_SESSION_VALUE, ok: true, result: 'x',
+  }), BROWSER_SESSION_VALUE), null, 'response marker is required');
   assert.equal(parseBrowserHostReply('not-json', BROWSER_SESSION_VALUE), null);
   assert.equal(parseBrowserHostReply({ channel: 'badboy-internal-browser-reply' }, BROWSER_SESSION_VALUE), null);
   assert.equal(parseBrowserHostReply('x'.repeat(64_001), BROWSER_SESSION_VALUE), null);
@@ -501,6 +504,15 @@ test('browser script installs no bridge inside a nested frame and validates toke
     'https://[::1]/',
     'https://user:pass@example.com/',
     'https://metadata.google.internal/',
+    'https://intranet/',
+    'https://host.lan/',
+    'https://host.home/',
+    'https://host.intranet/',
+    'https://example.com:8443/',
+    'https://[fe90::1]/',
+    'https://[feb0::1]/',
+    'https://198.18.0.1/',
+    'https://192.0.0.1/',
     'javascript:alert(1)',
     'file:///etc/passwd',
     'data:text/html,hi',

@@ -54,6 +54,7 @@ export default function InternalBrowserHost() {
   const sessionKey = useRef(0);
   const loadGeneration = useRef(0);
   const sessionRef = useRef<BrowserSession | null>(null);
+  const allowedOrigins = useRef<Set<string>>(new Set());
   const mounted = useRef(true);
   sessionRef.current = session;
 
@@ -102,6 +103,7 @@ export default function InternalBrowserHost() {
     return {
       async load(rawUrl) {
         const safe = assertSafeBrowserUrl(rawUrl);
+        allowedOrigins.current = new Set([new URL(safe).origin]);
         loadGeneration.current += 1;
         const generation = loadGeneration.current;
         failPending(new Error('Browser navigation was replaced.'));
@@ -165,9 +167,19 @@ export default function InternalBrowserHost() {
         injectedJavaScript={script}
         onShouldStartLoadWithRequest={(event) => {
           const url = event?.url ?? '';
-          if (isAllowedBrowserNavigation(url)) return true;
+          if (isAllowedBrowserNavigation(url)) {
+            if (event?.isTopFrame !== false && url.startsWith('https://')) {
+              try {
+                allowedOrigins.current.add(new URL(url).origin);
+              } catch {
+                // The navigation guard already accepted this URL; ignore an
+                // origin bookkeeping failure rather than blocking the page.
+              }
+            }
+            return true;
+          }
           if (event?.isTopFrame !== false) {
-            const error = new Error('Browser navigation was blocked: only public https URLs are allowed.');
+            const error = new Error('Browser navigation blocked by SSRF guard: only public https URLs are allowed.');
             failLoadWaiter(error);
             failPending(error);
           }
@@ -189,7 +201,14 @@ export default function InternalBrowserHost() {
           const current = sessionRef.current;
           if (!current) return;
           const sourceUrl = event.nativeEvent?.url;
-          if (sourceUrl && !isAllowedBrowserNavigation(sourceUrl)) return;
+          if (!sourceUrl) return;
+          let sourceOrigin: string;
+          try {
+            sourceOrigin = new URL(sourceUrl).origin;
+          } catch {
+            return;
+          }
+          if (!allowedOrigins.current.has(sourceOrigin)) return;
           const reply = parseBrowserHostReply(event.nativeEvent?.data, current.token);
           if (!reply) return;
           const command = pending.current.get(reply.id);

@@ -14,18 +14,57 @@ export interface BrowserHostAdapter {
   fill(selector: string, text: string): Promise<void>;
 }
 
-function isPrivateIpv4(host: string): boolean {
-  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return false;
-  const parts = host.split('.').map((part) => Number(part));
-  if (parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return true;
-  const [a, b] = parts;
+function parseIpv4(host: string): number[] | null {
+  const dotted = host.split('.');
+  if (dotted.length === 4) {
+    const parts = dotted.map((part) => Number(part));
+    if (parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return null;
+    return parts;
+  }
+  // Hermes/URL implementations can preserve numeric or hexadecimal hosts;
+  // parse the same forms as the Worker SSRF guard for parity.
+  if (/^\d+$/.test(host)) {
+    const value = Number(host);
+    if (!Number.isSafeInteger(value) || value < 0 || value > 0xffffffff) return null;
+    return [(value >>> 24) & 255, (value >>> 16) & 255, (value >>> 8) & 255, value & 255];
+  }
+  if (/^0x[0-9a-f]+$/i.test(host)) {
+    const value = Number.parseInt(host, 16);
+    if (!Number.isSafeInteger(value) || value < 0 || value > 0xffffffff) return null;
+    return [(value >>> 24) & 255, (value >>> 16) & 255, (value >>> 8) & 255, value & 255];
+  }
+  return null;
+}
+
+function isPrivateIpv4([a, b]: number[]): boolean {
   if (a === 0 || a === 10 || a === 127) return true;
   if (a === 169 && b === 254) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
+  if (a === 192 && b === 0) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
   if (a === 100 && b >= 64 && b <= 127) return true;
-  if (a === 192 && b === 0 && parts[2] === 2) return true;
   if (a >= 224) return true;
+  return false;
+}
+
+function isPrivateIpv6(host: string): boolean {
+  const normalized = host.toLowerCase();
+  if (normalized === '::1' || normalized === '::') return true;
+  if (/^f[cd]/.test(normalized)) return true;
+  if (/^fe[89ab]/.test(normalized)) return true;
+  if (normalized.startsWith('ff')) return true;
+  const mappedDotted = normalized.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  if (mappedDotted) {
+    const v4 = parseIpv4(mappedDotted[1]);
+    return v4 ? isPrivateIpv4(v4) : true;
+  }
+  const mappedHex = normalized.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (mappedHex) {
+    const high = Number.parseInt(mappedHex[1], 16);
+    const low = Number.parseInt(mappedHex[2], 16);
+    return isPrivateIpv4([(high >> 8) & 255, high & 255, (low >> 8) & 255, low & 255]);
+  }
   return false;
 }
 
@@ -39,28 +78,37 @@ export function assertSafeBrowserUrl(raw: string): string {
   }
   if (parsed.protocol !== 'https:') throw new Error('Only https URLs are allowed.');
   if (parsed.username || parsed.password) throw new Error('Browser URL must not contain credentials.');
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (parsed.port && parsed.port !== '443') throw new Error('Only the default https port is allowed.');
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
   if (!host) throw new Error('Browser URL host is missing.');
-  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+  if (host === 'localhost' || host.endsWith('.localhost')) {
+    throw new Error('Browser URL targets a local/private host.');
+  }
+  if (
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.home') ||
+    host.endsWith('.lan') ||
+    host.endsWith('.intranet')
+  ) {
     throw new Error('Browser URL targets a local/private host.');
   }
   if (host === 'metadata.google.internal' || host === 'metadata') {
     throw new Error('Browser URL targets a blocked metadata host.');
   }
-  if (isPrivateIpv4(host)) throw new Error('Browser URL targets a private or reserved address.');
-  if (host.includes(':')) {
-    if (
-      host === '::1' ||
-      host === '::' ||
-      host.startsWith('fc') ||
-      host.startsWith('fd') ||
-      host.startsWith('fe80') ||
-      host.startsWith('ff') ||
-      host.startsWith('::ffff:')
-    ) {
-      throw new Error('Browser URL targets a private or reserved address.');
-    }
+  const ipv4 = parseIpv4(host);
+  if (ipv4) {
+    if (isPrivateIpv4(ipv4)) throw new Error('Browser URL targets a private or reserved address.');
+    return parsed.toString();
   }
+  if (host.includes(':')) {
+    if (isPrivateIpv6(host)) throw new Error('Browser URL targets a private or reserved address.');
+    return parsed.toString();
+  }
+  // DNS names must be public-looking and use the same conservative charset as
+  // the Worker guard; bare internal names are rejected.
+  if (!host.includes('.')) throw new Error('Browser URL host must be a public DNS name.');
+  if (!/^[a-z0-9.-]+$/.test(host)) throw new Error('Browser URL host contains invalid characters.');
   return parsed.toString();
 }
 

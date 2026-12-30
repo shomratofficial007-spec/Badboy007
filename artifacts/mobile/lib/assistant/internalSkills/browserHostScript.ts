@@ -10,6 +10,7 @@
 import { assertSafeBrowserUrl } from './browserController';
 
 export const BROWSER_HOST_REPLY_CHANNEL = 'badboy-internal-browser-reply';
+export const BROWSER_HOST_RESPONSE_MARKER = '__badboyResponse';
 export const BROWSER_HOST_MESSAGE_TOKEN_FIELD = 'token';
 export const BROWSER_HOST_REPLY_MAX_CHARS = 64_000;
 
@@ -69,6 +70,7 @@ export function parseBrowserHostReply(raw: unknown, expectedToken: string): Brow
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const record = parsed as Record<string, unknown>;
   if (record.channel !== BROWSER_HOST_REPLY_CHANNEL) return null;
+  if (record[BROWSER_HOST_RESPONSE_MARKER] !== true) return null;
   if (typeof record[BROWSER_HOST_MESSAGE_TOKEN_FIELD] !== 'string'
     || record[BROWSER_HOST_MESSAGE_TOKEN_FIELD] !== expectedToken) return null;
   if (typeof record.id !== 'string' || !record.id || record.id.length > 200) return null;
@@ -122,9 +124,9 @@ export function buildBrowserHostScript(token: string): string {
     'else if(a.op==="click"){var el=document.querySelector(a.selector);if(!el){throw new Error("Element not found");}el.click();r="clicked";}',
     'else if(a.op==="fill"){var field=document.querySelector(a.selector);if(!field){throw new Error("Element not found");}field.focus();field.value=a.text;field.dispatchEvent(new Event("input",{bubbles:true}));field.dispatchEvent(new Event("change",{bubbles:true}));r="filled";}',
     'else{throw new Error("Unsupported browser command");}',
-    'reply({channel:CHANNEL,id:a.id,token:TOKEN,ok:true,result:String(r)});',
+    'reply({channel:CHANNEL,__badboyResponse:true,id:a.id,token:TOKEN,ok:true,result:String(r)});',
     '}catch(e){',
-    'reply({channel:CHANNEL,id:a.id,token:TOKEN,ok:false,error:String((e&&e.message)||e)});',
+    'reply({channel:CHANNEL,__badboyResponse:true,id:a.id,token:TOKEN,ok:false,error:String((e&&e.message)||e)});',
     '}',
     'return true;',
     '}',
