@@ -5,6 +5,15 @@
 > **Mobile:** Internal skills are listed on the Capabilities screen with risk, approval requirement, configured/unconfigured status, tool count, and an Owner & user toggle. Internal capabilities can be created and run from the same screen; read-only operations run without approval, side-effecting operations always ask for Owner & user approval.
 > **Not external MCP servers:** none of the 12 internal skills require or auto-download a third-party extension or MCP server. Connected MCP and OpenAPI adapters remain optional and continue to work.
 
+## Future D1 metadata sync (separate PR)
+
+A later D1 PR will add an additive `ai_skills` metadata table and sync routes. **Contract is locked** in [`docs/D1-INTERNAL-SKILLS-SYNC.md`](./D1-INTERNAL-SKILLS-SYNC.md). That PR must:
+
+- Use migration `0008_ai_skills_sync.sql` (or higher) — do not edit or reuse `0007`.
+- Read `INTERNAL_SKILLS` from `functions/api/internalSkills/registry.ts` (do not modify registry).
+- Add only new files (`sync.ts`, `internalSkillsSync.test.ts`) and minimal hooks.
+- Branch from `main` **after** this PR merges; do not use orphaned `feat/capability-catalog-*` branches.
+
 ## Architecture (Universal Capability Layer cascade)
 
 1. **Connected** — real remote MCP (Streamable HTTP, JSON-RPC)
@@ -90,6 +99,7 @@ All routes require verified Owner authentication. Responses never include secret
 | `functions/api/capabilities.ts` | Universal Capability Layer with `internal` source/fallback/run/chat handling |
 | `functions/api/autoSkills.ts` | 12 auto-skill definitions + bounded prompt builder |
 | `migrations/0007_internal_skills.sql` | Additive internal settings/jobs/workspace/dev-session tables + capability table rebuild allowing `internal` |
+| `docs/D1-INTERNAL-SKILLS-SYNC.md` | Locked contract for future D1 `ai_skills` metadata sync PR |
 | `artifacts/mobile/lib/assistant/internalSkills/` | Device sandbox, files, browser controller, mini-apps, package inspection, pet assets, dispatcher, authenticated job poller |
 | `artifacts/mobile/components/InternalBrowserHost.tsx` | Hidden WebView host attached to browser controller |
 | `artifacts/mobile/lib/assistant/capabilities.ts` | `internal` source, internal skill list/toggle, approval detection |
@@ -105,4 +115,4 @@ All routes require verified Owner authentication. Responses never include secret
 - Device actions always go through the authenticated Worker↔device bridge; never invent a device result on the Worker.
 - Never hardcode provider URLs, API keys, or identity text into the catalog or internal skills.
 
-*Updated 2026-12-29 — all 12 categories implemented as internal first-party skills with catalog alignment, Capabilities API/UI discovery and toggle, and an authenticated device bridge; existing connected/adapter/synthesized behavior preserved.*
+*Updated 2026-12-30 — D1 sync contract linked; all 12 categories remain first-party internal skills with catalog alignment, Capabilities API/UI discovery and toggle, and an authenticated device bridge.*
