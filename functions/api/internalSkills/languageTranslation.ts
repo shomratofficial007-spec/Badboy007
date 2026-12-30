@@ -297,7 +297,7 @@ export const languageTranslationSkill: InternalSkillDefinition = {
       description: "Detect the language/script of supplied text.",
       sideEffecting: false,
       inputs: [
-        { name: "text", type: "string", required: true, description: "Text to inspect" },
+        { name: "text", type: "string", required: true, maxLength: 12_000, description: "Text to inspect" },
       ],
       async execute(inputs) {
         const text = requireString(inputs, "text", { maxLength: 12_000, trim: false });
@@ -311,9 +311,9 @@ export const languageTranslationSkill: InternalSkillDefinition = {
       description: "Translate text with a configured adapter or the built-in English/Bangla fallback.",
       sideEffecting: false,
       inputs: [
-        { name: "text", type: "string", required: true, description: "Text to translate" },
-        { name: "target_language", type: "string", required: true, description: "Target language code (e.g. en, bn)" },
-        { name: "source_language", type: "string", required: false, description: "Optional source language code" },
+        { name: "text", type: "string", required: true, maxLength: 8_000, description: "Text to translate" },
+        { name: "target_language", type: "string", required: true, maxLength: 20, description: "Target language code (e.g. en, bn)" },
+        { name: "source_language", type: "string", required: false, maxLength: 20, description: "Optional source language code" },
       ],
       async execute(inputs, context) {
         const text = requireString(inputs, "text", { maxLength: 8_000, trim: false });

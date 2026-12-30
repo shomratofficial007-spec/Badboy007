@@ -121,15 +121,17 @@ export function encodePetPng(rows: string[], palette: string[]): string {
   const colors: Array<[number, number, number]> = [[0, 0, 0], ...palette.map(parseHexColor)];
   let cursor = 0;
   for (const row of indexes) {
-    rgba[cursor++] = 0;
-    for (let x = 0; x < row.length; x += 1) {
-      const index = row[x];
-      const color = colors[index] ?? [0, 0, 0];
-      for (let sx = 0; sx < scale; sx += 1) {
-        if (index === 0) {
-          rgba[cursor++] = 0; rgba[cursor++] = 0; rgba[cursor++] = 0; rgba[cursor++] = 0;
-        } else {
-          rgba[cursor++] = color[0]; rgba[cursor++] = color[1]; rgba[cursor++] = color[2]; rgba[cursor++] = 255;
+    for (let sy = 0; sy < scale; sy += 1) {
+      rgba[cursor++] = 0;
+      for (let x = 0; x < row.length; x += 1) {
+        const index = row[x];
+        const color = colors[index] ?? [0, 0, 0];
+        for (let sx = 0; sx < scale; sx += 1) {
+          if (index === 0) {
+            rgba[cursor++] = 0; rgba[cursor++] = 0; rgba[cursor++] = 0; rgba[cursor++] = 0;
+          } else {
+            rgba[cursor++] = color[0]; rgba[cursor++] = color[1]; rgba[cursor++] = color[2]; rgba[cursor++] = 255;
+          }
         }
       }
     }
@@ -210,9 +212,11 @@ export function encodePetGif(rows: string[], palette: string[]): string {
   };
   const pixelIndexes: number[] = [];
   for (const row of indexes) {
+    const scaledRow: number[] = [];
     for (let x = 0; x < row.length; x += 1) {
-      for (let sx = 0; sx < scale; sx += 1) pixelIndexes.push(row[x]);
+      for (let sx = 0; sx < scale; sx += 1) scaledRow.push(row[x]);
     }
+    for (let sy = 0; sy < scale; sy += 1) pixelIndexes.push(...scaledRow);
   }
   // Emit CLEAR before every literal so the code size stays fixed at 9 bits.
   for (let y = 0; y < height; y += 1) {

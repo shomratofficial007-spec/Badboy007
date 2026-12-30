@@ -264,3 +264,204 @@ test('device dispatcher routes only registered device-backed internal tools', as
   await assert.rejects(dispatch('unknown', 'tool', {}), /Unsupported internal device tool/);
   assert.deepEqual(calls, ['load:https://example.com/x', 'fill:#q:hi']);
 });
+
+
+function decodeStoredPetPng(base64: string): { width: number; height: number; rows: Uint8Array[] } {
+  const bytes = base64Decode(base64);
+  let pos = 8;
+  let width = 0;
+  let height = 0;
+  const idat: number[] = [];
+  const decoder = new TextDecoder();
+  while (pos < bytes.length) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset + pos, 4);
+    const length = view.getUint32(0);
+    const type = decoder.decode(bytes.slice(pos + 4, pos + 8));
+    const data = bytes.slice(pos + 8, pos + 8 + length);
+    if (type === 'IHDR') {
+      const header = new DataView(data.buffer, data.byteOffset, data.byteLength);
+      width = header.getUint32(0);
+      height = header.getUint32(4);
+    } else if (type === 'IDAT') {
+      for (const byte of data) idat.push(byte);
+    }
+    pos += 12 + length;
+  }
+  const inflated: number[] = [];
+  let zpos = 2; // skip zlib header
+  while (zpos < idat.length) {
+    const header = idat[zpos];
+    zpos += 1;
+    const length = idat[zpos] | (idat[zpos + 1] << 8);
+    zpos += 4; // length + nlen
+    for (let i = 0; i < length; i += 1) inflated.push(idat[zpos + i]);
+    zpos += length;
+    if (header & 1) break;
+  }
+  const stride = width * 4 + 1;
+  const rows: Uint8Array[] = [];
+  for (let y = 0; y < height; y += 1) {
+    assert.equal(inflated[y * stride], 0, 'expected filter type 0');
+    rows.push(Uint8Array.from(inflated.slice(y * stride + 1, (y + 1) * stride)));
+  }
+  return { width, height, rows };
+}
+
+function decodeStoredPetGif(base64: string): {
+  width: number;
+  height: number;
+  pixels: number[];
+  palette: Array<[number, number, number]>;
+} {
+  const bytes = base64Decode(base64);
+  const width = bytes[6] | (bytes[7] << 8);
+  const height = bytes[8] | (bytes[9] << 8);
+  const packed = bytes[10];
+  const tableSize = 1 << ((packed & 0x07) + 1);
+  const palette: Array<[number, number, number]> = [];
+  for (let i = 0; i < tableSize; i += 1) {
+    const offset = 13 + i * 3;
+    palette.push([bytes[offset], bytes[offset + 1], bytes[offset + 2]]);
+  }
+  let pos = 13 + tableSize * 3;
+  let lzw: number[] = [];
+  while (pos < bytes.length) {
+    const marker = bytes[pos];
+    pos += 1;
+    if (marker === 0x3b) break;
+    if (marker === 0x21) {
+      pos += 1; // extension label
+      for (;;) {
+        const size = bytes[pos];
+        pos += 1;
+        if (size === 0) break;
+        pos += size;
+      }
+    } else if (marker === 0x2c) {
+      const imagePacked = bytes[pos + 8];
+      pos += 9;
+      if (imagePacked & 0x80) pos += 3 * (1 << ((imagePacked & 0x07) + 1));
+      assert.equal(bytes[pos], 8, 'expected 8-bit LZW minimum code size');
+      pos += 1;
+      lzw = [];
+      for (;;) {
+        const size = bytes[pos];
+        pos += 1;
+        if (size === 0) break;
+        for (let i = 0; i < size; i += 1) lzw.push(bytes[pos + i]);
+        pos += size;
+      }
+    } else {
+      throw new Error(`Unexpected GIF marker 0x${marker.toString(16)}`);
+    }
+  }
+  const pixels: number[] = [];
+  let bitPos = 0;
+  while (bitPos + 9 <= lzw.length * 8) {
+    let code = 0;
+    for (let i = 0; i < 9; i += 1) {
+      const index = bitPos + i;
+      code |= ((lzw[index >> 3] >> (index & 7)) & 1) << i;
+    }
+    bitPos += 9;
+    if (code === 256) continue;
+    if (257 === code) break;
+    pixels.push(code);
+  }
+  return { width, height, pixels, palette };
+}
+
+test('pet PNG and GIF encoders repeat every horizontal scanline vertically', () => {
+  const png = decodeStoredPetPng(encodePetPng(['#'], ['#ff0000']));
+  assert.equal(png.width, 8);
+  assert.equal(png.height, 8);
+  assert.equal(png.rows.length, 8);
+  const expectedPngRow = Uint8Array.from([...Array(8).fill([255, 0, 0, 255]).flat()]);
+  for (const row of png.rows) assert.deepEqual(row, expectedPngRow);
+
+  const gif = decodeStoredPetGif(encodePetGif(['#'], ['#ff0000']));
+  assert.equal(gif.width, 8);
+  assert.equal(gif.height, 8);
+  assert.equal(gif.pixels.length, 64);
+  assert.deepEqual(gif.palette[1], [255, 0, 0]);
+  assert.ok(gif.pixels.every((index) => index === 1));
+
+  // Multi-row grid keeps the transparent bottom row in both formats.
+  const grid = ['#', '.'];
+  const pngRows = decodeStoredPetPng(encodePetPng(grid, ['#ff0000'])).rows;
+  assert.equal(pngRows.length, 16);
+  assert.deepEqual(pngRows[0], expectedPngRow);
+  assert.deepEqual(pngRows[0], pngRows[7]);
+  const transparentRow = Uint8Array.from([...Array(8).fill([0, 0, 0, 0]).flat()]);
+  assert.deepEqual(pngRows[8], transparentRow);
+  assert.deepEqual(pngRows[15], transparentRow);
+
+  const gifPixels = decodeStoredPetGif(encodePetGif(grid, ['#ff0000'])).pixels;
+  assert.equal(gifPixels.length, 128);
+  for (let x = 0; x < 8; x += 1) {
+    assert.equal(gifPixels[7 * 8 + x], 1);
+    assert.equal(gifPixels[8 * 8 + x], 0);
+    assert.equal(gifPixels[15 * 8 + x], 0);
+  }
+});
+
+test('mini-app run payload carries a bounded in-app preview HTML', async () => {
+  const fs = createMemorySandboxFs();
+  const deps = {
+    fs,
+    getSigningKey: async () => 'device-held-test-key-for-unit-test-only',
+    now: () => new Date('2026-12-29T00:00:00.000Z'),
+  };
+  const html = '<html><body><h1>Hello preview</h1></body></html>';
+  await miniAppCreate({ name: 'Preview', html }, deps);
+  const rawRun = await miniAppRun({ name: 'Preview' }, deps);
+  const run = JSON.parse(rawRun) as {
+    status: string; previewHtml: string; previewTruncated: boolean; previewPath: string;
+  };
+  assert.equal(run.status, 'preview-ready-unsigned');
+  assert.equal(run.previewHtml, html);
+  assert.equal(run.previewTruncated, false);
+  assert.equal(run.previewPath, 'miniapps/preview/index.html');
+  assert.ok(rawRun.length < 58_000);
+
+  // Newlines are JSON-escaped as two characters, so the payload crosses the
+  // 58,000-char result cap despite the HTML staying within 40,000 chars.
+  const bigHtml = `<html><body>${'\n'.repeat(39_000)}</body></html>`;
+  assert.ok(bigHtml.length <= 40_000);
+  await miniAppCreate({ name: 'Big Preview', html: bigHtml }, deps);
+  const rawBigRun = await miniAppRun({ name: 'Big Preview' }, deps);
+  assert.ok(rawBigRun.length <= 58_000);
+  const bigRun = JSON.parse(rawBigRun) as { previewHtml: string; previewTruncated: boolean };
+  assert.equal(bigRun.previewTruncated, true);
+  assert.ok(bigRun.previewHtml.length < bigHtml.length);
+  assert.ok(bigHtml.startsWith(bigRun.previewHtml));
+});
+
+test('mini-app slug collisions are rejected before writes and manifest name mismatches fail', async () => {
+  const fs = createMemorySandboxFs();
+  const deps = {
+    fs,
+    getSigningKey: async () => 'device-held-test-key-for-unit-test-only',
+    now: () => new Date('2026-12-29T00:00:00.000Z'),
+  };
+  await miniAppCreate({ name: 'My Notes', html: '<html><body>first</body></html>' }, deps);
+  await miniAppSign({ name: 'My Notes' }, deps);
+  const htmlBefore = await fs.readText(`${fs.rootUri}miniapps/my-notes/index.html`);
+  const manifestBefore = await fs.readText(`${fs.rootUri}miniapps/my-notes/manifest.json`);
+  const signatureBefore = await fs.readText(`${fs.rootUri}miniapps/my-notes/signature.json`);
+
+  await assert.rejects(
+    miniAppCreate({ name: 'My_Notes', html: '<html><body>second</body></html>' }, deps),
+    /already belongs to "My Notes"/,
+  );
+  assert.equal(await fs.readText(`${fs.rootUri}miniapps/my-notes/index.html`), htmlBefore);
+  assert.equal(await fs.readText(`${fs.rootUri}miniapps/my-notes/manifest.json`), manifestBefore);
+  assert.equal(await fs.readText(`${fs.rootUri}miniapps/my-notes/signature.json`), signatureBefore);
+
+  await assert.rejects(miniAppRun({ name: 'My_Notes' }, deps), /does not match requested name/);
+  await assert.rejects(miniAppSign({ name: 'My_Notes' }, deps), /does not match requested name/);
+  await assert.rejects(miniAppInstall({ name: 'My_Notes' }, deps), /does not match requested name/);
+  const run = JSON.parse(await miniAppRun({ name: 'My Notes' }, deps)) as { name: string; status: string };
+  assert.equal(run.name, 'My Notes');
+  assert.equal(run.status, 'preview-ready');
+});

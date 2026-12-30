@@ -1,4 +1,5 @@
 import { handleIntegrationRequest, type IntegrationEnv } from "./integrationHub.ts";
+import type { InternalSkillEnv } from "./internalSkills/types.ts";
 import { buildAutoSkillsPrompt } from "./autoSkills.ts";
 import { isValidProviderModelId } from "./providerModelPolicy.ts";
 import { bytesToBase64, loadOwnerAttachments } from "./attachments.ts";
@@ -1516,7 +1517,7 @@ async function executeCapabilityRunTool(
     if (!env.AGENT_DB || !ownerId) {
       return { ok: false, result: { error: "Capability storage is unavailable for this request." } };
     }
-    return await runReadOnlyCapabilityForChat(env.AGENT_DB as unknown as CapabilityDatabase, ownerId, args);
+    return await runReadOnlyCapabilityForChat(env.AGENT_DB as unknown as CapabilityDatabase, ownerId, args, fetch, env);
   } catch (error) {
     return { ok: false, result: { error: error instanceof Error ? error.message : "Invalid capability_run arguments." } };
   }
@@ -1960,7 +1961,7 @@ async function streamFinalAnswer(
   });
 }
 
-export interface AgenticAssistantEnv extends IntegrationEnv, GithubOAuthEnv {
+export interface AgenticAssistantEnv extends IntegrationEnv, GithubOAuthEnv, InternalSkillEnv {
   AI?: WorkersAiBinding;
   BADBOY_NATIVE_MODEL?: string;
   GEMINI_API_KEY?: string;

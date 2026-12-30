@@ -30,6 +30,8 @@ export interface InternalSkillInput {
   name: string;
   type: "string" | "number" | "boolean";
   required: boolean;
+  /** Per-tool maximum character length for string inputs. */
+  maxLength?: number;
   description?: string;
 }
 
@@ -120,6 +122,7 @@ export interface InternalCapabilityInput {
   name: string;
   type: "string" | "number" | "boolean";
   required: boolean;
+  maxLength?: number;
   description?: string;
 }
 

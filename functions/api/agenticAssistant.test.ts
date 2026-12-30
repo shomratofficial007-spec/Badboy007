@@ -2225,3 +2225,89 @@ test("agentic Main Chat and Developer Mode system prompts include all 12 auto-sk
     globalThis.fetch = originalFetch;
   }
 });
+
+test("agentic capability_run forwards Worker env and fetch so configured internal providers are used", async () => {
+  const capabilityRow = {
+    capability_id: "cap-translate",
+    owner_id: "owner-a",
+    name: "Translate (Internal)",
+    source_type: "internal",
+    spec: JSON.stringify({
+      skillId: "language_translation",
+      name: "Translate (Internal)",
+      description: "Internal translation",
+      inputs: [],
+      steps: [],
+      operations: [{ id: "translate_text" }],
+    }),
+    status: "active",
+    created_at: "2026-12-20T00:00:00.000Z",
+    last_used_at: null,
+  };
+  const capabilityDb = {
+    prepare: (_sql: string) => {
+      const statement = {
+        bind(..._args: unknown[]) { return statement; },
+        all: async () => ({ results: [capabilityRow] }),
+        first: async () => capabilityRow,
+        run: async () => ({ success: true, meta: { changes: 1 } }),
+      };
+      return statement;
+    },
+  };
+  let toolResult = "";
+  let translationCalls = 0;
+  let modelCalls = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url.startsWith("https://translate.example.com/")) {
+      translationCalls += 1;
+      const body = JSON.parse(String(init?.body)) as { text: string; target_language: string };
+      return Response.json({
+        translation: "Bonjour",
+        source_language: "en",
+        target_language: body.target_language,
+      });
+    }
+    const body = JSON.parse(String(init?.body)) as {
+      stream: boolean;
+      messages: Array<{ role: string; content: unknown }>;
+    };
+    if (body.stream) return finalStream();
+    modelCalls += 1;
+    if (modelCalls === 1) {
+      return completion("", [{
+        id: "translate-1",
+        function: {
+          name: "capability_run",
+          arguments: JSON.stringify({
+            capabilityId: "cap-translate",
+            operation: "translate_text",
+            inputs: { text: "Hello", target_language: "fr" },
+          }),
+        },
+      }]);
+    }
+    toolResult = String(body.messages.filter((message) => message.role === "tool").at(-1)?.content ?? "");
+    return completion("Translation ready.");
+  };
+  try {
+    const response = await handleAgenticAssistantRequest(
+      agentRequest({ message: "Translate Hello to French", mode: "tools", enabledPlugins: ["capabilities"] }),
+      {
+        GROQ_API_KEY: "groq-key",
+        AGENT_DB: capabilityDb,
+        INTERNAL_TRANSLATION_ENDPOINT: "https://translate.example.com/v1",
+        INTERNAL_TRANSLATION_TOKEN: "test-placeholder-token",
+      } as never,
+      "owner-a",
+    );
+    assert.equal(response.status, 200);
+    await response.text();
+    assert.equal(translationCalls, 1, "configured translation adapter must be called from server chat");
+    assert.match(toolResult, /Bonjour/);
+    assert.match(toolResult, /configured/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

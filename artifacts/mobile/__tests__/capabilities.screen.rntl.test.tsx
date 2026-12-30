@@ -1,4 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import * as DocumentPicker from 'expo-document-picker';
+import * as FileSystem from 'expo-file-system/legacy';
 import React from 'react';
 
 import CapabilitiesScreen from '@/app/(tabs)/capabilities';
@@ -17,6 +19,30 @@ jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 
+jest.mock('expo-document-picker', () => ({
+  getDocumentAsync: jest.fn(async () => ({ canceled: true, assets: null })),
+}));
+
+jest.mock('expo-file-system/legacy', () => ({
+  documentDirectory: 'file:///docs/',
+  EncodingType: { UTF8: 'utf8', Base64: 'base64' },
+  getInfoAsync: jest.fn(async () => ({ exists: false, isDirectory: false })),
+  readAsStringAsync: jest.fn(async () => ''),
+  writeAsStringAsync: jest.fn(async () => {}),
+  readDirectoryAsync: jest.fn(async () => []),
+  makeDirectoryAsync: jest.fn(async () => {}),
+  deleteAsync: jest.fn(async () => {}),
+}));
+
+jest.mock('react-native-webview', () => {
+  const ReactModule = require('react');
+  const { View } = require('react-native');
+  return {
+    WebView: (props: Record<string, unknown>) =>
+      ReactModule.createElement(View, { testID: 'mini-app-webview', ...props }),
+  };
+});
+
 jest.mock('@/lib/assistant/capabilities', () => {
   const actual = jest.requireActual('@/lib/assistant/capabilities');
   return {
@@ -28,6 +54,7 @@ jest.mock('@/lib/assistant/capabilities', () => {
       remove: jest.fn(),
       listInternalSkills: jest.fn(),
       toggleInternalSkill: jest.fn(),
+      getInternalSkillJob: jest.fn(),
     },
   };
 });
@@ -149,6 +176,89 @@ const itemsAdapter = {
     ],
   },
 };
+
+const browserCapability = {
+  ...synthesized,
+  id: 'c8',
+  name: 'Browser Control (Internal)',
+  sourceType: 'internal',
+  spec: {
+    skillId: 'browser_control',
+    requiresApproval: false,
+    operations: [
+      {
+        id: 'browser_read',
+        label: 'Read page',
+        method: 'INTERNAL',
+        target: 'internal:browser_control/browser_read',
+        requiresApproval: false,
+        sideEffecting: false,
+        inputs: [],
+      },
+    ],
+  },
+};
+const miniAppCapability = {
+  ...synthesized,
+  id: 'c9',
+  name: 'Mini Apps (Internal)',
+  sourceType: 'internal',
+  spec: {
+    skillId: 'mini_app_development',
+    requiresApproval: false,
+    operations: [
+      {
+        id: 'mini_app_run',
+        label: 'Run mini-app',
+        method: 'INTERNAL',
+        target: 'internal:mini_app_development/mini_app_run',
+        requiresApproval: false,
+        sideEffecting: false,
+        inputs: [],
+      },
+    ],
+  },
+};
+const queuedBrowserResponse = {
+  label: 'Internal (Badboy-র নিজস্ব)',
+  sourceType: 'internal',
+  outputs: [
+    {
+      tool: 'browser_read',
+      output: [
+        '<<<UNTRUSTED_DATA source="internal:browser_control/browser_read">>>',
+        '{"queued":true,"jobId":"job_abc","status":"queued","skillId":"browser_control","tool":"browser_read","note":"Device job queued."}',
+        '<<<END_UNTRUSTED_DATA>>>',
+      ].join('\n'),
+    },
+  ],
+};
+const queuedMiniAppResponse = {
+  label: 'Internal (Badboy-র নিজস্ব)',
+  sourceType: 'internal',
+  outputs: [
+    {
+      tool: 'mini_app_run',
+      output: [
+        '<<<UNTRUSTED_DATA source="internal:mini_app_development/mini_app_run">>>',
+        '{"queued":true,"jobId":"job_mini","status":"queued","skillId":"mini_app_development","tool":"mini_app_run"}',
+        '<<<END_UNTRUSTED_DATA>>>',
+      ].join('\n'),
+    },
+  ],
+};
+const completedJob = (overrides: Record<string, unknown>) => ({
+  id: 'job_abc',
+  skillId: 'browser_control',
+  tool: 'browser_read',
+  args: {},
+  status: 'completed',
+  result: null,
+  error: null,
+  createdAt: '2026-12-29T00:00:00.000Z',
+  updatedAt: '2026-12-29T00:00:01.000Z',
+  ...overrides,
+});
 
 describe('CapabilitiesScreen', () => {
   beforeEach(() => {
@@ -384,5 +494,128 @@ describe('CapabilitiesScreen', () => {
       'GitHub MCP কানেক্ট করে issues দেখো',
       { mcpEndpoint: 'https://mcp.new.example/rpc' },
     ));
+  });
+
+  it('polls a queued device job and shows the final result from the job status endpoint', async () => {
+    jest.mocked(capabilityClient.list).mockResolvedValue([browserCapability] as never);
+    jest.mocked(capabilityClient.run).mockResolvedValue(queuedBrowserResponse as never);
+    jest.mocked(capabilityClient.getInternalSkillJob)
+      .mockResolvedValueOnce(completedJob({ status: 'running' }) as never)
+      .mockResolvedValueOnce(completedJob({
+        result: JSON.stringify({ url: 'https://example.com/', text: 'Device page text', truncated: false }),
+      }) as never);
+
+    await render(<CapabilitiesScreen />);
+    await fireEvent.press(screen.getByLabelText('Run Browser Control (Internal)'));
+    await fireEvent.press(screen.getByLabelText('চালান নিশ্চিত করুন'));
+    await waitFor(() => expect(capabilityClient.run).toHaveBeenCalledWith(
+      'c8', {}, false, { operation: 'browser_read' },
+    ));
+    await waitFor(() => expect(capabilityClient.getInternalSkillJob).toHaveBeenCalledWith('job_abc'));
+    await waitFor(
+      () => expect(screen.getByText(/ডিভাইস কাজ সম্পন্ন: Browser Control \(Internal\)/)).toBeOnTheScreen(),
+      { timeout: 3000 },
+    );
+    expect(capabilityClient.getInternalSkillJob).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Device page text')).toBeOnTheScreen();
+  });
+
+  it('shows device job failure errors returned after polling', async () => {
+    jest.mocked(capabilityClient.list).mockResolvedValue([browserCapability] as never);
+    jest.mocked(capabilityClient.run).mockResolvedValue(queuedBrowserResponse as never);
+    jest.mocked(capabilityClient.getInternalSkillJob).mockResolvedValueOnce(completedJob({
+      status: 'failed',
+      error: 'Device handler crashed',
+    }) as never);
+
+    await render(<CapabilitiesScreen />);
+    await fireEvent.press(screen.getByLabelText('Run Browser Control (Internal)'));
+    await fireEvent.press(screen.getByLabelText('চালান নিশ্চিত করুন'));
+    await waitFor(() => expect(capabilityClient.getInternalSkillJob).toHaveBeenCalledWith('job_abc'));
+    await waitFor(() => expect(screen.getByText(/ডিভাইস কাজ ব্যর্থ: Browser Control \(Internal\)/)).toBeOnTheScreen());
+    expect(screen.getAllByText(/Device handler crashed/).length).toBeGreaterThan(0);
+  });
+
+  it('falls back safely when the job status client is unavailable', async () => {
+    const client = capabilityClient as unknown as { getInternalSkillJob?: unknown };
+    const original = client.getInternalSkillJob;
+    client.getInternalSkillJob = undefined;
+    try {
+      jest.mocked(capabilityClient.list).mockResolvedValue([browserCapability] as never);
+      jest.mocked(capabilityClient.run).mockResolvedValue(queuedBrowserResponse as never);
+      await render(<CapabilitiesScreen />);
+      await fireEvent.press(screen.getByLabelText('Run Browser Control (Internal)'));
+      await fireEvent.press(screen.getByLabelText('চালান নিশ্চিত করুন'));
+      await waitFor(() => expect(screen.getByText(/ডিভাইস কাজ কিউ হয়েছে: browser_read \(job_abc\)/)).toBeOnTheScreen());
+      expect(screen.getByText(/"jobId": "job_abc"/)).toBeOnTheScreen();
+    } finally {
+      client.getInternalSkillJob = original;
+    }
+  });
+
+  it('opens an in-app mini-app preview from a completed mini_app_run job with truncation notice', async () => {
+    jest.mocked(capabilityClient.list).mockResolvedValue([miniAppCapability] as never);
+    jest.mocked(capabilityClient.run).mockResolvedValue(queuedMiniAppResponse as never);
+    jest.mocked(capabilityClient.getInternalSkillJob).mockResolvedValueOnce(completedJob({
+      id: 'job_mini',
+      skillId: 'mini_app_development',
+      tool: 'mini_app_run',
+      args: { name: 'Notes' },
+      result: JSON.stringify({
+        name: 'Notes',
+        status: 'preview-ready',
+        previewPath: 'miniapps/notes/index.html',
+        previewHtml: '<h1>Preview body</h1>',
+        previewTruncated: true,
+      }),
+    }) as never);
+
+    await render(<CapabilitiesScreen />);
+    await fireEvent.press(screen.getByLabelText('Run Mini Apps (Internal)'));
+    await fireEvent.press(screen.getByLabelText('চালান নিশ্চিত করুন'));
+    await waitFor(() => expect(capabilityClient.getInternalSkillJob).toHaveBeenCalledWith('job_mini'));
+    await waitFor(() => expect(screen.getByText('মিনি-অ্যাপ প্রিভিউ: Notes')).toBeOnTheScreen());
+    expect(screen.getByText(/সংক্ষিপ্ত করা হয়েছে/)).toBeOnTheScreen();
+    const webview = screen.getByTestId('mini-app-webview');
+    expect(webview.props.source).toEqual({ html: '<h1>Preview body</h1>' });
+    expect(webview.props.onShouldStartLoadWithRequest({ url: 'about:blank' })).toBe(true);
+    expect(webview.props.onShouldStartLoadWithRequest({ url: 'https://evil.example/' })).toBe(false);
+    expect(webview.props.onShouldStartLoadWithRequest({ url: 'file:///etc/passwd' })).toBe(false);
+    await fireEvent.press(screen.getByLabelText('প্রিভিউ বন্ধ করুন'));
+    await waitFor(() => expect(screen.queryByText('মিনি-অ্যাপ প্রিভিউ: Notes')).toBeNull());
+  });
+
+  it('imports a picked document into the device sandbox and handles picker cancellation', async () => {
+    const files = new Map<string, string>([['file:///cache/hello.txt', 'hello']]);
+    const dirs = new Set(['file:///docs/', 'file:///docs/internal-skills/', 'file:///docs/internal-skills/files/']);
+    jest.mocked(FileSystem.getInfoAsync).mockImplementation(async (uri: string) => {
+      if (dirs.has(uri)) return { exists: true, isDirectory: true } as never;
+      if (files.has(uri)) return { exists: true, isDirectory: false, size: files.get(uri)!.length } as never;
+      return { exists: false, isDirectory: false } as never;
+    });
+    jest.mocked(FileSystem.readAsStringAsync).mockImplementation(async (uri: string) => files.get(uri) ?? '');
+    jest.mocked(FileSystem.writeAsStringAsync).mockImplementation(async (uri: string, contents: string) => {
+      files.set(uri, contents);
+    });
+    jest.mocked(FileSystem.makeDirectoryAsync).mockImplementation(async (uri: string) => {
+      dirs.add(uri);
+    });
+    jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({
+      canceled: false,
+      assets: [{ uri: 'file:///cache/hello.txt', name: 'hello.txt', size: 5, mimeType: 'text/plain' }],
+    } as never);
+
+    await render(<CapabilitiesScreen />);
+    await fireEvent.press(screen.getByLabelText('ডিভাইস ফাইল ইমপোর্ট'));
+    await waitFor(() => expect(screen.getByText(/ডিভাইস ফাইলে ইমপোর্ট হয়েছে: imports\/hello\.txt \(5 বাইট\)/)).toBeOnTheScreen());
+    expect(DocumentPicker.getDocumentAsync).toHaveBeenCalledWith({
+      multiple: false,
+      copyToCacheDirectory: true,
+    });
+    expect(files.get('file:///docs/internal-skills/files/imports/hello.txt')).toBe('hello');
+
+    jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: true, assets: null } as never);
+    await fireEvent.press(screen.getByLabelText('ডিভাইস ফাইল ইমপোর্ট'));
+    await waitFor(() => expect(screen.getByText('ডকুমেন্ট নির্বাচন বাতিল হয়েছে।')).toBeOnTheScreen());
   });
 });

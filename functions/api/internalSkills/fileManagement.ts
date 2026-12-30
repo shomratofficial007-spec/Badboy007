@@ -10,12 +10,17 @@
  * Connected-MCP/devtools capability only.
  */
 import { dispatchDeviceTool } from "./bridge.ts";
+import { WORKSPACE_FILE_MAX_CHARS } from "./limits.ts";
 import { optionalNumber, optionalString, requireString } from "./validation.ts";
 import type { InternalSkillContext, InternalSkillDatabase, InternalSkillDefinition } from "./types.ts";
 
-const MAX_WORKSPACE_FILE_CHARS = 200_000;
+const MAX_WORKSPACE_FILE_CHARS = WORKSPACE_FILE_MAX_CHARS;
 const MAX_WORKSPACE_FILES = 500;
 const MAX_MATCHES = 100;
+const DEFAULT_READ_LIMIT = 12_000;
+// wrapUntrusted clips at 20,000 chars including its framing lines; keep the
+// JSON page safely below that even when every character is JSON-escaped.
+const MAX_READ_RESPONSE_JSON_CHARS = 18_000;
 
 function requireWorkspace(context: InternalSkillContext): { db: InternalSkillDatabase; ownerId: string } {
   if (!context.db || !context.ownerId) {
@@ -197,7 +202,7 @@ export const fileManagementSkill: InternalSkillDefinition = {
       label: "List workspace files",
       description: "List files in the Worker virtual workspace, optionally under a path prefix.",
       sideEffecting: false,
-      inputs: [{ name: "prefix", type: "string", required: false, description: "Optional path prefix" }],
+      inputs: [{ name: "prefix", type: "string", required: false, maxLength: 200, description: "Optional path prefix" }],
       async execute(inputs, context) {
         const prefix = optionalWorkspacePrefix(inputs);
         const files = await listWorkspace(context, prefix);
@@ -208,13 +213,49 @@ export const fileManagementSkill: InternalSkillDefinition = {
     {
       name: "read",
       label: "Read workspace file",
-      description: "Read a UTF-8 text file from the Worker virtual workspace.",
+      description: "Read a UTF-8 text file from the Worker virtual workspace with offset/limit pagination.",
       sideEffecting: false,
-      inputs: [{ name: "path", type: "string", required: true, description: "Workspace file path" }],
+      inputs: [
+        { name: "path", type: "string", required: true, maxLength: 240, description: "Workspace file path" },
+        { name: "offset", type: "number", required: false, description: "0-based character offset (default 0)" },
+        { name: "limit", type: "number", required: false, description: `Characters to return (default ${DEFAULT_READ_LIMIT}, max ${MAX_WORKSPACE_FILE_CHARS})` },
+      ],
       async execute(inputs, context) {
         const path = normalizeWorkspacePath(requireString(inputs, "path", { maxLength: 240 }));
+        const offset = optionalNumber(inputs, "offset", { integer: true, min: 0, max: MAX_WORKSPACE_FILE_CHARS }) ?? 0;
+        const limit = optionalNumber(inputs, "limit", { integer: true, min: 1, max: MAX_WORKSPACE_FILE_CHARS }) ?? DEFAULT_READ_LIMIT;
         const row = await readWorkspaceFile(context, path);
-        return { output: row.content, source: `internal:file_management/read:${path}`, raw: row };
+        const totalChars = row.content.length;
+        const start = Math.min(offset, totalChars);
+        const availableEnd = Math.min(totalChars, start + limit);
+        const buildPage = (end: number) => {
+          const content = end > start ? row.content.slice(start, end) : "";
+          const truncated = end < totalChars;
+          const page = {
+            path,
+            content,
+            offset,
+            limit,
+            totalChars,
+            truncated,
+            nextOffset: truncated ? end : null,
+          };
+          return page;
+        };
+        let end = availableEnd;
+        let page = buildPage(end);
+        if (JSON.stringify(page).length > MAX_READ_RESPONSE_JSON_CHARS) {
+          let low = start;
+          let high = availableEnd;
+          while (low < high) {
+            const mid = Math.ceil((low + high) / 2);
+            if (JSON.stringify(buildPage(mid)).length <= MAX_READ_RESPONSE_JSON_CHARS) low = mid;
+            else high = mid - 1;
+          }
+          end = low;
+          page = buildPage(end);
+        }
+        return { output: JSON.stringify(page), source: `internal:file_management/read:${path}`, raw: page };
       },
     },
     {
@@ -223,8 +264,8 @@ export const fileManagementSkill: InternalSkillDefinition = {
       description: "Create or overwrite a text file in the Worker virtual workspace.",
       sideEffecting: true,
       inputs: [
-        { name: "path", type: "string", required: true, description: "Workspace file path" },
-        { name: "content", type: "string", required: true, description: "UTF-8 file content" },
+        { name: "path", type: "string", required: true, maxLength: 240, description: "Workspace file path" },
+        { name: "content", type: "string", required: true, maxLength: MAX_WORKSPACE_FILE_CHARS, description: `UTF-8 file content (max ${MAX_WORKSPACE_FILE_CHARS} chars)` },
       ],
       async execute(inputs, context) {
         const path = normalizeWorkspacePath(requireString(inputs, "path", { maxLength: 240 }));
@@ -240,9 +281,9 @@ export const fileManagementSkill: InternalSkillDefinition = {
       description: "Replace matching text in an existing workspace file.",
       sideEffecting: true,
       inputs: [
-        { name: "path", type: "string", required: true, description: "Workspace file path" },
-        { name: "find", type: "string", required: true, description: "Exact text to replace" },
-        { name: "replace", type: "string", required: true, description: "Replacement text" },
+        { name: "path", type: "string", required: true, maxLength: 240, description: "Workspace file path" },
+        { name: "find", type: "string", required: true, maxLength: 16_000, description: "Exact text to replace" },
+        { name: "replace", type: "string", required: true, maxLength: 16_000, description: "Replacement text" },
       ],
       async execute(inputs, context) {
         const path = normalizeWorkspacePath(requireString(inputs, "path", { maxLength: 240 }));
@@ -259,8 +300,8 @@ export const fileManagementSkill: InternalSkillDefinition = {
       description: "Regex search across workspace files; returns bounded matches.",
       sideEffecting: false,
       inputs: [
-        { name: "pattern", type: "string", required: true, description: "Regular expression (max 200 chars)" },
-        { name: "prefix", type: "string", required: false, description: "Optional path prefix" },
+        { name: "pattern", type: "string", required: true, maxLength: 200, description: "Regular expression (max 200 chars)" },
+        { name: "prefix", type: "string", required: false, maxLength: 200, description: "Optional path prefix" },
       ],
       async execute(inputs, context) {
         const pattern = requireString(inputs, "pattern", { maxLength: 200 });
@@ -277,8 +318,8 @@ export const fileManagementSkill: InternalSkillDefinition = {
       description: "Match workspace file paths by glob pattern (*, **, ?).",
       sideEffecting: false,
       inputs: [
-        { name: "pattern", type: "string", required: true, description: "Glob pattern" },
-        { name: "prefix", type: "string", required: false, description: "Optional path prefix" },
+        { name: "pattern", type: "string", required: true, maxLength: 200, description: "Glob pattern" },
+        { name: "prefix", type: "string", required: false, maxLength: 200, description: "Optional path prefix" },
       ],
       async execute(inputs, context) {
         const pattern = requireString(inputs, "pattern", { maxLength: 200 });
@@ -295,7 +336,7 @@ export const fileManagementSkill: InternalSkillDefinition = {
       label: "List device sandbox files",
       description: "Queue a sandboxed file listing on the Badboy device.",
       sideEffecting: false,
-      inputs: [{ name: "path", type: "string", required: false, description: "Optional relative sandbox directory" }],
+      inputs: [{ name: "path", type: "string", required: false, maxLength: 240, description: "Optional relative sandbox directory" }],
       async execute(inputs, context) {
         const raw = optionalString(inputs, "path", { maxLength: 240 }) ?? "";
         const path = validateDevicePath(raw, true);
@@ -309,7 +350,7 @@ export const fileManagementSkill: InternalSkillDefinition = {
       description: "Queue reading a UTF-8 file from the Badboy device sandbox.",
       sideEffecting: false,
       inputs: [
-        { name: "path", type: "string", required: true, description: "Relative sandbox file path" },
+        { name: "path", type: "string", required: true, maxLength: 240, description: "Relative sandbox file path" },
         { name: "max_chars", type: "number", required: false, description: "1-100000 characters (default 20000)" },
       ],
       async execute(inputs, context) {

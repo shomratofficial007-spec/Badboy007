@@ -8,6 +8,10 @@ import { sandboxUri, slugifyName, type SandboxFs } from './sandbox';
 
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 _-]{0,59}$/;
 const MAX_HTML_CHARS = 40_000;
+// Device results are capped at 60,000 chars in the mobile poller and 70,000
+// chars in the Worker bridge. Keep the complete run payload safely below both
+// so the in-app preview HTML is never cut into invalid JSON in transit.
+const MAX_PREVIEW_RESULT_CHARS = 58_000;
 const SIGNING_KEY_SECURE_STORE = 'badboy-mini-app-signing-key-v1';
 
 export interface MiniAppDependencies {
@@ -107,21 +111,35 @@ export function validateMiniAppHtml(html: string): MiniAppValidation {
   return { valid: errors.length === 0, errors, warnings };
 }
 
-function randomHex(length: number): string {
-  const cryptoObj = (globalThis as { crypto?: { getRandomValues?: (array: Uint8Array) => Uint8Array } }).crypto;
-  if (!cryptoObj?.getRandomValues) {
-    throw new Error('Secure random generation is unavailable on this device; cannot create a mini-app signing key.');
+function assertRandomBytes(bytes: unknown, length: number): Uint8Array {
+  if (!bytes || typeof (bytes as Uint8Array).length !== 'number' || (bytes as Uint8Array).length !== length) {
+    throw new Error('Secure random generation returned an invalid byte length.');
   }
-  const bytes = new Uint8Array(length);
-  cryptoObj.getRandomValues(bytes);
-  return toHex(bytes);
+  return bytes as Uint8Array;
 }
 
-async function defaultSigningKey(): Promise<string> {
-  const SecureStore = await import('expo-secure-store');
+async function randomHex(length: number, randomBytes?: (length: number) => Uint8Array): Promise<string> {
+  if (randomBytes) return toHex(assertRandomBytes(randomBytes(length), length));
+  let Crypto: typeof import('expo-crypto');
+  try {
+    Crypto = require('expo-crypto') as typeof import('expo-crypto');
+  } catch {
+    throw new Error('Secure random generation is unavailable on this device; cannot create a mini-app signing key.');
+  }
+  if (typeof Crypto.getRandomBytesAsync !== 'function') {
+    throw new Error('Secure random generation is unavailable on this device; cannot create a mini-app signing key.');
+  }
+  // getRandomBytesAsync always uses the native CSPRNG; getRandomBytes can fall
+  // back to Math.random in development builds, so it must never be used here.
+  const bytes = await Crypto.getRandomBytesAsync(length);
+  return toHex(assertRandomBytes(bytes, length));
+}
+
+async function defaultSigningKey(deps: MiniAppDependencies): Promise<string> {
+  const SecureStore = require('expo-secure-store') as typeof import('expo-secure-store');
   const existing = await SecureStore.getItemAsync(SIGNING_KEY_SECURE_STORE);
   if (existing && existing.length >= 32) return existing;
-  const created = randomHex(32);
+  const created = await randomHex(32, deps.randomBytes);
   await SecureStore.setItemAsync(SIGNING_KEY_SECURE_STORE, created);
   return created;
 }
@@ -139,6 +157,9 @@ async function requireApp(deps: MiniAppDependencies, name: string) {
   const uris = appUris(deps.fs, name);
   const manifest = await readJson<MiniAppManifest>(deps.fs, uris.manifest);
   if (!manifest) throw new Error(`Mini-app not found: ${name}`);
+  if (manifest.name !== name) {
+    throw new Error(`Mini-app manifest name "${manifest.name}" does not match requested name "${name}".`);
+  }
   const html = await deps.fs.readText(uris.html);
   return { uris, manifest, html };
 }
@@ -149,6 +170,11 @@ export async function miniAppCreate(args: Record<string, unknown>, deps: MiniApp
   const provided = optString(args.html, MAX_HTML_CHARS);
   const uris = appUris(deps.fs, name);
   const existing = await readJson<MiniAppManifest>(deps.fs, uris.manifest);
+  // Slugs collapse spaces/underscores/hyphens into one folder. Never let a
+  // different app name overwrite another app's HTML, manifest or signature.
+  if (existing && existing.name !== name) {
+    throw new Error(`Mini-app folder "${uris.slug}" already belongs to "${existing.name}"; choose a distinct name.`);
+  }
   const now = (deps.now?.() ?? new Date()).toISOString();
   const html = provided ?? (existing ? await deps.fs.readText(uris.html) : defaultHtml(name, description));
   const validation = validateMiniAppHtml(html);
@@ -209,14 +235,31 @@ export async function miniAppRun(args: Record<string, unknown>, deps: MiniAppDep
   const validation = validateMiniAppHtml(html);
   if (!validation.valid) throw new Error(validation.errors.join(' '));
   const signature = await readJson<MiniAppSignature>(deps.fs, uris.signature);
-  return JSON.stringify({
+  const base = {
     name,
     status: signature ? 'preview-ready' : 'preview-ready-unsigned',
     previewPath: `miniapps/${uris.slug}/index.html`,
     manifest,
     signed: Boolean(signature),
     note: 'Local sandbox HTML entry is ready for Badboy in-app preview; no Android package was installed.',
+  };
+  const serializePreview = (htmlText: string) => JSON.stringify({
+    ...base,
+    previewHtml: htmlText,
+    previewTruncated: htmlText.length < html.length,
   });
+  let output = serializePreview(html);
+  if (output.length > MAX_PREVIEW_RESULT_CHARS) {
+    let low = 0;
+    let high = html.length;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (serializePreview(html.slice(0, mid)).length <= MAX_PREVIEW_RESULT_CHARS) low = mid;
+      else high = mid - 1;
+    }
+    output = serializePreview(html.slice(0, low));
+  }
+  return output;
 }
 
 export async function miniAppSign(args: Record<string, unknown>, deps: MiniAppDependencies): Promise<string> {
@@ -225,7 +268,7 @@ export async function miniAppSign(args: Record<string, unknown>, deps: MiniAppDe
   const validation = validateMiniAppHtml(html);
   if (!validation.valid) throw new Error(validation.errors.join(' '));
   const digest = sha256Hex(JSON.stringify({ manifest, html }));
-  const key = deps.getSigningKey ? await deps.getSigningKey() : await defaultSigningKey();
+  const key = deps.getSigningKey ? await deps.getSigningKey() : await defaultSigningKey(deps);
   const signatureValue = hmacSha256Hex(key, digest);
   const signature: MiniAppSignature = {
     algorithm: 'HMAC-SHA256',
@@ -252,7 +295,7 @@ export async function miniAppInstall(args: Record<string, unknown>, deps: MiniAp
   if (!signature) throw new Error('Mini-app must be signed before installation.');
   const digest = sha256Hex(JSON.stringify({ manifest, html }));
   if (signature.digest !== digest) throw new Error('Mini-app changed after signing; sign it again.');
-  const key = deps.getSigningKey ? await deps.getSigningKey() : await defaultSigningKey();
+  const key = deps.getSigningKey ? await deps.getSigningKey() : await defaultSigningKey(deps);
   const expected = hmacSha256Hex(key, digest);
   if (expected !== signature.signature) throw new Error('Mini-app signature is invalid for this device.');
   const registry = (await readJson<Record<string, { name: string; slug: string; digest: string; installedAt: string }>>(

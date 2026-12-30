@@ -7,6 +7,10 @@
  * authenticated app polls `/api/internal-skills/jobs/next`, executes the
  * matching device handler locally, and posts the bounded result back.
  */
+import {
+  INTERNAL_JOB_MAX_ARGS_CHARS,
+  INTERNAL_JOB_MAX_RESULT_CHARS,
+} from "./limits.ts";
 import type {
   InternalDeviceDispatchResult,
   InternalSkillContext,
@@ -14,8 +18,7 @@ import type {
   InternalSkillId,
 } from "./types.ts";
 
-export const INTERNAL_JOB_MAX_ARGS_CHARS = 16_384;
-export const INTERNAL_JOB_MAX_RESULT_CHARS = 70_000;
+export { INTERNAL_JOB_MAX_ARGS_CHARS, INTERNAL_JOB_MAX_RESULT_CHARS };
 
 export type InternalJobStatus = "queued" | "running" | "completed" | "failed";
 
@@ -60,6 +63,27 @@ function parseArgs(raw: string): Record<string, unknown> {
   return {};
 }
 
+const REDACTED_ARG_VALUE = "[REDACTED]";
+
+function isSensitiveArgTool(skillId: string, toolName: string): boolean {
+  return skillId === "browser_control" && toolName === "browser_fill";
+}
+
+/** Browser form fills may contain passwords; never retain or expose their text. */
+function redactArgs(skillId: string, toolName: string, args: Record<string, unknown>): Record<string, unknown> {
+  if (!isSensitiveArgTool(skillId, toolName)) return args;
+  const copy = { ...args };
+  if (typeof copy.text === "string") copy.text = REDACTED_ARG_VALUE;
+  return copy;
+}
+
+function scrubSensitiveText(value: string | null, args: Record<string, unknown>): string | null {
+  if (value === null) return null;
+  const secret = args.text;
+  if (typeof secret !== "string" || secret.length === 0 || secret === REDACTED_ARG_VALUE) return value;
+  return value.split(secret).join(REDACTED_ARG_VALUE);
+}
+
 export async function enqueueInternalSkillJob(
   db: InternalSkillDatabase,
   ownerId: string,
@@ -100,7 +124,7 @@ export async function getInternalSkillJob(
     id: row.job_id,
     skillId: row.skill_id as InternalSkillId,
     tool: row.tool_name,
-    args: parseArgs(row.args),
+    args: redactArgs(row.skill_id, row.tool_name, parseArgs(row.args)),
     status: row.status,
     result: row.result,
     error: row.error,
@@ -154,30 +178,38 @@ export async function completeInternalSkillJob(
   input: InternalJobResultInput,
 ): Promise<{ id: string; status: InternalJobStatus }> {
   if (!hasOwner(ownerId)) throw new Error("Verified owner identity is required.");
-  const existing = await getInternalSkillJob(db, ownerId, jobId);
-  if (!existing) {
+  const row = await db.prepare(
+    `SELECT job_id, owner_id, skill_id, tool_name, args, status, result, error, created_at, updated_at
+     FROM internal_skill_jobs WHERE job_id = ? AND owner_id = ? LIMIT 1`,
+  ).bind(jobId, ownerId).first<InternalSkillJobRow>();
+  if (!row) {
     const error = new Error("Internal skill job not found.");
     (error as Error & { code?: string }).code = "NOT_FOUND";
     throw error;
   }
-  if (existing.status === "completed" || existing.status === "failed") {
+  if (row.status === "completed" || row.status === "failed") {
     const error = new Error("Internal skill job already finished.");
-    (error as Error & { status?: string }).status = existing.status;
+    (error as Error & { status?: string }).status = row.status;
     throw error;
   }
+  const rawArgs = parseArgs(row.args);
   const status: InternalJobStatus = input.ok ? "completed" : "failed";
   const output = input.ok && typeof input.output === "string"
-    ? input.output.slice(0, INTERNAL_JOB_MAX_RESULT_CHARS)
+    ? scrubSensitiveText(input.output.slice(0, INTERNAL_JOB_MAX_RESULT_CHARS), rawArgs)
     : null;
   const errorText = !input.ok
-    ? (typeof input.error === "string" && input.error.trim() ? input.error.trim().slice(0, 2_000) : "Device handler failed.")
+    ? scrubSensitiveText(
+        typeof input.error === "string" && input.error.trim() ? input.error.trim().slice(0, 2_000) : "Device handler failed.",
+        rawArgs,
+      )
     : null;
+  const storedArgs = JSON.stringify(redactArgs(row.skill_id, row.tool_name, rawArgs));
   const now = new Date().toISOString();
   const updated = await db.prepare(
     `UPDATE internal_skill_jobs
-     SET status = ?, result = ?, error = ?, updated_at = ?
+     SET status = ?, result = ?, error = ?, args = ?, updated_at = ?
      WHERE job_id = ? AND owner_id = ?`,
-  ).bind(status, output, errorText, now, jobId, ownerId).run();
+  ).bind(status, output, errorText, storedArgs, now, jobId, ownerId).run();
   if (!updated.success) throw new Error("Internal skill job result could not be stored.");
   return { id: jobId, status };
 }

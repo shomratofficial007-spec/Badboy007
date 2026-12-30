@@ -36,7 +36,7 @@ export const browserControlSkill: InternalSkillDefinition = {
       label: "Open page",
       description: "Open a public https URL in the in-app browser.",
       sideEffecting: true,
-      inputs: [{ name: "url", type: "string", required: true, description: "Public https URL" }],
+      inputs: [{ name: "url", type: "string", required: true, maxLength: 2000, description: "Public https URL" }],
       async execute(inputs, context) {
         const rawUrl = requireString(inputs, "url", { maxLength: 2000 });
         const safe = assertSafeOutboundUrl(rawUrl);
@@ -61,7 +61,7 @@ export const browserControlSkill: InternalSkillDefinition = {
       label: "Click element",
       description: "Click an element in the in-app browser page by CSS selector.",
       sideEffecting: true,
-      inputs: [{ name: "selector", type: "string", required: true, description: "CSS selector" }],
+      inputs: [{ name: "selector", type: "string", required: true, maxLength: 300, description: "CSS selector" }],
       async execute(inputs, context) {
         const selector = validateSelector(requireString(inputs, "selector", { maxLength: 300 }));
         const result = await dispatchDeviceTool(context, "browser_control", "browser_click", { selector });
@@ -74,8 +74,8 @@ export const browserControlSkill: InternalSkillDefinition = {
       description: "Set the value of a form field in the in-app browser page.",
       sideEffecting: true,
       inputs: [
-        { name: "selector", type: "string", required: true, description: "CSS selector" },
-        { name: "text", type: "string", required: true, description: "Text value" },
+        { name: "selector", type: "string", required: true, maxLength: 300, description: "CSS selector" },
+        { name: "text", type: "string", required: true, maxLength: 2000, description: "Text value" },
       ],
       async execute(inputs, context) {
         const selector = validateSelector(requireString(inputs, "selector", { maxLength: 300 }));

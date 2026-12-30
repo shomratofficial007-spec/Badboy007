@@ -41,6 +41,70 @@ test("internal skill discovery and toggle call the owner-scoped endpoints", asyn
   ]);
 });
 
+test("internal skill job status client reads owner-scoped queued job results and rejects invalid ids", async () => {
+  const calls: { path: string; method: string; body?: Record<string, unknown> }[] = [];
+  let response: unknown = {
+    job: {
+      id: "job_123",
+      skillId: "browser_control",
+      tool: "browser_read",
+      args: {},
+      status: "completed",
+      result: "page text",
+      error: null,
+      createdAt: "2026-12-29T00:00:00.000Z",
+      updatedAt: "2026-12-29T00:00:01.000Z",
+    },
+  };
+  const client = createCapabilityClient(async (path: string, method: "GET" | "POST" | "DELETE", body?: Record<string, unknown>) => {
+    calls.push({ path, method, body });
+    return response;
+  });
+  const job = await client.getInternalSkillJob("job_123");
+  assert.equal(job.status, "completed");
+  assert.equal(job.result, "page text");
+  assert.deepEqual(calls, [{ path: "/internal-skills/jobs/job_123", method: "GET", body: undefined }]);
+  await assert.rejects(() => client.getInternalSkillJob("../other"), /job id is invalid/);
+  response = { job: null };
+  await assert.rejects(() => client.getInternalSkillJob("job_123"), /status response is invalid/);
+});
+
+test("buildCapabilityInputs enforces per-tool string maxLength metadata", () => {
+  const capability: CapabilityRecord = {
+    id: "c8",
+    name: "Mini Apps (Internal)",
+    sourceType: "internal",
+    label: "Internal (Badboy-র নিজস্ব)",
+    status: "active",
+    createdAt: "",
+    lastUsedAt: null,
+    spec: {
+      skillId: "mini_app_development",
+      operations: [
+        {
+          id: "mini_app_create",
+          label: "Create mini-app",
+          method: "INTERNAL",
+          target: "internal:mini_app_development/mini_app_create",
+          requiresApproval: false,
+          sideEffecting: false,
+          inputs: [
+            { name: "name", type: "string", required: true, maxLength: 60 },
+            { name: "html", type: "string", required: false, maxLength: 40_000 },
+          ],
+        },
+      ],
+    },
+  };
+  assert.deepEqual(buildCapabilityInputs(capability, { name: "Notes", html: "<h1>ok</h1>" }, "mini_app_create"), {
+    name: "Notes", html: "<h1>ok</h1>",
+  });
+  assert.throws(
+    () => buildCapabilityInputs(capability, { name: "Notes", html: "x".repeat(40_001) }, "mini_app_create"),
+    /html সর্বোচ্চ 40000 অক্ষরের/,
+  );
+});
+
 test("internal capability approval follows the server-computed operation flags", () => {
   const internal: CapabilityRecord = {
     id: "i1",

@@ -7,7 +7,7 @@ import { looksLikeInjection, wrapUntrusted } from "../capabilityFraming.ts";
 import { enqueueInternalSkillJob } from "./bridge.ts";
 import { getInternalSkill, INTERNAL_SKILLS, isInternalSkillId, toInternalSkillSummary } from "./registry.ts";
 import { listInternalSkillEnabledMap } from "./settings.ts";
-import { validateToolInputs } from "./validation.ts";
+import { MAX_STRING_INPUT, validateToolInputs } from "./validation.ts";
 import type {
   InternalCapabilityInput,
   InternalCapabilityOperation,
@@ -38,6 +38,7 @@ function toCapabilityInput(input: InternalSkillToolDefinition["inputs"][number])
     name: input.name,
     type: input.type,
     required: input.required,
+    ...(input.type === "string" ? { maxLength: input.maxLength ?? MAX_STRING_INPUT } : {}),
     ...(input.description ? { description: input.description } : {}),
   };
 }
@@ -96,6 +97,7 @@ function validateInternalInputList(raw: unknown, expected: InternalSkillToolDefi
       name: expectedInput.name,
       type: expectedInput.type,
       required: expectedInput.required,
+      ...(expectedInput.type === "string" ? { maxLength: expectedInput.maxLength ?? MAX_STRING_INPUT } : {}),
       ...(expectedInput.description ? { description: expectedInput.description } : {}),
     });
   }

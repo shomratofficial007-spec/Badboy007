@@ -30,6 +30,10 @@ import {
 import { buildInternalCapabilitySpec } from "./internalSkills/service.ts";
 import { findInternalSkillByProvider } from "./internalSkills/registry.ts";
 import type { InternalSkillEnv } from "./internalSkills/types.ts";
+import {
+  CAPABILITY_CHAT_ARGS_MAX_BYTES,
+  CAPABILITY_HTTP_MAX_BODY_BYTES,
+} from "./internalSkills/limits.ts";
 
 export type SourceType = "internal" | "connected" | "adapter" | "synthesized";
 export const SOURCE_LABELS: Record<SourceType, string> = {
@@ -1241,8 +1245,8 @@ async function readJsonBody(request: Request): Promise<Record<string, unknown> |
     return json({ code: "UNSUPPORTED_MEDIA_TYPE", error: "Content-Type must be application/json." }, 415);
   }
   const raw = await request.text();
-  if (new TextEncoder().encode(raw).byteLength > 32 * 1024) {
-    return json({ code: "REQUEST_TOO_LARGE", error: "Request body exceeds 32 KiB." }, 413);
+  if (new TextEncoder().encode(raw).byteLength > CAPABILITY_HTTP_MAX_BODY_BYTES) {
+    return json({ code: "REQUEST_TOO_LARGE", error: "Request body exceeds the allowed capability input size." }, 413);
   }
   let value: unknown;
   try { value = JSON.parse(raw); } catch { return json({ code: "INVALID_JSON", error: "Request body must be valid JSON." }, 400); }
@@ -1432,7 +1436,7 @@ export async function handleCapabilityRequest(
 
 /** Max raw capability output exposed to the chat tool loop in one call. */
 export const CAPABILITY_CHAT_OUTPUT_LIMIT = 8_000;
-const CAPABILITY_CHAT_ARGS_LIMIT = 16_384;
+const CAPABILITY_CHAT_ARGS_LIMIT = CAPABILITY_CHAT_ARGS_MAX_BYTES;
 
 /** Max serialized size of one `capability_list` tool result (agentic tool limit). */
 export const CAPABILITY_CHAT_RESULT_LIMIT = 4_000;
@@ -1725,7 +1729,7 @@ export async function runReadOnlyCapabilityForChat(
     return { ok: false, result: { error: "inputs must be a JSON object." } };
   }
   if (new TextEncoder().encode(JSON.stringify(rawInputs)).byteLength > CAPABILITY_CHAT_ARGS_LIMIT) {
-    return { ok: false, result: { error: "inputs must be 16 KB or smaller." } };
+    return { ok: false, result: { error: "inputs exceed the allowed capability input size." } };
   }
   const inputs = rawInputs as Record<string, unknown>;
 

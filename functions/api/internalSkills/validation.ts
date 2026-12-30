@@ -1,6 +1,7 @@
+import { DEFAULT_STRING_INPUT_MAX_CHARS } from "./limits.ts";
 import type { InternalSkillInput, InternalSkillToolDefinition } from "./types.ts";
 
-const MAX_STRING_INPUT = 16_000;
+export const MAX_STRING_INPUT = DEFAULT_STRING_INPUT_MAX_CHARS;
 const MAX_INPUT_KEYS = 16;
 
 export function assertMaxInputKeys(inputs: Record<string, unknown>): void {
@@ -36,8 +37,9 @@ export function validateToolInputs(
 function validateValue(input: InternalSkillInput, value: unknown): void {
   if (input.type === "string") {
     if (typeof value !== "string") throw new Error(`Input ${input.name} must be a string.`);
-    if (value.length > MAX_STRING_INPUT) {
-      throw new Error(`Input ${input.name} must be ${MAX_STRING_INPUT} characters or fewer.`);
+    const limit = input.maxLength ?? MAX_STRING_INPUT;
+    if (value.length > limit) {
+      throw new Error(`Input ${input.name} must be ${limit} characters or fewer.`);
     }
     return;
   }

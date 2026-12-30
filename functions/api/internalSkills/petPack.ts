@@ -56,10 +56,10 @@ export const petPackSkill: InternalSkillDefinition = {
       description: "Generate a deterministic pixel-art asset (svg, png or gif) from a text grid.",
       sideEffecting: true,
       inputs: [
-        { name: "name", type: "string", required: true, description: "Pet pack name" },
-        { name: "grid", type: "string", required: true, description: "Pixel grid rows using #, ., or palette letters" },
-        { name: "format", type: "string", required: false, description: "svg, png or gif (default svg)" },
-        { name: "palette", type: "string", required: false, description: "Comma-separated #RRGGBB colors" },
+        { name: "name", type: "string", required: true, maxLength: 40, description: "Pet pack name" },
+        { name: "grid", type: "string", required: true, maxLength: 4096, description: "Pixel grid rows using #, ., or palette letters" },
+        { name: "format", type: "string", required: false, maxLength: 8, description: "svg, png or gif (default svg)" },
+        { name: "palette", type: "string", required: false, maxLength: 200, description: "Comma-separated #RRGGBB colors" },
       ],
       async execute(inputs, context) {
         const name = petName(inputs);
@@ -81,7 +81,7 @@ export const petPackSkill: InternalSkillDefinition = {
       label: "Select pet pack",
       description: "Select a previously generated local pet pack as active.",
       sideEffecting: true,
-      inputs: [{ name: "name", type: "string", required: true, description: "Pet pack name" }],
+      inputs: [{ name: "name", type: "string", required: true, maxLength: 40, description: "Pet pack name" }],
       async execute(inputs, context) {
         const name = petName(inputs);
         const result = await dispatchDeviceTool(context, "pet_pack", "pet_set_pack", { name });

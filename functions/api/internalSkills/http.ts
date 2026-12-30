@@ -2,6 +2,7 @@
  * Authenticated HTTP routes for the internal skills device bridge and status.
  */
 import { claimNextInternalSkillJob, completeInternalSkillJob, getInternalSkillJob } from "./bridge.ts";
+import { INTERNAL_HTTP_MAX_BODY_CHARS } from "./limits.ts";
 import { getInternalSkill } from "./registry.ts";
 import { listInternalSkillViews, getInternalSkillView } from "./service.ts";
 import { setInternalSkillEnabled } from "./settings.ts";
@@ -25,7 +26,7 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
-async function readJsonBody(request: Request, maxChars = 160_000): Promise<Record<string, unknown> | Response> {
+async function readJsonBody(request: Request, maxChars = INTERNAL_HTTP_MAX_BODY_CHARS): Promise<Record<string, unknown> | Response> {
   const contentType = (request.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
   if (contentType !== "application/json") return json({ code: "UNSUPPORTED_MEDIA_TYPE", error: "Content-Type must be application/json." }, 415);
   const text = await request.text();

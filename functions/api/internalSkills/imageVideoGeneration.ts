@@ -66,8 +66,8 @@ export const imageVideoGenerationSkill: InternalSkillDefinition = {
       sideEffecting: true,
       requiresApproval: true,
       inputs: [
-        { name: "prompt", type: "string", required: true, description: "Image prompt (max 2,000 chars)" },
-        { name: "aspect", type: "string", required: false, description: "Aspect ratio like 1:1 or 16:9" },
+        { name: "prompt", type: "string", required: true, maxLength: 2_000, description: "Image prompt (max 2,000 chars)" },
+        { name: "aspect", type: "string", required: false, maxLength: 12, description: "Aspect ratio like 1:1 or 16:9" },
       ],
       async execute(inputs, context) {
         const prompt = requireString(inputs, "prompt", { maxLength: 2_000 });
@@ -82,7 +82,7 @@ export const imageVideoGenerationSkill: InternalSkillDefinition = {
       sideEffecting: true,
       requiresApproval: true,
       inputs: [
-        { name: "prompt", type: "string", required: true, description: "Video prompt (max 2,000 chars)" },
+        { name: "prompt", type: "string", required: true, maxLength: 2_000, description: "Video prompt (max 2,000 chars)" },
         { name: "duration_seconds", type: "number", required: false, description: "Clip length 1-30 seconds" },
       ],
       async execute(inputs, context) {

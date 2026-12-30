@@ -35,11 +35,17 @@ import {
   buildInternalCapabilitySpec,
 } from "./internalSkills/service.ts";
 import {
+  INTERNAL_JOB_MAX_ARGS_CHARS,
   claimNextInternalSkillJob,
   completeInternalSkillJob,
   enqueueInternalSkillJob,
   getInternalSkillJob,
 } from "./internalSkills/bridge.ts";
+import {
+  CAPABILITY_HTTP_MAX_BODY_BYTES,
+  MINI_APP_HTML_MAX_CHARS,
+  WORKSPACE_FILE_MAX_CHARS,
+} from "./internalSkills/limits.ts";
 import { handleInternalSkillBridgeRequest } from "./internalSkills/http.ts";
 import { analyzePackageText } from "./internalSkills/reverseEngineering.ts";
 import { translateWithInternalDictionary } from "./internalSkills/languageTranslation.ts";
@@ -147,12 +153,13 @@ class MemoryDb implements CapabilityDatabase, InternalSkillDatabase {
           return { success: true, meta: { changes: 1 } };
         }
         if (q.startsWith("UPDATE internal_skill_jobs SET status = ?")) {
-          const [status, result, error, updated_at, job_id, owner_id] = values as [InternalJobRow["status"], string | null, string | null, string, string, string];
+          const [status, result, error, args, updated_at, job_id, owner_id] = values as [InternalJobRow["status"], string | null, string | null, string, string, string, string];
           const row = this.jobs.get(job_id);
           if (!row || row.owner_id !== owner_id) return { success: false, meta: { changes: 0 } };
           row.status = status;
           row.result = result;
           row.error = error;
+          row.args = args;
           row.updated_at = updated_at;
           return { success: true, meta: { changes: 1 } };
         }
@@ -625,7 +632,7 @@ test("bridge job lifecycle validates owner scope, bounded args and result state"
     /tool name is invalid/,
   );
   await assert.rejects(
-    enqueueInternalSkillJob(db, OWNER, "content_classification", "classify", { text: "x".repeat(20_000) }),
+    enqueueInternalSkillJob(db, OWNER, "content_classification", "classify", { text: "x".repeat(INTERNAL_JOB_MAX_ARGS_CHARS) }),
     /characters or fewer/,
   );
   assert.equal(db.jobs.size, 0);
@@ -1175,6 +1182,219 @@ test("browser, pet, mini-app, reverse-engineering, subagent and media tools vali
     runInternalSkillTool("ui_design", "stitch_design", { description: "x", framework: "flutter" }, opts()),
     /framework must be/,
   );
+});
+
+
+test("webfetch HTML extraction strips tags with quoted < and > characters", () => {
+  assert.equal(
+    extractReadableText('<img alt="Temperature < 10 degrees" src="chart.png">Daily forecast', "text/html"),
+    "Daily forecast",
+  );
+  assert.equal(
+    extractReadableText("<p>Hello</p><a title=\"a > b\">Link</a>", "text/html"),
+    "Hello\n Link",
+  );
+  assert.equal(
+    extractReadableText("<script>hidden()</script><style>p{}</style><p>Visible</p>", "text/html"),
+    "Visible",
+  );
+  assert.equal(extractReadableText("<p>2 < 3 and 5 > 4</p>", "text/html"), "2 < 3 and 5 > 4");
+});
+
+test("workspace read paginates with offset/limit inside the untrusted output limit", async () => {
+  const db = new MemoryDb();
+  const runtime = () => ({ env: {} as InternalSkillEnv, db, ownerId: OWNER, approved: true });
+  const content = Array.from({ length: 30_000 }, (_, index) => String.fromCharCode(97 + (index % 26))).join("");
+  await runInternalSkillTool("file_management", "write", { path: "big.txt", content }, runtime());
+
+  const parsePage = (output: string) => {
+    const line = output.split("\n").find((entry) => entry.startsWith('{"path"'));
+    assert.ok(line, "read output must contain the JSON page");
+    return JSON.parse(line) as {
+      path: string; content: string; offset: number; limit: number;
+      totalChars: number; truncated: boolean; nextOffset: number | null;
+    };
+  };
+
+  const first = await runInternalSkillTool("file_management", "read", { path: "big.txt" }, runtime());
+  assert.ok(first.output.length <= 20_000);
+  const page1 = parsePage(first.output);
+  assert.equal(page1.content, content.slice(0, 12_000));
+  assert.equal(page1.offset, 0);
+  assert.equal(page1.totalChars, 30_000);
+  assert.equal(page1.truncated, true);
+  assert.equal(page1.nextOffset, 12_000);
+
+  const second = await runInternalSkillTool(
+    "file_management",
+    "read",
+    { path: "big.txt", offset: page1.nextOffset, limit: 10_000 },
+    runtime(),
+  );
+  const page2 = parsePage(second.output);
+  assert.equal(page2.content, content.slice(12_000, 22_000));
+  assert.equal(page2.offset, 12_000);
+  assert.equal(page2.nextOffset, 22_000);
+
+  const third = await runInternalSkillTool(
+    "file_management",
+    "read",
+    { path: "big.txt", offset: 22_000, limit: 12_000 },
+    runtime(),
+  );
+  const page3 = parsePage(third.output);
+  assert.equal(page3.content, content.slice(22_000));
+  assert.equal(page3.totalChars, 30_000);
+  assert.equal(page3.truncated, false);
+  assert.equal(page3.nextOffset, null);
+
+  // JSON escaping overhead is accounted for so the framed page never clips.
+  const quoted = '"'.repeat(12_000);
+  await runInternalSkillTool("file_management", "write", { path: "quotes.txt", content: quoted }, runtime());
+  const escaped = await runInternalSkillTool("file_management", "read", { path: "quotes.txt" }, runtime());
+  assert.ok(escaped.output.length <= 20_000);
+  const escapedPage = parsePage(escaped.output);
+  assert.ok(escapedPage.content.length > 0 && escapedPage.content.length < 12_000);
+  assert.equal(escapedPage.truncated, true);
+  assert.equal(escapedPage.nextOffset, escapedPage.content.length);
+  assert.equal(quoted.slice(0, escapedPage.content.length), escapedPage.content);
+
+  await assert.rejects(
+    runInternalSkillTool("file_management", "read", { path: "big.txt", offset: -1 }, runtime()),
+    /below the minimum/,
+  );
+});
+
+test("declared per-tool input limits align HTTP, chat and device queue transports", async () => {
+  assert.ok(CAPABILITY_HTTP_MAX_BODY_BYTES >= WORKSPACE_FILE_MAX_CHARS * 6);
+  for (const skill of INTERNAL_SKILLS) {
+    for (const tool of skill.tools) {
+      for (const input of tool.inputs) {
+        if (input.type === "string") {
+          assert.ok(
+            typeof input.maxLength === "number" && input.maxLength > 0,
+            `${skill.id}/${tool.name}.${input.name} must declare maxLength`,
+          );
+        }
+      }
+    }
+  }
+  const miniSpec = buildInternalCapabilitySpec("mini_app_development");
+  const createOp = miniSpec.operations.find((entry) => entry.id === "mini_app_create");
+  const htmlInput = createOp?.inputs?.find((entry) => entry.name === "html");
+  assert.equal(htmlInput?.maxLength, MINI_APP_HTML_MAX_CHARS);
+  const fileSpec = buildInternalCapabilitySpec("file_management");
+  const writeOp = fileSpec.operations.find((entry) => entry.id === "write");
+  assert.equal(writeOp?.inputs?.find((entry) => entry.name === "content")?.maxLength, WORKSPACE_FILE_MAX_CHARS);
+
+  const db = new MemoryDb();
+  const mini = await resolveCapability("Use the mini_app_development skill", OWNER, db, {});
+  const miniPath = `/api/capabilities/${mini.capability.capability_id}/run`;
+  // Worst-case JSON: every character is escaped to \u00XX (6 bytes).
+  const html = "<a>" + "\u0001".repeat(MINI_APP_HTML_MAX_CHARS - 3);
+  const queuedRes = await handleCapabilityRequest(
+    jsonRequest(miniPath, "POST", { operation: "mini_app_create", inputs: { name: "Big App", html }, approved: true }),
+    miniPath,
+    { AGENT_DB: db },
+    OWNER,
+  );
+  assert.equal(queuedRes.status, 200);
+  assert.match(JSON.stringify(await queuedRes.json()), /queued/);
+  assert.equal(db.jobs.size, 1);
+  const claimed = await claimNextInternalSkillJob(db, OWNER);
+  assert.equal(claimed?.args.html, html);
+
+  const overHtmlRes = await handleCapabilityRequest(
+    jsonRequest(miniPath, "POST", {
+      operation: "mini_app_create",
+      inputs: { name: "Too Big", html: html + "x" },
+      approved: true,
+    }),
+    miniPath,
+    { AGENT_DB: db },
+    OWNER,
+  );
+  assert.equal(overHtmlRes.status, 400);
+  assert.match(String((await overHtmlRes.json() as { error: string }).error), /40000 characters or fewer/);
+
+  const fileSkill = await resolveCapability("Use the file_management skill", OWNER, db, {});
+  const writePath = `/api/capabilities/${fileSkill.capability.capability_id}/run`;
+  const bigContent = "\u0001".repeat(WORKSPACE_FILE_MAX_CHARS);
+  const writeRes = await handleCapabilityRequest(
+    jsonRequest(writePath, "POST", { operation: "write", inputs: { path: "worst.txt", content: bigContent }, approved: true }),
+    writePath,
+    { AGENT_DB: db },
+    OWNER,
+  );
+  assert.equal(writeRes.status, 200);
+  assert.equal(db.workspace.get(`${OWNER}:worst.txt`)?.content.length, WORKSPACE_FILE_MAX_CHARS);
+
+  const overWriteRes = await handleCapabilityRequest(
+    jsonRequest(writePath, "POST", {
+      operation: "write",
+      inputs: { path: "worst.txt", content: bigContent + "x" },
+      approved: true,
+    }),
+    writePath,
+    { AGENT_DB: db },
+    OWNER,
+  );
+  assert.equal(overWriteRes.status, 400);
+  assert.match(String((await overWriteRes.json() as { error: string }).error), /200000 characters or fewer/);
+
+  // Chat-size check must not reject a valid largest input at the old 16 KiB cap.
+  const chat = await runReadOnlyCapabilityForChat(db, OWNER, {
+    capabilityId: fileSkill.capability.capability_id,
+    operation: "write",
+    inputs: { path: "chat.txt", content: "a".repeat(WORKSPACE_FILE_MAX_CHARS) },
+  });
+  assert.equal(chat.ok, false);
+  assert.match(String(chat.result.error), /Owner & user approval/);
+});
+
+test("browser_fill secrets are hidden from status and scrubbed after completion", async () => {
+  const db = new MemoryDb();
+  const secret = "s3cr3t-form-value-9876";
+  const queued = await enqueueInternalSkillJob(db, OWNER, "browser_control", "browser_fill", {
+    selector: "#password",
+    text: secret,
+  });
+  const rawRow = db.jobs.get(queued.id);
+  assert.ok(rawRow);
+  // The queued transport must carry the secret once for the authenticated device.
+  assert.equal(JSON.parse(rawRow.args).text, secret);
+  const viewBefore = await getInternalSkillJob(db, OWNER, queued.id);
+  assert.equal(viewBefore?.args.text, "[REDACTED]");
+  assert.equal(JSON.stringify(viewBefore).includes(secret), false);
+
+  const claimed = await claimNextInternalSkillJob(db, OWNER);
+  assert.equal(claimed?.id, queued.id);
+  assert.equal((claimed?.args as { text: string }).text, secret);
+
+  // A device result or error that echoes the filled value is scrubbed before persistence.
+  await completeInternalSkillJob(db, OWNER, queued.id, { ok: true, output: `filled ${secret} successfully` });
+  const completed = await getInternalSkillJob(db, OWNER, queued.id);
+  assert.equal(completed?.status, "completed");
+  assert.equal(String(completed?.result).includes(secret), false);
+  assert.equal(completed?.result, "filled [REDACTED] successfully");
+  const storedRow = db.jobs.get(queued.id);
+  assert.equal(String(storedRow?.result).includes(secret), false);
+  assert.equal(String(storedRow?.args).includes(secret), false);
+  assert.equal(JSON.parse(String(storedRow?.args)).text, "[REDACTED]");
+
+  const failed = await enqueueInternalSkillJob(db, OWNER, "browser_control", "browser_fill", {
+    selector: "#password",
+    text: secret,
+  });
+  await completeInternalSkillJob(db, OWNER, failed.id, { ok: false, error: `invalid value ${secret}` });
+  const failedView = await getInternalSkillJob(db, OWNER, failed.id);
+  assert.equal(failedView?.error, "invalid value [REDACTED]");
+  assert.equal(db.jobs.get(failed.id)?.args.includes(secret), false);
+
+  // Non-sensitive tools keep their args untouched.
+  const other = await enqueueInternalSkillJob(db, OWNER, "browser_control", "browser_click", { selector: "#go" });
+  const otherView = await getInternalSkillJob(db, OWNER, other.id);
+  assert.equal(otherView?.args.selector, "#go");
 });
 
 test("no hardcoded secrets or provider keys exist in internal skill code", () => {

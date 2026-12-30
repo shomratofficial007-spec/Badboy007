@@ -96,8 +96,8 @@ export const subagentSkill: InternalSkillDefinition = {
       description: "Plan and execute a bounded multi-step research task using public sources.",
       sideEffecting: true,
       inputs: [
-        { name: "task", type: "string", required: true, description: "Research task (max 2,000 chars)" },
-        { name: "urls", type: "string", required: false, description: "Optional comma/newline separated public https URLs" },
+        { name: "task", type: "string", required: true, maxLength: 2000, description: "Research task (max 2,000 chars)" },
+        { name: "urls", type: "string", required: false, maxLength: 4000, description: "Optional comma/newline separated public https URLs" },
         { name: "max_sources", type: "number", required: false, description: "1-4 search sources to use" },
         { name: "classify", type: "boolean", required: false, description: "Classify each gathered source" },
       ],

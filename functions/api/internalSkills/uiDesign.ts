@@ -193,8 +193,8 @@ function parseFramework(value: string | undefined): Framework {
 
 function designInputs() {
   return [
-    { name: "description", type: "string" as const, required: true, description: "Screen or component requirements" },
-    { name: "framework", type: "string" as const, required: false, description: "html, react, or react-native (default html)" },
+    { name: "description", type: "string" as const, required: true, maxLength: 2_000, description: "Screen or component requirements" },
+    { name: "framework", type: "string" as const, required: false, maxLength: 20, description: "html, react, or react-native (default html)" },
     { name: "dark_mode", type: "boolean" as const, required: false, description: "Use dark color tokens" },
   ];
 }

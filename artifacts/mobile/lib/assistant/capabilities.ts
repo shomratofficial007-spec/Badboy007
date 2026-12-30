@@ -1,4 +1,5 @@
 import { requestOwnerJson } from "./ownerJsonRequest";
+import type { InternalSkillJob } from "./internalSkillJobs";
 
 /**
  * Mobile client for the Universal Capability Layer.
@@ -47,6 +48,8 @@ export interface CapabilityInputSpec {
   required: boolean;
   /** Preserved OpenAPI numeric format (e.g. int32 / int64) for precision checks. */
   format?: string;
+  /** Per-tool maximum character length for internal skill string inputs. */
+  maxLength?: number;
 }
 
 export interface CapabilityToolInfo {
@@ -214,6 +217,19 @@ export function createCapabilityClient(request: Requester = requestOwnerJson as 
       );
       return res.skill;
     },
+    async getInternalSkillJob(jobId: string): Promise<InternalSkillJob> {
+      if (typeof jobId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(jobId)) {
+        throw new Error("Device job id is invalid.");
+      }
+      const res = await request<{ job: InternalSkillJob }>(
+        `/internal-skills/jobs/${encodeURIComponent(jobId)}`,
+        "GET",
+      );
+      if (!res || typeof res !== "object" || !res.job || typeof res.job !== "object") {
+        throw new Error("Device job status response is invalid.");
+      }
+      return res.job;
+    },
   };
 }
 
@@ -316,6 +332,10 @@ export function buildCapabilityInputs(
       }
       out[input.name] = lowered === "true" || lowered === "1" || lowered === "yes";
     } else {
+      if (typeof input.maxLength === "number" && Number.isFinite(input.maxLength)
+        && input.maxLength > 0 && raw.length > input.maxLength) {
+        throw new Error(`${input.name} সর্বোচ্চ ${input.maxLength} অক্ষরের হতে পারবে।`);
+      }
       out[input.name] = raw;
     }
   }

@@ -171,8 +171,8 @@ export const contentClassificationSkill: InternalSkillDefinition = {
       description: "Classify text into sentiment/intent labels or Owner-supplied comma-separated labels.",
       sideEffecting: false,
       inputs: [
-        { name: "text", type: "string", required: true, description: "Text to classify (max 12,000 chars)" },
-        { name: "labels", type: "string", required: false, description: "Optional comma-separated custom labels" },
+        { name: "text", type: "string", required: true, maxLength: 12_000, description: "Text to classify (max 12,000 chars)" },
+        { name: "labels", type: "string", required: false, maxLength: 500, description: "Optional comma-separated custom labels" },
       ],
       async execute(inputs) {
         const text = requireString(inputs, "text", { maxLength: 12_000, trim: false });
@@ -187,7 +187,7 @@ export const contentClassificationSkill: InternalSkillDefinition = {
       description: "Extract bounded topical tags from text.",
       sideEffecting: false,
       inputs: [
-        { name: "text", type: "string", required: true, description: "Text to tag" },
+        { name: "text", type: "string", required: true, maxLength: 12_000, description: "Text to tag" },
         { name: "max_labels", type: "number", required: false, description: "1-12 labels (default 5)" },
       ],
       async execute(inputs) {
@@ -203,7 +203,7 @@ export const contentClassificationSkill: InternalSkillDefinition = {
       description: "Return a deterministic 1-5 heuristic content rating with dimensions.",
       sideEffecting: false,
       inputs: [
-        { name: "text", type: "string", required: true, description: "Text to rate" },
+        { name: "text", type: "string", required: true, maxLength: 12_000, description: "Text to rate" },
       ],
       async execute(inputs) {
         const text = requireString(inputs, "text", { maxLength: 12_000, trim: false });

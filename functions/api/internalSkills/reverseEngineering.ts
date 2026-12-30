@@ -137,8 +137,8 @@ export const reverseEngineeringSkill: InternalSkillDefinition = {
       description: "Analyze manifest/text metadata for framework and risk signals (static only).",
       sideEffecting: false,
       inputs: [
-        { name: "text", type: "string", required: true, description: "Manifest or text metadata (max 14,000 chars)" },
-        { name: "kind", type: "string", required: false, description: "Optional label (manifest, strings, source)" },
+        { name: "text", type: "string", required: true, maxLength: MAX_ANALYSIS_CHARS, description: "Manifest or text metadata (max 14,000 chars)" },
+        { name: "kind", type: "string", required: false, maxLength: 40, description: "Optional label (manifest, strings, source)" },
       ],
       async execute(inputs) {
         const text = requireString(inputs, "text", { maxLength: MAX_ANALYSIS_CHARS, trim: false });
@@ -153,8 +153,8 @@ export const reverseEngineeringSkill: InternalSkillDefinition = {
       description: "Queue a bounded static inspection of a sandboxed package file on the device.",
       sideEffecting: false,
       inputs: [
-        { name: "path", type: "string", required: true, description: "Relative sandbox file path" },
-        { name: "kind", type: "string", required: false, description: "Optional package kind hint" },
+        { name: "path", type: "string", required: true, maxLength: 240, description: "Relative sandbox file path" },
+        { name: "kind", type: "string", required: false, maxLength: 40, description: "Optional package kind hint" },
       ],
       async execute(inputs, context) {
         const path = validateDevicePath(requireString(inputs, "path", { maxLength: 240 }));

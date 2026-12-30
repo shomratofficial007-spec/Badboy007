@@ -72,9 +72,9 @@ export const sessionWorktreeSkill: InternalSkillDefinition = {
       description: "Create a Developer session metadata record with a worktree plan.",
       sideEffecting: true,
       inputs: [
-        { name: "title", type: "string", required: true, description: "Session title" },
-        { name: "branch", type: "string", required: false, description: "Branch name" },
-        { name: "workspace", type: "string", required: false, description: "Optional workspace label/path" },
+        { name: "title", type: "string", required: true, maxLength: 120, description: "Session title" },
+        { name: "branch", type: "string", required: false, maxLength: 100, description: "Branch name" },
+        { name: "workspace", type: "string", required: false, maxLength: 200, description: "Optional workspace label/path" },
       ],
       async execute(inputs, context) {
         const { db, ownerId } = requireSessionStorage(context);
@@ -124,11 +124,11 @@ export const sessionWorktreeSkill: InternalSkillDefinition = {
       description: "Plan a worktree or archive a session record (no shell/git execution).",
       sideEffecting: true,
       inputs: [
-        { name: "action", type: "string", required: true, description: "plan or archive" },
-        { name: "title", type: "string", required: false, description: "Session title for plan" },
-        { name: "branch", type: "string", required: false, description: "Branch name" },
-        { name: "workspace", type: "string", required: false, description: "Workspace label/path" },
-        { name: "session_id", type: "string", required: false, description: "Session id for archive" },
+        { name: "action", type: "string", required: true, maxLength: 20, description: "plan or archive" },
+        { name: "title", type: "string", required: false, maxLength: 120, description: "Session title for plan" },
+        { name: "branch", type: "string", required: false, maxLength: 100, description: "Branch name" },
+        { name: "workspace", type: "string", required: false, maxLength: 200, description: "Workspace label/path" },
+        { name: "session_id", type: "string", required: false, maxLength: 64, description: "Session id for archive" },
       ],
       async execute(inputs, context) {
         const { db, ownerId } = requireSessionStorage(context);
