@@ -55,9 +55,9 @@ Owner Token দিয়ে লগইন করলে Badboy তোমাকে **�
 
 ### ৮. ক্যাপাবিলিটি (ঐচ্ছিক / opt-in) ও ১২টি Internal Skill
 - Settings থেকে চ্যাটের জন্য ক্যাপাবিলিটি টুল চালু করা যায়; ডিফল্টে বন্ধ থাকে
-- চ্যাট সংরক্ষিত ক্যাপাবিলিটি দেখাতে পারে এবং শুধু একটি স্পষ্টভাবে বেছে নেওয়া read-only অপারেশন চালাতে পারে
-- লিখন / side-effecting / connected MCP টুল Capabilities স্ক্রিন ও Owner & user অনুমোদন ছাড়া চালানো হয় না
-- Capabilities স্ক্রিনে ১২টি first-party internal skill তালিকা দেখায়: প্রতিটিতে ঝুঁকি (read_only / side_effect / high_privilege), Owner & user অনুমোদন লাগবে কিনা, configured/unconfigured অবস্থা, টুল সংখ্যা এবং একটি চালু/বন্ধ (toggle) বাটন থাকে
+- চ্যাট সংরক্ষিত ক্যাপাবিলিটি দেখাতে পারে এবং শুধু একটি স্পষ্টভাবে বেছে নেওয়া read-only operation চালাতে পারে
+- লেখা (write) operation, side-effecting ধাপ এবং connected MCP টুলের জন্য Capabilities স্ক্রিনে আলাদা action ও Owner & user অনুমোদন লাগে; চ্যাট নিজে থেকে সেগুলো চালায় না
+- Capabilities স্ক্রিনে ১২টি প্রথম পক্ষের **Internal skill** দেখা যায় — প্রতিটির ঝুঁকি (read_only / side_effect / high_privilege), Owner & user অনুমোদন লাগবে কিনা, configured/unconfigured অবস্থা, টুল সংখ্যা এবং একটি চালু/বন্ধ (toggle) বাটন থাকে
 - Internal skill-এর read-only কাজ বেছে নিলে অনুমোদন ছাড়াই চলে; side-effecting বা high-privilege কাজ সবসময় Owner & user অনুমোদন চায়
 - Image & Video Generation এবং Session & Worktree Management ডিফল্টে **unconfigured** থাকে — Owner Worker-এ নির্দিষ্ট সেটিং দিলে তবেই চালু হয়; আগে থেকে বানানো configured/connected capability আগের মতোই কাজ করে
 - Device-নির্ভর কাজ (ব্রাউজার, ডিভাইস ফাইল, মিনি-অ্যাপ, পেট, প্যাকেজ পরিদর্শন) লগইন করা অ্যাপ চালু থাকলে নিরাপদ Worker↔device ব্রিজ দিয়ে চলে; ডিভাইস না থাকলে সৎভাবে ব্যর্থতা জানায়, ভুয়া সফলতা দেখায় না
@@ -74,10 +74,18 @@ Owner Token দিয়ে লগইন করলে Badboy তোমাকে **�
 - Android Accessibility সেটিংসে চালু করলে স্ক্রিনের লেখা পড়তে পারে
 - শুধু তখনই কাজ করে যখন ইউজার নিজে চালু করে
 
-### ১১. ইন্টিগ্রেশন
-- Home Assistant, Slack বা Discord শুধু তখনই কাজ করে যখন Owner সার্ভারে কনফিগ করেছেন
+---
 
-Settings **Settings > Voice & Device** (ভয়েস কনসেন্ট, মাইক্রোফোন, ভয়েস আউটপুট, auto-speak, wake word) এবং সাধারণ Settings-এ আছে। Wake word-এর জন্য ভয়েস কনসেন্ট, মাইক্রোফোন পারমিশন, Android 13+-এ নোটিফিকেশন এবং Android 8 বা নতুন লাগে। Battery unrestricted রাখলে নির্ভরযোগ্যতা বাড়ে।
+## Settings কোথায়?
+
+**Settings > Voice & Device** এ যাও:
+
+- ভয়েস কনসেন্ট
+- মাইক্রোফোন চালু/বন্ধ
+- ভয়েস আউটপুট
+- Auto-speak
+- Wake Word (Hey Badboy)
+- Floating Assistant
 
 ---
 
