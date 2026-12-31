@@ -245,7 +245,7 @@ export default function CapabilitiesScreen() {
         const job = await pollInternalSkillJob(queued.jobId, {
           getJob: (jobId) => jobClient.getInternalSkillJob!(jobId),
           intervalMs: 1000,
-          timeoutMs: 90_000,
+          timeoutMs: 30_000,
           shouldStop: () => !isCurrent(),
         });
         if (!isCurrent()) return;
