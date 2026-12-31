@@ -19,6 +19,7 @@ Owner Token দিয়ে লগইন করলে Badboy তোমাকে **�
 - মাইক্রোফোন চেপে ভয়েস দিয়ে কথা বলতে পারো
 - বাংলাসহ ৬৪টি ভাষার ১০৩টি ভয়েস লোকেল সাপোর্ট
 - সার্ভার চ্যাট Badboy-এর নিজস্ব ফাস্ট ইঞ্জিন ব্যবহার করে
+- Server chat uses Badboy's own fast engine with automatic key rotation
 
 ### ২. ভয়েস ইনপুট
 - মাইক্রোফোন বাটন
@@ -44,10 +45,6 @@ Owner Token দিয়ে লগইন করলে Badboy তোমাকে **�
 - ১২টি first-party internal skill: File Management, Web & Information, Image/Video, Browser, Mini-App, Reverse Engineering, Pet Pack, Translation, UI Design, Content Classification, Sub-agent, Session & Worktree
 - রিস্ক, অনুমোদন, configured স্ট্যাটাস ও toggle দেখায়
 - side-effect / high-privilege টুলে Owner ও user অনুমোদন লাগে
-
-### Internal skills D1 auto-sync (মালিকানাধীন)
-
-Internal skills Owner-authenticated রিকোয়েস্টে D1 (`ai_skills`) এ অটো-সিঙ্ক হয়। `registry.ts` এ নতুন স্কিল যোগ করলে পরের সিঙ্কে প্রতিটি owner-এর জন্য সারি তৈরি হয়। মাইগ্রেশন শুধু স্কিমা; ম্যানুয়াল INSERT নেই। `ai_skills` শুধু মেটাডেটা রাখে; endpoint/key owner কনফিগে থাকে, `metadata_json` এ নয়। চালু/বন্ধ `internal_skill_settings` এই থাকে।
 
 ### ৮. দৈনন্দিন কাজ (অনুমোদিত)
 - YouTube সার্চ, অনুমোদিত অ্যাপ খোলা, Wi-Fi/Bluetooth সেটিংস, রিমাইন্ডার, ওয়েব সার্চ
@@ -103,3 +100,8 @@ Internal skills Owner-authenticated রিকোয়েস্টে D1 (`ai_skill
 ---
 
 *এই গাইডটি `docs/AI-SUMMARY.md` এর সাথে সামঞ্জস্য রেখে লেখা। নতুন ফিচার যোগ হলে দুটোই একই PR-এ আপডেট করতে হবে।*
+
+
+## Internal skills D1 auto-sync
+
+Owner-authenticated রিকোয়েস্টে internal skills D1 (`ai_skills`) এ অটো-সিঙ্ক হয়। `registry.ts`-এ নতুন স্কিল যোগ করলে পরের সিঙ্কে প্রতিটি owner-এর জন্য মেটাডেটা সারি তৈরি হয়; endpoint/key D1-এ রাখা হয় না।
