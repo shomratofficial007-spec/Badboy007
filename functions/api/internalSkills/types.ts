@@ -40,6 +40,7 @@ export interface InternalSkillInput {
  * here is ever written to D1, logs, or API responses (only boolean status).
  */
 export interface InternalSkillEnv {
+  TOKEN_ENCRYPTION_KEY?: string;
   TAVILY_API_KEY?: string;
   SERPER_API_KEY?: string;
   NETLAS_API_KEY?: string;

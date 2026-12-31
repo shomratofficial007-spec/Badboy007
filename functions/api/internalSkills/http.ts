@@ -2,6 +2,7 @@
  * Authenticated HTTP routes for the internal skills device bridge and status.
  */
 import { claimNextInternalSkillJob, completeInternalSkillJob, getInternalSkillJob } from "./bridge.ts";
+import { createJobSecretProtector } from "./jobSecrets.ts";
 import { INTERNAL_HTTP_MAX_BODY_CHARS } from "./limits.ts";
 import { getInternalSkill } from "./registry.ts";
 import { listInternalSkillViews, getInternalSkillView } from "./service.ts";
@@ -62,9 +63,12 @@ export async function handleInternalSkillBridgeRequest(
   if (!env.AGENT_DB) return json({ code: "DB_NOT_CONFIGURED", error: "Internal skill storage is not configured." }, 503);
   if (!hasOwner(ownerId)) return json({ code: "UNAUTHORIZED", error: "Verified owner identity is required." }, 401);
   const db = env.AGENT_DB;
+  const protector = env.TOKEN_ENCRYPTION_KEY
+    ? createJobSecretProtector(env.TOKEN_ENCRYPTION_KEY) ?? undefined
+    : undefined;
 
   if (pathname === "/api/internal-skills/jobs/next" && request.method === "GET") {
-    const job = await claimNextInternalSkillJob(db, ownerId);
+    const job = await claimNextInternalSkillJob(db, ownerId, { secretProtector: protector });
     return json({ job });
   }
 
@@ -84,7 +88,7 @@ export async function handleInternalSkillBridgeRequest(
         ok: body.ok,
         ...(typeof body.output === "string" ? { output: body.output } : {}),
         ...(typeof body.error === "string" ? { error: body.error } : {}),
-      });
+      }, { secretProtector: protector });
       return json(result);
     } catch (error) {
       const typed = error as Error & { code?: string; status?: string };

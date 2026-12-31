@@ -41,6 +41,7 @@ import {
   enqueueInternalSkillJob,
   getInternalSkillJob,
 } from "./internalSkills/bridge.ts";
+import { createJobSecretProtector } from "./internalSkills/jobSecrets.ts";
 import {
   CAPABILITY_HTTP_MAX_BODY_BYTES,
   MINI_APP_HTML_MAX_CHARS,
@@ -261,6 +262,7 @@ class MemoryDb implements CapabilityDatabase, InternalSkillDatabase {
 }
 
 const OWNER = "badboy-personal-owner-v1";
+const TEST_KEY = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => i + 1)).toString("base64");
 const jsonRequest = (url: string, method: string, body?: unknown, headers: Record<string, string> = {}) =>
   new Request(`https://worker.example${url}`, {
     method,
@@ -1352,27 +1354,35 @@ test("declared per-tool input limits align HTTP, chat and device queue transport
   assert.match(String(chat.result.error), /Owner & user approval/);
 });
 
-test("browser_fill secrets are hidden from status and scrubbed after completion", async () => {
+test("browser_fill secrets are encrypted in D1, decrypted for the device, and scrubbed after completion", async () => {
   const db = new MemoryDb();
   const secret = "s3cr3t-form-value-9876";
+  const protector = createJobSecretProtector(TEST_KEY);
+  if (!protector) throw new Error("test protector setup failed");
   const queued = await enqueueInternalSkillJob(db, OWNER, "browser_control", "browser_fill", {
     selector: "#password",
     text: secret,
-  });
+  }, { secretProtector: protector });
   const rawRow = db.jobs.get(queued.id);
   assert.ok(rawRow);
-  // The queued transport must carry the secret once for the authenticated device.
-  assert.equal(JSON.parse(rawRow.args).text, secret);
+  // D1 must never hold the plaintext: ciphertext is stored, text is redacted.
+  const storedArgs = JSON.parse(rawRow.args);
+  assert.equal(storedArgs.text, "[REDACTED]");
+  assert.equal(typeof storedArgs.textEncrypted, "string");
+  assert.notEqual(storedArgs.textEncrypted, secret);
+  assert.equal(JSON.stringify(storedArgs).includes(secret), false);
   const viewBefore = await getInternalSkillJob(db, OWNER, queued.id);
   assert.equal(viewBefore?.args.text, "[REDACTED]");
   assert.equal(JSON.stringify(viewBefore).includes(secret), false);
+  assert.equal(typeof viewBefore?.args.textEncrypted, "undefined");
 
-  const claimed = await claimNextInternalSkillJob(db, OWNER);
+  // The authenticated device receives the plaintext when it claims the job.
+  const claimed = await claimNextInternalSkillJob(db, OWNER, { secretProtector: protector });
   assert.equal(claimed?.id, queued.id);
   assert.equal((claimed?.args as { text: string }).text, secret);
 
   // A device result or error that echoes the filled value is scrubbed before persistence.
-  await completeInternalSkillJob(db, OWNER, queued.id, { ok: true, output: `filled ${secret} successfully` });
+  await completeInternalSkillJob(db, OWNER, queued.id, { ok: true, output: `filled ${secret} successfully` }, { secretProtector: protector });
   const completed = await getInternalSkillJob(db, OWNER, queued.id);
   assert.equal(completed?.status, "completed");
   assert.equal(String(completed?.result).includes(secret), false);
@@ -1381,21 +1391,36 @@ test("browser_fill secrets are hidden from status and scrubbed after completion"
   assert.equal(String(storedRow?.result).includes(secret), false);
   assert.equal(String(storedRow?.args).includes(secret), false);
   assert.equal(JSON.parse(String(storedRow?.args)).text, "[REDACTED]");
+  assert.equal(typeof JSON.parse(String(storedRow?.args)).textEncrypted, "undefined");
 
   const failed = await enqueueInternalSkillJob(db, OWNER, "browser_control", "browser_fill", {
     selector: "#password",
     text: secret,
-  });
-  await completeInternalSkillJob(db, OWNER, failed.id, { ok: false, error: `invalid value ${secret}` });
+  }, { secretProtector: protector });
+  await completeInternalSkillJob(db, OWNER, failed.id, { ok: false, error: `invalid value ${secret}` }, { secretProtector: protector });
   const failedView = await getInternalSkillJob(db, OWNER, failed.id);
   assert.equal(failedView?.error, "invalid value [REDACTED]");
   assert.equal(db.jobs.get(failed.id)?.args.includes(secret), false);
 
-  // Non-sensitive tools keep their args untouched.
+  // Non-sensitive tools keep their args untouched and need no protector.
   const other = await enqueueInternalSkillJob(db, OWNER, "browser_control", "browser_click", { selector: "#go" });
   const otherView = await getInternalSkillJob(db, OWNER, other.id);
   assert.equal(otherView?.args.selector, "#go");
 });
+
+test("browser_fill fails closed when TOKEN_ENCRYPTION_KEY is not configured", async () => {
+  const db = new MemoryDb();
+  await assert.rejects(
+    enqueueInternalSkillJob(db, OWNER, "browser_control", "browser_fill", {
+      selector: "#password",
+      text: "secret-value",
+    }),
+    /Secret encryption is not configured/,
+  );
+  // Without a protector the job is never persisted.
+  assert.equal(db.jobs.size, 0);
+});
+
 
 test("no hardcoded secrets or provider keys exist in internal skill code", () => {
   const roots = [

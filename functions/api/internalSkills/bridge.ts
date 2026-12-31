@@ -11,6 +11,8 @@ import {
   INTERNAL_JOB_MAX_ARGS_CHARS,
   INTERNAL_JOB_MAX_RESULT_CHARS,
 } from "./limits.ts";
+import { createJobSecretProtector } from "./jobSecrets.ts";
+import type { JobSecretProtector } from "./jobSecrets.ts";
 import type {
   InternalDeviceDispatchResult,
   InternalSkillContext,
@@ -74,6 +76,8 @@ function redactArgs(skillId: string, toolName: string, args: Record<string, unkn
   if (!isSensitiveArgTool(skillId, toolName)) return args;
   const copy = { ...args };
   if (typeof copy.text === "string") copy.text = REDACTED_ARG_VALUE;
+  delete copy.textEncrypted;
+  delete copy.secretFields;
   return copy;
 }
 
@@ -90,10 +94,22 @@ export async function enqueueInternalSkillJob(
   skillId: InternalSkillId,
   toolName: string,
   args: Record<string, unknown>,
+  options: { secretProtector?: JobSecretProtector } = {},
 ): Promise<{ id: string; status: InternalJobStatus }> {
   if (!hasOwner(ownerId)) throw new Error("Verified owner identity is required.");
   if (!/^[a-z][a-z0-9_]{0,80}$/.test(toolName)) throw new Error("Internal skill tool name is invalid.");
-  const encodedArgs = JSON.stringify(args ?? {});
+  const protector = options.secretProtector;
+  let encodedArgs: string;
+  if (isSensitiveArgTool(skillId, toolName)) {
+    if (!protector) {
+      throw new Error("Secret encryption is not configured; browser_fill cannot be queued without TOKEN_ENCRYPTION_KEY.");
+    }
+    const plaintext = typeof args.text === "string" ? args.text : "";
+    const ciphertext = await protector.encrypt(plaintext);
+    encodedArgs = JSON.stringify({ ...args, text: REDACTED_ARG_VALUE, textEncrypted: ciphertext, secretFields: ["text"] });
+  } else {
+    encodedArgs = JSON.stringify(args ?? {});
+  }
   if (encodedArgs.length > INTERNAL_JOB_MAX_ARGS_CHARS) {
     throw new Error(`Internal skill job arguments must be ${INTERNAL_JOB_MAX_ARGS_CHARS} characters or fewer.`);
   }
@@ -136,6 +152,7 @@ export async function getInternalSkillJob(
 export async function claimNextInternalSkillJob(
   db: InternalSkillDatabase,
   ownerId: string,
+  options: { secretProtector?: JobSecretProtector } = {},
 ): Promise<{
   id: string;
   skillId: InternalSkillId;
@@ -157,11 +174,23 @@ export async function claimNextInternalSkillJob(
      WHERE job_id = ? AND owner_id = ? AND status = 'queued'`,
   ).bind(now, row.job_id, ownerId).run();
   if (!claimed.success || (claimed.meta?.changes ?? 0) !== 1) return null;
+  const protector = options.secretProtector;
+  let jobArgs = parseArgs(row.args);
+  if (isSensitiveArgTool(row.skill_id, row.tool_name) && protector && typeof jobArgs.textEncrypted === "string") {
+    const plaintext = await protector.decrypt(jobArgs.textEncrypted);
+    if (plaintext !== null) {
+      jobArgs = { ...jobArgs, text: plaintext };
+      delete jobArgs.textEncrypted;
+      delete jobArgs.secretFields;
+    } else {
+      jobArgs = redactArgs(row.skill_id, row.tool_name, jobArgs);
+    }
+  }
   return {
     id: row.job_id,
     skillId: row.skill_id as InternalSkillId,
     tool: row.tool_name,
-    args: parseArgs(row.args),
+    args: jobArgs,
   };
 }
 
@@ -176,6 +205,7 @@ export async function completeInternalSkillJob(
   ownerId: string,
   jobId: string,
   input: InternalJobResultInput,
+  options: { secretProtector?: JobSecretProtector } = {},
 ): Promise<{ id: string; status: InternalJobStatus }> {
   if (!hasOwner(ownerId)) throw new Error("Verified owner identity is required.");
   const row = await db.prepare(
@@ -192,15 +222,21 @@ export async function completeInternalSkillJob(
     (error as Error & { status?: string }).status = row.status;
     throw error;
   }
+  const protector = options.secretProtector;
   const rawArgs = parseArgs(row.args);
+  let secret: string | null | undefined;
+  if (isSensitiveArgTool(row.skill_id, row.tool_name) && protector && typeof rawArgs.textEncrypted === "string") {
+    secret = await protector.decrypt(rawArgs.textEncrypted);
+  }
+  const scrubArgs = { ...rawArgs, text: secret ?? REDACTED_ARG_VALUE };
   const status: InternalJobStatus = input.ok ? "completed" : "failed";
   const output = input.ok && typeof input.output === "string"
-    ? scrubSensitiveText(input.output.slice(0, INTERNAL_JOB_MAX_RESULT_CHARS), rawArgs)
+    ? scrubSensitiveText(input.output.slice(0, INTERNAL_JOB_MAX_RESULT_CHARS), scrubArgs)
     : null;
   const errorText = !input.ok
     ? scrubSensitiveText(
         typeof input.error === "string" && input.error.trim() ? input.error.trim().slice(0, 2_000) : "Device handler failed.",
-        rawArgs,
+        scrubArgs,
       )
     : null;
   const storedArgs = JSON.stringify(redactArgs(row.skill_id, row.tool_name, rawArgs));
@@ -232,7 +268,12 @@ export async function dispatchDeviceTool(
     return { output: result.output };
   }
   if (context.db && context.ownerId) {
-    const job = await enqueueInternalSkillJob(context.db, context.ownerId, skillId, toolName, inputs);
+    const protector = context.env?.TOKEN_ENCRYPTION_KEY
+      ? createJobSecretProtector(context.env.TOKEN_ENCRYPTION_KEY) ?? undefined
+      : undefined;
+    const job = await enqueueInternalSkillJob(context.db, context.ownerId, skillId, toolName, inputs, {
+      secretProtector: protector,
+    });
     return {
       output: JSON.stringify({
         queued: true,
