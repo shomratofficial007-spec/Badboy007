@@ -492,6 +492,7 @@ test('browser script installs no bridge inside a nested frame and validates toke
 
   assert.equal(isAllowedBrowserNavigation('https://example.com/path?q=1'), true);
   assert.equal(isAllowedBrowserNavigation('https://8.8.8.8/'), true);
+  assert.equal(isAllowedBrowserNavigation('https://example.com:443/'), true);
   assert.equal(isAllowedBrowserNavigation('about:blank'), true);
   for (const blocked of [
     'http://example.com/',
