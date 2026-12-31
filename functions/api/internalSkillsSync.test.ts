@@ -173,15 +173,22 @@ test("unauthenticated GET list returns 401 and writes 0 rows", async () => {
 test("no secrets written: metadata_json and fields lack url/key/token patterns", async () => {
   const db = new AiSkillsMemoryDb();
   await syncInternalSkillsToD1(db, OWNER);
-  const secretLike = /(api[_-]?key|token|secret|password|bearer\s|https?:\/\/)/i;
+  // Flag actual secret *values* / credential URLs, not binding *names* in docs
+  // (e.g. notes may say "needs TAVILY_API_KEY" without storing the key).
+  const secretValueLike =
+    /bearer\s+[a-z0-9._\-]+|sk-[a-z0-9]{10,}|password\s*[:=]\s*\S+|https?:\/\/[^\s"']+:[^\s"']+@/i;
   for (const row of db.rowsForOwner(OWNER)) {
     assert.equal(row.preferred_source, "internal");
-    assert.ok(!secretLike.test(row.name), row.name);
-    assert.ok(!secretLike.test(row.category), row.category);
-    assert.ok(!secretLike.test(row.metadata_json), row.metadata_json);
-    assert.ok(!secretLike.test(row.allowed_sources), row.allowed_sources);
+    assert.ok(!secretValueLike.test(row.name), row.name);
+    assert.ok(!secretValueLike.test(row.category), row.category);
+    assert.ok(!secretValueLike.test(row.metadata_json), row.metadata_json);
+    assert.ok(!secretValueLike.test(row.allowed_sources), row.allowed_sources);
     // configured defaults to 0; runtime config lives elsewhere
     assert.equal(row.configured, 0);
+    // Never store raw endpoint/token fields as top-level columns
+    assert.equal("endpoint" in (JSON.parse(row.metadata_json) as object), false);
+    assert.equal("token" in (JSON.parse(row.metadata_json) as object), false);
+    assert.equal("apiKey" in (JSON.parse(row.metadata_json) as object), false);
   }
 });
 
