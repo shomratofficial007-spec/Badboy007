@@ -17,54 +17,65 @@ Owner Token দিয়ে লগইন করলে Badboy তোমাকে **�
 ### ১. চ্যাট (টেক্সট + ভয়েস)
 - টেক্সট দিয়ে কথা বলতে পারো
 - মাইক্রোফোন চেপে ভয়েস দিয়ে কথা বলতে পারো
-- বাংলাসহ ৬৪টি ভাষার ১০৩টি ভয়েস লোকেল সাপোর্ট করে
-- সার্ভার চ্যাট Badboy-এর নিজস্ব ফাস্ট ইঞ্জিন ব্যবহার করে; এক কী ব্যস্ত থাকলে অন্য কী দিয়ে উত্তর আসে
+- বাংলাসহ ৬৪টি ভাষার ১০৩টি ভয়েস লোকেলে কথা বলতে পারে (যেমন বাংলা, ইংরেজি, হিন্দি, উর্দু, আরবি, চীনা, জাপানি, কোরিয়ান, রুশ, স্পেনিশ, ফ্রেঞ্চ, জার্মান)
 
-### ২. ভয়েস ইনপুট
-- মাইক্রোফোন বাটন চেপে কথা বলো
-- **"Hey Badboy"** ওয়েক ওয়ার্ড (অফলাইন, Android 8+, মাইক্রোফোন পারমিশন লাগে)
-- Live Voice Conversation-এ বারবার শুনতে থাকে যতক্ষণ না তুমি থামাও
-- ক্লাউড ট্রান্সক্রিপশন ব্যর্থ হলে Retry বাটন দেখায়
+### ২. "Hey Badboy" ওয়েক ওয়ার্ড
+- অ্যাপ বন্ধ থাকলেও (ব্যাকগ্রাউন্ডে) **"Hey Badboy"** বললে সে জেগে ওঠে
+- Android 8 বা তার উপরের ভার্সনে কাজ করে
+- মাইক্রোফোন পারমিশন + ভয়েস কনসেন্ট লাগবে
+- Settings > Voice & Device থেকে চালু/বন্ধ করা যায়
 
 ### ৩. ফ্লোটিং বাবল (Jarvis)
-- Overlay পারমিশন থাকলে অন্য অ্যাপের উপরে ছোট বাবল ভাসে
-- শুনছে / ভাবছে / বলছে স্ট্যাটাস দেখায়
-- বাবল থেকে কথোপকথন বন্ধ বা বাবল লুকানো যায়
+- অন্য অ্যাপ ব্যবহার করার সময়ও একটা ছোট বাবল ভাসতে পারে
+- বাবলে দেখায়: শুনছি… / ভাবছি… / বলছি…
+- বাবল থেকে কথোপকথন বন্ধ বা লুকানো যায়
+- Overlay পারমিশন দিতে হয়
 
-### ৪. ভয়েস আউটপুট
-- উত্তর জোরে পড়ে শোনাতে পারে
-- Settings > Voice & Device থেকে ভয়েস বেছে নাও
-- Auto-speak নতুন ইনস্টলে ডিফল্টে বন্ধ
-- প্রতি-মেসেজ **"শুনুন"** বাটন শুধু Voice Output চালু ও উত্তরে টেক্সট থাকলে দেখায়
+### ৪. কথা বলা (TTS)
+- Badboy তার উত্তর জোরে পড়ে শোনাতে পারে
+- Settings > Voice & Device থেকে ভয়েস বেছে নিতে পারো
+- **"শুনুন"** বাটন শুধু তখনই দেখাবে যখন Settings > Voice & Device-এ Voice Output চালু আছে এবং Badboy-এর উত্তরে খালি নয় এমন লেখা আছে; ইউজারের নিজের মেসেজে "শুনুন" বাটন থাকে না
+- Auto-speak ডিফল্টে বন্ধ থাকে
 
 ### ৫. মেমোরি
-- কথোপকথন ও Owner-অনুমোদিত নোট/প্রজেক্ট সার্ভারে ব্যক্তিগত থাকে
-- অ্যাটাচমেন্ট নিয়ে আলোচনা করা যায়
+- কথোপকথন ও Owner-এর অনুমোদিত নোট/প্রজেক্ট মনে রাখে
+- তথ্য শুধু Owner অ্যাকাউন্টের সাথে যুক্ত থাকে
 - অন্য ইউজারের সাথে শেয়ার হয় না
 
 ### ৬. ডেভেলপার মোড
-- Badboy Native ইঞ্জিন ফিচার প্ল্যান, কোড, টেস্ট ও PR প্রস্তুতিতে সাহায্য করে
-- নিজে মার্জ বা প্রোডাকশন ডিপ্লয় করে না
+- কোড লেখা, ফিচার প্ল্যান করা, টেস্ট ও পুল রিকোয়েস্ট প্রস্তুত করতে সাহায্য করে
+- নিজে থেকে ডিপ্লয় বা মার্জ করে না
 
-### ৭. Capabilities ও ১২টি Internal skills
-- Settings থেকে capability টুল চালু করা যায় (ডিফল্টে বন্ধ)
-- Capabilities স্ক্রিনে ১২টি first-party internal skill: File Management, Web & Information Gathering, Image & Video Generation, Browser Control, Mini-App Development, Reverse Engineering, Pet Pack, Language Translation, UI Design, Content Classification, Sub-agent, Session & Worktree Management
-- রিস্ক, অনুমোদন প্রয়োজন, configured/unconfigured, টুল সংখ্যা ও Owner ও user toggle দেখায়
-- read-only অপারেশন সিলেক্ট করে চালানো যায়; side-effecting / high-privilege টুলে সবসময় Owner ও user অনুমোদন লাগে
-- Device-only টুল authenticated Worker↔device job bridge দিয়ে চলে; ডিভাইস না থাকলে সৎভাবে fail করে
-
-### ৮. দৈনন্দিন কাজ (শুধু অনুমোদিত)
-- YouTube-এ গান সার্চ খোলা
-- অনুমোদিত অ্যাপ (Chrome, Gmail, Maps, WhatsApp, Telegram) খোলা
-- Wi-Fi / Bluetooth / Sound / App settings খোলা
-- লোকাল রিমাইন্ডার ও ক্যালেন্ডার ড্রাফট
+### ৭. দৈনন্দিন কাজ (অনুমোদিত)
+- YouTube-এ গান খোঁজা
+- Chrome, Gmail, Maps, WhatsApp, Telegram খোলা
+- Wi-Fi / Bluetooth / সাউন্ড সেটিংস খোলা
+- রিমাইন্ডার ও ক্যালেন্ডার ড্রাফট তৈরি
 - লাইভ ওয়েব সার্চ
 
-### ৯. স্ক্রিন অ্যাওয়ারনেস
-- Android accessibility সেটিংসে চালু থাকলে দৃশ্যমান স্ক্রিন টেক্সট পড়তে পারে
+### ৮. ক্যাপাবিলিটি (ঐচ্ছিক / opt-in) ও ১২টি Internal Skill
+- Settings থেকে চ্যাটের জন্য ক্যাপাবিলিটি টুল চালু করা যায়; ডিফল্টে বন্ধ থাকে
+- চ্যাট সংরক্ষিত ক্যাপাবিলিটি দেখাতে পারে এবং শুধু একটি স্পষ্টভাবে বেছে নেওয়া read-only অপারেশন চালাতে পারে
+- লিখন / side-effecting / connected MCP টুল Capabilities স্ক্রিন ও Owner & user অনুমোদন ছাড়া চালানো হয় না
+- Capabilities স্ক্রিনে ১২টি first-party internal skill তালিকা দেখায়: প্রতিটিতে ঝুঁকি (read_only / side_effect / high_privilege), Owner & user অনুমোদন লাগবে কিনা, configured/unconfigured অবস্থা, টুল সংখ্যা এবং একটি চালু/বন্ধ (toggle) বাটন থাকে
+- Internal skill-এর read-only কাজ বেছে নিলে অনুমোদন ছাড়াই চলে; side-effecting বা high-privilege কাজ সবসময় Owner & user অনুমোদন চায়
+- Image & Video Generation এবং Session & Worktree Management ডিফল্টে **unconfigured** থাকে — Owner Worker-এ নির্দিষ্ট সেটিং দিলে তবেই চালু হয়; আগে থেকে বানানো configured/connected capability আগের মতোই কাজ করে
+- Device-নির্ভর কাজ (ব্রাউজার, ডিভাইস ফাইল, মিনি-অ্যাপ, পেট, প্যাকেজ পরিদর্শন) লগইন করা অ্যাপ চালু থাকলে নিরাপদ Worker↔device ব্রিজ দিয়ে চলে; ডিভাইস না থাকলে সৎভাবে ব্যর্থতা জানায়, ভুয়া সফলতা দেখায় না
+- সমর্থন না করা MCP/OpenAPI রূপান্তর ব্যর্থতা সৎভাবে জানানো হয়, ভুয়া synthesized skill হিসেবে সেভ করা হয় না
 
-### ১০. ইন্টিগ্রেশন
-- Home Assistant, Slack, Discord — শুধু Owner সার্ভারে কনফিগ করলে কাজ করে
+### ৯. বিল্ট-ইন অটো-স্কিল (১২টি ক্যাপাবিলিটি ক্যাটাগরি)
+- Main Chat ও Developer Mode-এ ১২টি ক্যাপাবিলিটি ক্যাটাগরি স্বয়ংক্রিয় auto-skill হিসেবে কাজ করে: File Management, Web & Information Gathering, Image & Video Generation, Browser Control, Mini-App Development, Reverse Engineering, Pet Pack, Language Translation, UI Design, Content Classification, Sub-agent এবং Session & Worktree Management
+- প্রতিটি ক্যাটাগরির জন্য Badboy-র নিজস্ব প্রথম পক্ষের internal skill আছে; কোনো external MCP বা third-party extension ডাউনলোড/ইনস্টল করা লাগে না (চাইলে আলাদাভাবে connected MCP/OpenAPI adapter যোগ করা যায়)
+- Side-effecting বা high-privilege কাজে Owner & user অনুমোদন লাগে; চ্যাট নিজে থেকে write বা MCP/internal side-effecting action চালায় না
+- Reverse Engineering (`extension_rea`) আলাদাভাবে bundled/downloaded/auto-installed নয় — Badboy-র নিজস্ব internal `reverse_engineering` skill (Worker static analyzer + ডিভাইস স্যান্ডবক্স পরিদর্শন) ব্যবহার হয়; আসল টুল ফলাফল ছাড়া কখনো APK/ফাইল বিশ্লেষণ হয়েছে বলে দাবি করে না
+- চালু/বন্ধ করতে Capabilities স্ক্রিনের Internal skills তালিকার toggle ব্যবহার করা যায়; বন্ধ/unconfigured skill চললে সৎভাবে কারণ জানায়
+
+### ১০. স্ক্রিন অ্যাওয়ারনেস
+- Android Accessibility সেটিংসে চালু করলে স্ক্রিনের লেখা পড়তে পারে
+- শুধু তখনই কাজ করে যখন ইউজার নিজে চালু করে
+
+### ১১. ইন্টিগ্রেশন
+- Home Assistant, Slack, Discord — শুধু Owner সার্ভারে কনফিগ করলে
 
 ---
 
