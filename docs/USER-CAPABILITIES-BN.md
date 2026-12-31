@@ -120,3 +120,8 @@ Owner Token দিয়ে লগইন করলে Badboy তোমাকে **�
 ---
 
 *এই গাইডটি `docs/AI-SUMMARY.md` এর সাথে সামঞ্জস্য রেখে লেখা। নতুন ফিচার যোগ হলে দুটোই একই PR-এ আপডেট করতে হবে।*
+
+
+## Internal skills D1 auto-sync
+
+Owner-authenticated রিকোয়েস্টে internal skills D1 (`ai_skills`) এ অটো-সিঙ্ক হয়। `registry.ts`-এ নতুন স্কিল যোগ করলে পরের সিঙ্কে প্রতিটি owner-এর জন্য মেটাডেটা সারি তৈরি হয়; endpoint/key D1-এ রাখা হয় না।

@@ -1,18 +1,16 @@
 # Badboy007 — Skills & MCP Catalog (Implemented)
 
 > **Status:** All 12 capability categories are implemented as **first-party internal Badboy skills** wired into the Universal Capability Layer, discoverable/toggleable in the Capabilities API + mobile UI, and included in the automatic Main Chat + Developer Mode auto-skill prompt pack.
-> **Runtime:** `GET /api/capabilities/catalog` · `GET /api/capabilities/internal-skills` · `POST /api/capabilities/internal-skills/:id/toggle` · internal capability registration/run through `/api/capabilities` · device bridge `/api/internal-skills/jobs/*`.
+> **Runtime:** `GET /api/capabilities/catalog` · `GET /api/capabilities/internal-skills` · `POST /api/capabilities/internal-skills/:id/toggle` · `POST /api/capabilities/internal-skills/sync` · internal capability registration/run through `/api/capabilities` · device bridge `/api/internal-skills/jobs/*`.
 > **Mobile:** Internal skills are listed on the Capabilities screen with risk, approval requirement, configured/unconfigured status, tool count, and an Owner & user toggle. Internal capabilities can be created and run from the same screen; read-only operations run without approval, side-effecting operations always ask for Owner & user approval.
 > **Not external MCP servers:** none of the 12 internal skills require or auto-download a third-party extension or MCP server. Connected MCP and OpenAPI adapters remain optional and continue to work.
 
-## Future D1 metadata sync (separate PR)
+## D1 metadata sync (ai_skills)
 
-A later D1 PR will add an additive `ai_skills` metadata table and sync routes. **Contract is locked** in [`docs/D1-INTERNAL-SKILLS-SYNC.md`](./D1-INTERNAL-SKILLS-SYNC.md). That PR must:
+Internal skills auto-sync to D1 (`ai_skills`) on Owner-authenticated requests. Add a new skill to `registry.ts` → next sync inserts it for every owner. Migration is schema-only (`migrations/0008_ai_skills_sync.sql`); no manual INSERT. `ai_skills` stores metadata only; owner endpoints/keys remain in owner config, never in `metadata_json`. Enable/disable remains in `internal_skill_settings`. Contract: [`docs/D1-INTERNAL-SKILLS-SYNC.md`](./D1-INTERNAL-SKILLS-SYNC.md).
 
-- Use migration `0008_ai_skills_sync.sql` (or higher) — do not edit or reuse `0007`.
-- Read `INTERNAL_SKILLS` from `functions/api/internalSkills/registry.ts` (do not modify registry).
-- Add only new files (`sync.ts`, `internalSkillsSync.test.ts`) and minimal hooks.
-- Branch from `main` **after** this PR merges; do not use orphaned `feat/capability-catalog-*` branches.
+- Explicit: `POST /api/capabilities/internal-skills/sync` (verified Owner auth).
+- Lazy (throttled): on `GET /api/capabilities/internal-skills` when row count < registry size.
 
 ## Architecture (Universal Capability Layer cascade)
 
@@ -78,6 +76,7 @@ All 12 categories are automatically injected as routing/workflow guidance into t
 ```http
 GET  /api/capabilities/catalog
 GET  /api/capabilities/internal-skills
+POST /api/capabilities/internal-skills/sync
 POST /api/capabilities/internal-skills/:id/toggle     { "enabled": boolean }
 GET  /api/internal-skills/jobs/next
 GET  /api/internal-skills/jobs/:id
@@ -95,11 +94,14 @@ All routes require verified Owner authentication. Responses never include secret
 | `functions/api/capabilityFraming.ts` | Shared `wrapUntrusted` framing |
 | `functions/api/capabilityErrors.ts` | Shared `ApprovalRequiredError` |
 | `functions/api/internalSkills/` | Worker registry, service/validation, HTTP routes, D1 bridge, settings and 12 skill modules |
+| `functions/api/internalSkills/sync.ts` | Registry → `ai_skills` INSERT OR IGNORE sync + throttled lazy helper |
 | `functions/api/internalSkills.test.ts` | Registration, catalog alignment, resolver end-to-end, approval, bridge, unconfigured, SSRF/framing, secret-grep tests |
+| `functions/api/internalSkillsSync.test.ts` | D1 sync idempotency, auth, auto-add, throttle, no-secrets tests |
 | `functions/api/capabilities.ts` | Universal Capability Layer with `internal` source/fallback/run/chat handling |
 | `functions/api/autoSkills.ts` | 12 auto-skill definitions + bounded prompt builder |
 | `migrations/0007_internal_skills.sql` | Additive internal settings/jobs/workspace/dev-session tables + capability table rebuild allowing `internal` |
-| `docs/D1-INTERNAL-SKILLS-SYNC.md` | Locked contract for future D1 `ai_skills` metadata sync PR |
+| `migrations/0008_ai_skills_sync.sql` | Schema-only `ai_skills` (+ optional `ai_skill_runs`) metadata tables |
+| `docs/D1-INTERNAL-SKILLS-SYNC.md` | Locked contract for D1 `ai_skills` metadata sync |
 | `artifacts/mobile/lib/assistant/internalSkills/` | Device sandbox, files, browser controller, mini-apps, package inspection, pet assets, dispatcher, authenticated job poller |
 | `artifacts/mobile/components/InternalBrowserHost.tsx` | Hidden WebView host attached to browser controller |
 | `artifacts/mobile/lib/assistant/capabilities.ts` | `internal` source, internal skill list/toggle, approval detection |
@@ -114,5 +116,6 @@ All routes require verified Owner authentication. Responses never include secret
 - Catalog `allowedSources` must only list sources `resolveCapability` truly supports; never advertise an unimplemented synthesis path.
 - Device actions always go through the authenticated Worker↔device bridge; never invent a device result on the Worker.
 - Never hardcode provider URLs, API keys, or identity text into the catalog or internal skills.
+- New skills added to `registry.ts` auto-insert into `ai_skills` on the next Owner sync; no migration seed INSERTs.
 
-*Updated 2026-12-30 — D1 sync contract linked; all 12 categories remain first-party internal skills with catalog alignment, Capabilities API/UI discovery and toggle, and an authenticated device bridge.*
+*Updated 2026-12-31 — D1 `ai_skills` auto-sync implemented (schema-only migration + Owner-auth explicit/lazy sync).*

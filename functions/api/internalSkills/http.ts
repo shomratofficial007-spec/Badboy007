@@ -7,6 +7,7 @@ import { INTERNAL_HTTP_MAX_BODY_CHARS } from "./limits.ts";
 import { getInternalSkill } from "./registry.ts";
 import { listInternalSkillViews, getInternalSkillView } from "./service.ts";
 import { setInternalSkillEnabled } from "./settings.ts";
+import { maybeLazySyncInternalSkills, syncInternalSkillsToD1 } from "./sync.ts";
 import type { InternalSkillDatabase, InternalSkillEnv, InternalSkillId } from "./types.ts";
 
 export interface InternalSkillHttpEnv extends InternalSkillEnv {
@@ -115,8 +116,34 @@ export async function handleInternalSkillCapabilityRoutes(
   env: InternalSkillHttpEnv,
   ownerId: string,
 ): Promise<Response | null> {
+  // Explicit Owner-auth sync: POST /api/capabilities/internal-skills/sync
+  if (pathname === "/api/capabilities/internal-skills/sync" && request.method === "POST") {
+    if (!hasOwner(ownerId)) return json({ code: "UNAUTHORIZED", error: "Verified owner identity is required." }, 401);
+    if (!env.AGENT_DB) return json({ code: "DB_NOT_CONFIGURED", error: "Capability storage is not configured." }, 503);
+    try {
+      const result = await syncInternalSkillsToD1(env.AGENT_DB, ownerId);
+      return json({
+        ok: true,
+        ownerId: result.ownerId,
+        registryCount: result.registryCount,
+        inserted: result.inserted,
+        totalForOwner: result.totalForOwner,
+      });
+    } catch (error) {
+      return json({
+        code: "SYNC_FAILED",
+        error: error instanceof Error ? error.message : "Internal skills sync failed.",
+      }, 400);
+    }
+  }
+
   if (pathname === "/api/capabilities/internal-skills" && request.method === "GET") {
     if (!hasOwner(ownerId)) return json({ code: "UNAUTHORIZED", error: "Verified owner identity is required." }, 401);
+    // Minimal throttled lazy sync: only when row count < registry size.
+    // Never blocks or changes the list response shape.
+    if (env.AGENT_DB) {
+      await maybeLazySyncInternalSkills(env.AGENT_DB, ownerId);
+    }
     return json({ skills: await listInternalSkillViews(env, env.AGENT_DB, ownerId) });
   }
   const toggleMatch = pathname.match(/^\/api\/capabilities\/internal-skills\/([^/]+)\/toggle$/);
