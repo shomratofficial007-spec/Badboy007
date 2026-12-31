@@ -176,7 +176,7 @@ test("no secrets written: metadata_json and fields lack url/key/token patterns",
   // Flag actual secret *values* / credential URLs, not binding *names* in docs
   // (e.g. notes may say "needs TAVILY_API_KEY" without storing the key).
   const secretValueLike =
-    /bearer\s+[a-z0-9._\-]+|sk-[a-z0-9]{10,}|password\s*[:=]\s*\S+|https?:\/\/[^\s"']+:[^\s"']+@/i;
+    /bearer\s+[a-z0-9._-]+|sk-[a-z0-9]{10,}|password\s*[:=]\s*\S+|https?:\/\/[^\s"']+:[^\s"']+@/i;
   for (const row of db.rowsForOwner(OWNER)) {
     assert.equal(row.preferred_source, "internal");
     assert.ok(!secretValueLike.test(row.name), row.name);
