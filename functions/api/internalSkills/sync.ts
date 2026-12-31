@@ -12,10 +12,13 @@ import type { InternalSkillDatabase, InternalSkillDefinition } from "./types.ts"
 const DEFAULT_ALLOWED_SOURCES = JSON.stringify(["internal", "connected", "adapter"]);
 const DEFAULT_CATEGORY = "internal";
 
-/** Throttle window for lazy sync (ms). Avoids re-running on every GET. */
+/**
+ * Throttle window for lazy sync: 5 min, in-memory per-owner, resets on cold start
+ * (Worker isolate Map is not durable across deploys / new isolates).
+ */
 export const LAZY_SYNC_THROTTLE_MS = 5 * 60 * 1000; // 5 minutes
 
-/** In-memory last-sync timestamps keyed by owner_id (Worker isolate scope). */
+/** In-memory last-sync timestamps keyed by owner_id (Worker isolate scope; resets on cold start). */
 const lastLazySyncByOwner = new Map<string, number>();
 
 function hasOwner(ownerId: unknown): ownerId is string {
