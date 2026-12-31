@@ -75,19 +75,9 @@ Owner Token দিয়ে লগইন করলে Badboy তোমাকে **�
 - শুধু তখনই কাজ করে যখন ইউজার নিজে চালু করে
 
 ### ১১. ইন্টিগ্রেশন
-- Home Assistant, Slack, Discord — শুধু Owner সার্ভারে কনফিগ করলে
+- Home Assistant, Slack বা Discord শুধু তখনই কাজ করে যখন Owner সার্ভারে কনফিগ করেছেন
 
----
-
-## Settings
-
-**Settings > Voice & Device**
-- ভয়েস কনসেন্ট
-- মাইক্রোফোন চালু/বন্ধ
-- ভয়েস আউটপুট
-- Auto-speak
-- Wake Word (Hey Badboy)
-- Floating Assistant
+Settings **Settings > Voice & Device** (ভয়েস কনসেন্ট, মাইক্রোফোন, ভয়েস আউটপুট, auto-speak, wake word) এবং সাধারণ Settings-এ আছে। Wake word-এর জন্য ভয়েস কনসেন্ট, মাইক্রোফোন পারমিশন, Android 13+-এ নোটিফিকেশন এবং Android 8 বা নতুন লাগে। Battery unrestricted রাখলে নির্ভরযোগ্যতা বাড়ে।
 
 ---
 
