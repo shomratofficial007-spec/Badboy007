@@ -11,6 +11,8 @@ import { setAuthTokenGetter, setBaseUrl } from '@workspace/api-client-react';
 import { getOwnerToken } from '@/lib/assistant/ownerAuth';
 import { apiBaseUrl, configuredApiDomain } from '@/lib/assistant/apiDomain';
 import { canDrawFloatingAssistant, ensureFloatingAssistant, stopFloatingAssistant } from '@/lib/assistant/jarvis';
+import { startInternalSkillJobPolling } from '@/lib/assistant/internalSkills/jobPoller';
+import InternalBrowserHost from '@/components/InternalBrowserHost';
 import { Stack } from 'expo-router';
 
 const domain = configuredApiDomain();
@@ -54,6 +56,24 @@ function RootLayoutNav() {
     };
   }, [ready, assistantReady, authenticated, settings.floatingAssistantEnabled]);
 
+  useEffect(() => {
+    if (!ready || !authenticated) return;
+    let appActive = AppState.currentState === 'active';
+    const subscription = AppState.addEventListener('change', (state) => {
+      appActive = state === 'active';
+    });
+    const stop = startInternalSkillJobPolling({
+      isEnabled: () => appActive,
+      onLog: (message) => {
+        if (typeof __DEV__ !== 'undefined' && __DEV__) console.warn(`[internal-skills] ${message}`);
+      },
+    });
+    return () => {
+      subscription.remove();
+      stop();
+    };
+  }, [ready, authenticated]);
+
   // Do not let Expo Router render a deep-linked screen until the persisted
   // owner session has been restored and verified.
   if (!ready) {
@@ -67,13 +87,16 @@ function RootLayoutNav() {
   // Keep both routes registered. The login screen and tabs layout enforce
   // their own redirects after session restoration.
   return (
-    <Stack screenOptions={{ headerShown: false, headerBackTitle: 'Back' }}>
-      <Stack.Screen name="owner-login" options={{ headerShown: false, title: 'Owner Login' }} />
-      <Stack.Screen name="jarvis" options={{ headerShown: false }} />
-      <Stack.Screen name="voice" options={{ headerShown: false, title: 'Badboy Voice' }} />
-      <Stack.Screen name="developer-chat" options={{ headerShown: false, title: 'Developer Chat' }} />
-      <Stack.Screen name="(tabs)" options={{ headerShown: false, title: 'Badboy AI' }} />
-    </Stack>
+    <>
+      <Stack screenOptions={{ headerShown: false, headerBackTitle: 'Back' }}>
+        <Stack.Screen name="owner-login" options={{ headerShown: false, title: 'Owner Login' }} />
+        <Stack.Screen name="jarvis" options={{ headerShown: false }} />
+        <Stack.Screen name="voice" options={{ headerShown: false, title: 'Badboy Voice' }} />
+        <Stack.Screen name="developer-chat" options={{ headerShown: false, title: 'Developer Chat' }} />
+        <Stack.Screen name="(tabs)" options={{ headerShown: false, title: 'Badboy AI' }} />
+      </Stack>
+      <InternalBrowserHost />
+    </>
   );
 }
 

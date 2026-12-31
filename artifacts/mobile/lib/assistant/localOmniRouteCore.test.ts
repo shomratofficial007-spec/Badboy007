@@ -337,3 +337,46 @@ test('Local OmniRoute exposes executed-tool count so a failed workflow is never 
     },
   );
 });
+
+
+test('Local OmniRoute injects all 12 auto-skills in Main Chat and Developer Mode with honest REA guidance', async () => {
+  const systemPrompts: string[] = [];
+  for (const developerMode of [false, true]) {
+    await runLocalAgenticWorkflow({
+      message: 'hello',
+      personality: 'helpful',
+      voiceLanguage: 'en-US',
+      developerMode,
+      mode: 'single',
+      history: [],
+      memoryContext: '',
+      skillContext: '',
+      enabledPlugins: [],
+      attachments: [],
+      requestCompletion: async () => ({ content: '', toolCalls: [] }),
+      executeTool: async () => ({ ok: true, result: {} }),
+      streamFinal: async (messages, onChunk) => {
+        systemPrompts.push(String(messages[0]?.content ?? ''));
+        onChunk('ok');
+      },
+      onChunk: () => undefined,
+    });
+  }
+  assert.equal(systemPrompts.length, 2);
+  for (const prompt of systemPrompts) {
+    assert.match(prompt, /BADBOY AUTO-SKILLS \(12 built-in capability categories/);
+    for (const id of [
+      'file_management', 'web_information', 'image_video_generation', 'browser_control',
+      'mini_app_development', 'reverse_engineering', 'pet_pack', 'language_translation',
+      'ui_design', 'content_classification', 'subagent', 'session_worktree',
+    ]) {
+      assert.ok(prompt.includes(`- ${id} — `), `missing ${id}`);
+    }
+    assert.match(prompt, /not extra tools/);
+    assert.match(prompt, /Owner & user approval/);
+    assert.match(prompt, /extension_rea\): not bundled and never auto-downloaded or auto-installed/);
+    assert.doesNotMatch(prompt, /ENABLED/);
+  }
+  assert.match(systemPrompts[0], /Mode: Main Chat/);
+  assert.match(systemPrompts[1], /Mode: Developer Mode/);
+});

@@ -1,6 +1,7 @@
 import { Feather } from "@expo/vector-icons";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
+import { WebView } from "react-native-webview";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useColors } from "@/hooks/useColors";
 import {
@@ -13,9 +14,18 @@ import {
   parseMcpArguments,
   supportsCapabilitiesScreen,
   type CapabilityRecord,
+  type InternalSkillView,
   type ResolveIntentOptions,
   type RunCapabilityOptions,
 } from "@/lib/assistant/capabilities";
+import {
+  extractMiniAppPreview,
+  extractQueuedInternalSkillJob,
+  formatInternalSkillJobResult,
+  pollInternalSkillJob,
+} from "@/lib/assistant/internalSkillJobs";
+import { createExpoSandboxFs } from "@/lib/assistant/internalSkills/sandbox";
+import { pickAndImportDocument } from "@/lib/assistant/internalSkills/deviceFiles";
 
 interface PendingApproval {
   capability: CapabilityRecord;
@@ -31,6 +41,7 @@ export default function CapabilitiesScreen() {
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
   const [items, setItems] = useState<CapabilityRecord[]>([]);
+  const [internalSkills, setInternalSkills] = useState<InternalSkillView[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -48,25 +59,98 @@ export default function CapabilitiesScreen() {
   const [runError, setRunError] = useState<string | null>(null);
   const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
   const [lastRunResult, setLastRunResult] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ name: string; html: string; truncated: boolean } | null>(null);
+  const [importing, setImporting] = useState(false);
+  const mountedRef = useRef(true);
+  const runGenerationRef = useRef(0);
 
   const supported = supportsCapabilitiesScreen(Platform.OS, Platform.Version);
 
+  const loadInternalSkills = async (): Promise<InternalSkillView[]> => {
+    if (typeof capabilityClient.listInternalSkills !== "function") return [];
+    return capabilityClient.listInternalSkills();
+  };
+
   const reload = async () => {
     try {
-      setItems(await capabilityClient.list());
+      const [rows, skills] = await Promise.all([capabilityClient.list(), loadInternalSkills()]);
+      setItems(rows);
+      setInternalSkills(Array.isArray(skills) ? skills : []);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Capabilities লোড করা যায়নি।");
     }
   };
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      runGenerationRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
     let active = true;
     if (!supported) { setLoading(false); return; }
-    void capabilityClient.list().then((rows) => { if (active) setItems(rows); })
+    void Promise.all([capabilityClient.list(), loadInternalSkills()])
+      .then(([rows, skills]) => {
+        if (!active) return;
+        setItems(rows);
+        setInternalSkills(Array.isArray(skills) ? skills : []);
+      })
       .catch((cause) => { if (active) setError(cause instanceof Error ? cause.message : "Capabilities লোড করা যায়নি।"); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [supported]);
+
+  const onToggleInternalSkill = async (skill: InternalSkillView) => {
+    if (busyId) return;
+    setBusyId(`internal:${skill.id}`); setError(null); setNotice(null);
+    try {
+      if (typeof capabilityClient.toggleInternalSkill !== "function") {
+        throw new Error("Internal skill toggle API unavailable.");
+      }
+      const updated = await capabilityClient.toggleInternalSkill(skill.id, !skill.enabled);
+      setInternalSkills((rows) => rows.map((row) => (row.id === updated.id ? updated : row)));
+      setNotice(`${updated.name}: ${updated.enabled ? "চালু" : "বন্ধ"}`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Internal skill আপডেট করা যায়নি।");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const onImportDocument = async () => {
+    if (importing) return;
+    setImporting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const fs = createExpoSandboxFs();
+      const imported = await pickAndImportDocument(fs);
+      if (!mountedRef.current) return;
+      if (!imported) {
+        setNotice("ডকুমেন্ট নির্বাচন বাতিল হয়েছে।");
+        return;
+      }
+      let path = "imports/";
+      let size = 0;
+      try {
+        const parsed = JSON.parse(imported) as { path?: unknown; size?: unknown };
+        if (typeof parsed.path === "string") path = parsed.path;
+        if (typeof parsed.size === "number") size = parsed.size;
+      } catch {
+        // Keep the generic notice if the result is not JSON.
+      }
+      setNotice(`ডিভাইস ফাইলে ইমপোর্ট হয়েছে: ${path} (${size} বাইট)`);
+    } catch (cause) {
+      if (mountedRef.current) {
+        setError(cause instanceof Error ? cause.message : "ডকুমেন্ট ইমপোর্ট করা যায়নি।");
+      }
+    } finally {
+      if (mountedRef.current) setImporting(false);
+    }
+  };
 
   const resolveIntent = async () => {
     if (!intentText.trim() || busyId) return;
@@ -90,6 +174,37 @@ export default function CapabilitiesScreen() {
     }
   };
 
+  const showPreviewIfAny = (tool: string, raw: unknown, fallbackName: string) => {
+    let text: string | null = null;
+    if (typeof raw === "string") {
+      text = raw;
+    } else if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const record = raw as Record<string, unknown>;
+      if (typeof record.previewHtml === "string") {
+        const previewResult = extractMiniAppPreview({
+          tool: tool || "mini_app_run",
+          result: JSON.stringify(record),
+        });
+        if (previewResult) {
+          const name = typeof record.name === "string" && record.name.trim() ? record.name : fallbackName;
+          setPreview({ name, html: previewResult.previewHtml, truncated: previewResult.previewTruncated });
+          return;
+        }
+      }
+    }
+    if (!text) return;
+    const previewResult = extractMiniAppPreview({ tool: tool || "mini_app_run", result: text });
+    if (!previewResult) return;
+    let name = fallbackName;
+    try {
+      const parsed = JSON.parse(text) as { name?: unknown };
+      if (typeof parsed.name === "string" && parsed.name.trim()) name = parsed.name;
+    } catch {
+      // Keep the fallback name.
+    }
+    setPreview({ name, html: previewResult.previewHtml, truncated: previewResult.previewTruncated });
+  };
+
   const executeRun = async (
     capability: CapabilityRecord,
     inputs: Record<string, unknown>,
@@ -99,6 +214,9 @@ export default function CapabilitiesScreen() {
     authToken?: string,
     operation?: string,
   ) => {
+    const runId = runGenerationRef.current + 1;
+    runGenerationRef.current = runId;
+    const isCurrent = () => mountedRef.current && runGenerationRef.current === runId;
     setBusyId(capability.id); setError(null); setNotice(null); setLastRunResult(null);
     try {
       const options: RunCapabilityOptions = {
@@ -110,29 +228,80 @@ export default function CapabilitiesScreen() {
       const result = Object.keys(options).length > 0
         ? await capabilityClient.run(capability.id, inputs, approved, options)
         : await capabilityClient.run(capability.id, inputs, approved);
+      if (!isCurrent()) return;
+
+      const queued = extractQueuedInternalSkillJob(result);
+      if (queued) {
+        const jobClient = capabilityClient as typeof capabilityClient & {
+          getInternalSkillJob?: typeof capabilityClient.getInternalSkillJob;
+        };
+        if (typeof jobClient.getInternalSkillJob !== "function") {
+          setNotice(`ডিভাইস কাজ কিউ হয়েছে: ${queued.tool} (${queued.jobId})`);
+          setLastRunResult(JSON.stringify(queued, null, 2));
+          return;
+        }
+        setNotice(`ডিভাইসে কাজ চলছে: ${queued.tool} — চূড়ান্ত ফলের অপেক্ষা করা হচ্ছে…`);
+        setLastRunResult("ডিভাইসের চূড়ান্ত ফলের অপেক্ষায়…");
+        const job = await pollInternalSkillJob(queued.jobId, {
+          getJob: (jobId) => jobClient.getInternalSkillJob!(jobId),
+          intervalMs: 1000,
+          timeoutMs: 30_000,
+          shouldStop: () => !isCurrent(),
+        });
+        if (!isCurrent()) return;
+        const formatted = formatInternalSkillJobResult(job);
+        if (job.status === "failed") {
+          setError(formatted || "ডিভাইস কাজ ব্যর্থ হয়েছে।");
+          setLastRunResult(formatted || null);
+          setNotice(`ডিভাইস কাজ ব্যর্থ: ${capability.name}`);
+        } else {
+          setLastRunResult(formatted ? formatted.slice(0, 8000) : null);
+          setNotice(`ডিভাইস কাজ সম্পন্ন: ${capability.name}`);
+          if (job.tool === "mini_app_run") {
+            const appName = typeof job.args?.name === "string" ? job.args.name : capability.name;
+            showPreviewIfAny(job.tool, job.result, appName);
+          }
+        }
+        if (!isCurrent()) return;
+        await reload();
+        return;
+      }
+
       setNotice(`চালানো হয়েছে: ${capability.name} — ${CAPABILITY_SOURCE_LABELS[capability.sourceType]}`);
       try {
         const rec = result && typeof result === "object" ? result as Record<string, unknown> : null;
         if (rec && Array.isArray(rec.outputs)) {
-          const lines = (rec.outputs as { tool?: string; output?: string }[])
+          const outputs = rec.outputs as { tool?: string; output?: string }[];
+          const lines = outputs
             .map((o) => `${o.tool ?? "step"}:\n${String(o.output ?? "").slice(0, 4000)}`)
             .filter(Boolean);
           setLastRunResult(lines.join("\n\n") || JSON.stringify(result).slice(0, 4000));
+          for (const entry of outputs) {
+            if (typeof entry.tool === "string" && entry.tool === "mini_app_run" && typeof entry.output === "string") {
+              showPreviewIfAny(entry.tool, entry.output, capability.name);
+            }
+          }
         } else if (rec && rec.output !== undefined) {
           setLastRunResult(typeof rec.output === "string" ? rec.output.slice(0, 4000) : JSON.stringify(rec.output).slice(0, 4000));
+          if (typeof rec.output === "string") showPreviewIfAny("mini_app_run", rec.output, capability.name);
         } else if (rec && rec.result !== undefined) {
           setLastRunResult(typeof rec.result === "string" ? rec.result.slice(0, 4000) : JSON.stringify(rec.result).slice(0, 4000));
+          if (typeof rec.result === "string") showPreviewIfAny("mini_app_run", rec.result, capability.name);
         } else if (result !== undefined && result !== null) {
           setLastRunResult(typeof result === "string" ? result.slice(0, 4000) : JSON.stringify(result).slice(0, 4000));
         }
       } catch {
         setLastRunResult(null);
       }
+      if (!isCurrent()) return;
       await reload();
     } catch (cause) {
+      if (!isCurrent()) return;
       setError(cause instanceof Error ? cause.message : "Capability চালানো যায়নি।");
       setLastRunResult(null);
-    } finally { setBusyId(null); }
+    } finally {
+      if (isCurrent()) setBusyId(null);
+    }
   };
 
   const requestRun = (
@@ -206,7 +375,7 @@ export default function CapabilitiesScreen() {
       let operationId: string | undefined;
       if (operations.length > 0) {
         if (!runOperation || !operations.some((operation) => operation.id === runOperation)) {
-          throw new Error("OpenAPI অপারেশন নির্বাচন করুন।");
+          throw new Error(runTarget.sourceType === "internal" ? "Internal অপারেশন নির্বাচন করুন।" : "OpenAPI অপারেশন নির্বাচন করুন।");
         }
         operationId = runOperation;
       }
@@ -253,7 +422,7 @@ export default function CapabilitiesScreen() {
       <Text style={[styles.eyebrow, { color: colors.primary }]}>UNIVERSAL CAPABILITY LAYER</Text>
       <Text style={[styles.title, { color: colors.foreground }]}>Capabilities</Text>
       <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>
-        “GitHub MCP কানেক্ট করে কাজ করো” বা “Stripe plugin যোগ করে…” বললে Badboy MCP বা OpenAPI adapter চেষ্টা করবে। কার্যকর সমতুল্য না বানাতে পারলে কিছু সংরক্ষণ না করে কারণ জানাবে।
+        “GitHub MCP কানেক্ট করে কাজ করো” বা “Stripe plugin যোগ করে…” বললে Badboy MCP বা OpenAPI adapter চেষ্টা করবে। ১২টি ক্যাটাগরির জন্য Badboy-র নিজস্ব Internal skill আগে থেকেই আছে; কার্যকর কিছু না পেলে কিছু সংরক্ষণ না করে কারণ জানাবে।
       </Text>
 
       <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
@@ -298,6 +467,53 @@ export default function CapabilitiesScreen() {
         <Pressable onPress={() => void resolveIntent()} disabled={busyId !== null || !intentText.trim()} style={[styles.primaryButton, { backgroundColor: colors.primary }]} accessibilityLabel="Capability তৈরি করুন">
           <Text style={[styles.primaryButtonText, { color: colors.primaryForeground }]}>{busyId === "intent" ? "তৈরি হচ্ছে…" : "Connect / তৈরি করুন"}</Text>
         </Pressable>
+      </View>
+
+      <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Internal skills ({internalSkills.length})</Text>
+        <Text style={[styles.meta, { color: colors.mutedForeground }]}>
+          Badboy-র প্রথম পক্ষের skill — external MCP ছাড়াই Universal Capability Layer-এ যুক্ত। Toggle করলে Owner & user-এর জন্য এটি বন্ধ/চালু হবে।
+        </Text>
+        <Text style={[styles.meta, { color: colors.mutedForeground }]}>
+          ফাইল ব্যবস্থাপনা skill-এর জন্য ডিভাইস থেকে নির্বাচিত ডকুমেন্ট অ্যাপ-প্রাইভেট sandbox-এর imports/ ফোল্ডারে কপি করুন।
+        </Text>
+        <Pressable
+          onPress={() => void onImportDocument()}
+          disabled={importing}
+          style={[styles.primaryButton, { backgroundColor: colors.primary }]}
+          accessibilityLabel="ডিভাইস ফাইল ইমপোর্ট"
+        >
+          <Text style={[styles.primaryButtonText, { color: colors.primaryForeground }]}>
+            {importing ? "ইমপোর্ট হচ্ছে…" : "ডিভাইস ফাইল ইমপোর্ট"}
+          </Text>
+        </Pressable>
+        {internalSkills.map((skill) => (
+          <View key={skill.id} style={[styles.row, { borderTopColor: colors.border }]}>
+            <View style={{ flex: 1, gap: 3 }}>
+              <Text style={[styles.rowName, { color: colors.foreground }]}>{skill.name} · {skill.nameBn}</Text>
+              <Text style={[styles.meta, { color: colors.primary }]}>
+                {skill.id} · {skill.risk} · {skill.enabled ? "চালু" : "বন্ধ"}
+              </Text>
+              <Text style={[styles.meta, { color: colors.mutedForeground }]}>
+                {skill.requiresApproval ? "Owner & user নিশ্চয়ায়ন লাগবে" : "Read-only — Owner & user নিশ্চয়ায়ন ছাড়াই চলবে"}
+              </Text>
+              <Text style={[styles.meta, { color: skill.configured ? colors.mutedForeground : colors.primary }]}>
+                {skill.configured ? "Configured" : `Not configured${skill.unconfiguredReason ? ` — ${skill.unconfiguredReason}` : ""}`}
+              </Text>
+              <Text style={[styles.meta, { color: colors.mutedForeground }]}>
+                {skill.tools.length} টি টুল
+              </Text>
+            </View>
+            <Pressable
+              onPress={() => void onToggleInternalSkill(skill)}
+              disabled={busyId !== null}
+              style={[styles.smallButton, { backgroundColor: colors.secondary }]}
+              accessibilityLabel={`Toggle internal skill ${skill.id}`}
+            >
+              <Text style={[styles.smallButtonText, { color: colors.foreground }]}>{skill.enabled ? "বন্ধ করুন" : "চালু করুন"}</Text>
+            </Pressable>
+          </View>
+        ))}
       </View>
 
       <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
@@ -347,7 +563,11 @@ export default function CapabilitiesScreen() {
               contentContainerStyle={{ gap: 8 }}
               keyboardShouldPersistTaps="handled"
               nestedScrollEnabled
-              accessibilityLabel={runTarget?.sourceType === "connected" ? "MCP টুল তালিকা" : "OpenAPI অপারেশন ও ইনপুট তালিকা"}
+              accessibilityLabel={runTarget?.sourceType === "connected"
+                ? "MCP টুল তালিকা"
+                : runTarget?.sourceType === "internal"
+                  ? "Internal অপারেশন ও ইনপুট তালিকা"
+                  : "OpenAPI অপারেশন ও ইনপুট তালিকা"}
             >
               {runTarget?.sourceType === "connected" ? (
                 <View style={{ gap: 6 }}>
@@ -390,7 +610,11 @@ export default function CapabilitiesScreen() {
                 <View style={{ gap: 8 }}>
                   {runOperations.length > 0 ? (
                     <>
-                      <Text style={[styles.meta, { color: colors.mutedForeground }]}>OpenAPI অপারেশন নির্বাচন করুন (শুধু নির্বাচিতটি চালবে):</Text>
+                      <Text style={[styles.meta, { color: colors.mutedForeground }]}>
+                        {runTarget?.sourceType === "internal"
+                          ? "Internal অপারেশন নির্বাচন করুন (শুধু নির্বাচিতটি চলবে):"
+                          : "OpenAPI অপারেশন নির্বাচন করুন (শুধু নির্বাচিতটি চালবে):"}
+                      </Text>
                       {runOperations.map((operation) => (
                         <Pressable
                           key={operation.id}
@@ -461,6 +685,46 @@ export default function CapabilitiesScreen() {
           </View>
         </View>
       </Modal>
+
+      <Modal visible={preview !== null} transparent animationType="fade" onRequestClose={() => setPreview(null)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: colors.card, borderColor: colors.border, maxHeight: modalMaxHeight }]}>
+            <Text style={[styles.sectionTitle, { color: colors.foreground }]}>
+              মিনি-অ্যাপ প্রিভিউ{preview?.name ? `: ${preview.name}` : ""}
+            </Text>
+            {preview?.truncated ? (
+              <Text style={[styles.meta, { color: colors.primary }]}>
+                প্রিভিউ HTML আকারসীমার কারণে সংক্ষিপ্ত করা হয়েছে; পূর্ণ ফাইল sandbox-এ সংরক্ষিত আছে।
+              </Text>
+            ) : null}
+            {preview ? (
+              <View style={styles.previewFrame}>
+                <WebView
+                  source={{ html: preview.html }}
+                  style={styles.previewWebView}
+                  originWhitelist={["*"]}
+                  javaScriptEnabled
+                  domStorageEnabled={false}
+                  allowFileAccess={false}
+                  allowFileAccessFromFileURLs={false}
+                  allowUniversalAccessFromFileURLs={false}
+                  mixedContentMode="never"
+                  setSupportMultipleWindows={false}
+                  onShouldStartLoadWithRequest={(request) => {
+                    const url = request.url ?? "";
+                    return url === "about:blank" || url.startsWith("about:blank#") || url.startsWith("about:blank?");
+                  }}
+                />
+              </View>
+            ) : null}
+            <View style={styles.modalActions}>
+              <Pressable onPress={() => setPreview(null)} style={[styles.smallButton, { backgroundColor: colors.secondary }]} accessibilityLabel="প্রিভিউ বন্ধ করুন">
+                <Text style={[styles.smallButtonText, { color: colors.foreground }]}>বন্ধ করুন</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -487,4 +751,6 @@ const styles = StyleSheet.create({
   modalCard: { width: "100%", borderWidth: 1, borderRadius: 16, padding: 16, gap: 10 },
   modalScroll: { flexShrink: 1 },
   modalActions: { flexDirection: "row", gap: 8, justifyContent: "flex-end", marginTop: 6 },
+  previewFrame: { flexShrink: 1, minHeight: 220, borderRadius: 12, overflow: "hidden", borderWidth: 1, borderColor: "#333" },
+  previewWebView: { flex: 1, backgroundColor: "transparent" },
 });

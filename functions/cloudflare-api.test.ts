@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { handleApiRequest as rawHandleApiRequest } from "./api/[[path]].ts";
+import { handleCapabilityRequest as handleCatalogCapabilityRequest } from "./api/capabilitiesWithCatalog.ts";
 
 
 const TEST_OWNER_TOKEN = "a".repeat(43);
@@ -225,4 +226,38 @@ test("chat converts provider rate limits into a clear 429 response", async () =>
   const payload = await response.json() as { code: string; error: string };
   assert.equal(payload.code, "AI_PROVIDER_RATE_LIMIT");
   assert.equal(payload.error.includes("provider details"), false);
+});
+
+test("capability catalog route lists all 12 categories for the owner", async () => {
+  const response = await handleApiRequest(request("/api/capabilities/catalog"), {});
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("Access-Control-Allow-Origin"), "*");
+  const payload = await response.json() as { categories: Array<{ id: string; requiresApproval: boolean }> };
+  assert.equal(payload.categories.length, 12);
+  assert.equal(payload.categories.filter((category) => category.requiresApproval).length, 9);
+});
+
+test("capability catalog route supports CORS preflight and browser reads", async () => {
+  const preflight = await rawHandleApiRequest(
+    new Request("https://example.test/api/capabilities/catalog", { method: "OPTIONS" }),
+    {},
+  );
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get("Access-Control-Allow-Origin"), "*");
+  assert.equal(preflight.headers.get("Access-Control-Allow-Methods")?.includes("GET"), true);
+
+  const response = await handleApiRequest(request("/api/capabilities/catalog"), {});
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("Access-Control-Allow-Origin"), "*");
+});
+
+test("capability catalog route rejects a missing verified owner identity", async () => {
+  const response = await handleCatalogCapabilityRequest(
+    request("/api/capabilities/catalog"),
+    "/api/capabilities/catalog",
+    {},
+    "",
+  );
+  assert.equal(response.status, 401);
+  assert.equal((await response.json() as { code: string }).code, "UNAUTHORIZED");
 });

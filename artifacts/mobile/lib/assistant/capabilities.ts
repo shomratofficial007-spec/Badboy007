@@ -1,16 +1,41 @@
 import { requestOwnerJson } from "./ownerJsonRequest";
+import type { InternalSkillJob } from "./internalSkillJobs";
 
 /**
  * Mobile client for the Universal Capability Layer.
  * Labels are honest: a Synthesized skill is never presented as a real MCP.
  */
-export type CapabilitySourceType = "connected" | "adapter" | "synthesized";
+export type CapabilitySourceType = "internal" | "connected" | "adapter" | "synthesized";
 
 export const CAPABILITY_SOURCE_LABELS: Record<CapabilitySourceType, string> = {
+  internal: "Internal (Badboy-র নিজস্ব)",
   connected: "Connected (আসল MCP)",
   adapter: "Adapter",
   synthesized: "Synthesized (Badboy-র বানানো সমতুল্য)",
 };
+
+export type CapabilityRisk = "read_only" | "side_effect" | "high_privilege";
+
+export interface CapabilityCategoryTool {
+  name: string;
+  sideEffecting: boolean;
+  description?: string;
+}
+
+export interface CapabilityCategory {
+  id: string;
+  name: string;
+  nameBn: string;
+  description: string;
+  descriptionBn: string;
+  preferredSource: CapabilitySourceType;
+  allowedSources: CapabilitySourceType[];
+  risk: CapabilityRisk;
+  requiresApproval: boolean;
+  suggestedTools: CapabilityCategoryTool[];
+  configHints: string[];
+  notes?: string;
+}
 
 export interface CapabilitySpecStep {
   tool: string;
@@ -23,6 +48,8 @@ export interface CapabilityInputSpec {
   required: boolean;
   /** Preserved OpenAPI numeric format (e.g. int32 / int64) for precision checks. */
   format?: string;
+  /** Per-tool maximum character length for internal skill string inputs. */
+  maxLength?: number;
 }
 
 export interface CapabilityToolInfo {
@@ -37,6 +64,10 @@ export interface CapabilityOperationSpec {
   target: string;
   inputs?: CapabilityInputSpec[];
   steps?: CapabilitySpecStep[];
+  /** Internal-skill operations carry server-computed approval/side-effect flags. */
+  requiresApproval?: boolean;
+  sideEffecting?: boolean;
+  description?: string;
 }
 
 export interface CapabilitySpec {
@@ -45,6 +76,33 @@ export interface CapabilitySpec {
   tools?: CapabilityToolInfo[];
   endpoint?: string;
   operations?: CapabilityOperationSpec[];
+  /** Internal-skill capability metadata (skillId, risk, requiresApproval). */
+  skillId?: string;
+  risk?: CapabilityRisk;
+  requiresApproval?: boolean;
+}
+
+export interface InternalSkillToolSummary {
+  name: string;
+  label: string;
+  description: string;
+  sideEffecting: boolean;
+  requiresApproval: boolean;
+  inputs: CapabilityInputSpec[];
+}
+
+export interface InternalSkillView {
+  id: string;
+  name: string;
+  nameBn: string;
+  description: string;
+  risk: CapabilityRisk;
+  requiresApproval: boolean;
+  configured: boolean;
+  unconfiguredReason?: string;
+  enabled: boolean;
+  tools: InternalSkillToolSummary[];
+  notes?: string;
 }
 
 export interface CapabilityRecord {
@@ -122,6 +180,10 @@ export function createCapabilityClient(request: Requester = requestOwnerJson as 
       const res = await request<{ capabilities: CapabilityRecord[] }>("/capabilities", "GET");
       return Array.isArray(res.capabilities) ? res.capabilities : [];
     },
+    async listCatalog(): Promise<CapabilityCategory[]> {
+      const res = await request<{ categories: CapabilityCategory[] }>("/capabilities/catalog", "GET");
+      return Array.isArray(res.categories) ? res.categories : [];
+    },
     async resolveIntent(text: string, opts: ResolveIntentOptions = {}): Promise<{ sourceType: CapabilitySourceType; label: string; capability: CapabilityRecord }> {
       return request("/capabilities/intent", "POST", {
         text,
@@ -142,6 +204,31 @@ export function createCapabilityClient(request: Requester = requestOwnerJson as 
     },
     async remove(id: string): Promise<void> {
       await request(`/capabilities/${id}`, "DELETE");
+    },
+    async listInternalSkills(): Promise<InternalSkillView[]> {
+      const res = await request<{ skills: InternalSkillView[] }>("/capabilities/internal-skills", "GET");
+      return Array.isArray(res.skills) ? res.skills : [];
+    },
+    async toggleInternalSkill(id: string, enabled: boolean): Promise<InternalSkillView> {
+      const res = await request<{ skill: InternalSkillView }>(
+        `/capabilities/internal-skills/${encodeURIComponent(id)}/toggle`,
+        "POST",
+        { enabled },
+      );
+      return res.skill;
+    },
+    async getInternalSkillJob(jobId: string): Promise<InternalSkillJob> {
+      if (typeof jobId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(jobId)) {
+        throw new Error("Device job id is invalid.");
+      }
+      const res = await request<{ job: InternalSkillJob }>(
+        `/internal-skills/jobs/${encodeURIComponent(jobId)}`,
+        "GET",
+      );
+      if (!res || typeof res !== "object" || !res.job || typeof res.job !== "object") {
+        throw new Error("Device job status response is invalid.");
+      }
+      return res.job;
     },
   };
 }
@@ -168,6 +255,20 @@ export function capabilityRequiresApproval(capability: CapabilityRecord, operati
   // Connected MCP tool calls are always confirmed by the Owner in the app;
   // the server independently classifies each tool name.
   if (capability.sourceType === "connected") return true;
+  if (capability.sourceType === "internal") {
+    const operations = capability.spec?.operations ?? [];
+    const operationNeedsApproval = (operation: CapabilityOperationSpec): boolean => {
+      if (typeof operation.requiresApproval === "boolean") return operation.requiresApproval;
+      return capability.spec?.requiresApproval === true || operation.sideEffecting === true;
+    };
+    if (operationId) {
+      const operation = operations.find((op) => op.id === operationId);
+      // Unknown selections and missing metadata are never treated as safely read-only.
+      return operation ? operationNeedsApproval(operation) : true;
+    }
+    if (operations.length > 0) return operations.some(operationNeedsApproval);
+    return capability.spec?.requiresApproval !== false;
+  }
   const operations = capability.spec?.operations ?? [];
   if (operationId) {
     const operation = operations.find((op) => op.id === operationId);
@@ -231,6 +332,10 @@ export function buildCapabilityInputs(
       }
       out[input.name] = lowered === "true" || lowered === "1" || lowered === "yes";
     } else {
+      if (typeof input.maxLength === "number" && Number.isFinite(input.maxLength)
+        && input.maxLength > 0 && raw.length > input.maxLength) {
+        throw new Error(`${input.name} সর্বোচ্চ ${input.maxLength} অক্ষরের হতে পারবে।`);
+      }
       out[input.name] = raw;
     }
   }

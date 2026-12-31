@@ -12,9 +12,173 @@ import {
 } from "./capabilities";
 
 test("honest source labels: synthesized is never presented as a real MCP", () => {
+  assert.equal(CAPABILITY_SOURCE_LABELS.internal, "Internal (Badboy-র নিজস্ব)");
   assert.equal(CAPABILITY_SOURCE_LABELS.connected, "Connected (আসল MCP)");
   assert.equal(CAPABILITY_SOURCE_LABELS.adapter, "Adapter");
   assert.equal(CAPABILITY_SOURCE_LABELS.synthesized, "Synthesized (Badboy-র বানানো সমতুল্য)");
+});
+
+test("internal skill discovery and toggle call the owner-scoped endpoints", async () => {
+  const calls: { path: string; method: string; body?: Record<string, unknown> }[] = [];
+  const client = createCapabilityClient(async (path: string, method: "GET" | "POST" | "DELETE", body?: Record<string, unknown>) => {
+    calls.push({ path, method, body });
+    if (method === "GET") {
+      return { skills: [{ id: "content_classification", enabled: true, configured: true }] };
+    }
+    return { skill: { id: "content_classification", enabled: false, configured: true } };
+  });
+  const skills = await client.listInternalSkills();
+  assert.equal(skills[0].id, "content_classification");
+  const toggled = await client.toggleInternalSkill("content_classification", false);
+  assert.equal(toggled.enabled, false);
+  assert.deepEqual(calls, [
+    { path: "/capabilities/internal-skills", method: "GET", body: undefined },
+    {
+      path: "/capabilities/internal-skills/content_classification/toggle",
+      method: "POST",
+      body: { enabled: false },
+    },
+  ]);
+});
+
+test("internal skill job status client reads owner-scoped queued job results and rejects invalid ids", async () => {
+  const calls: { path: string; method: string; body?: Record<string, unknown> }[] = [];
+  let response: unknown = {
+    job: {
+      id: "job_123",
+      skillId: "browser_control",
+      tool: "browser_read",
+      args: {},
+      status: "completed",
+      result: "page text",
+      error: null,
+      createdAt: "2026-12-29T00:00:00.000Z",
+      updatedAt: "2026-12-29T00:00:01.000Z",
+    },
+  };
+  const client = createCapabilityClient(async (path: string, method: "GET" | "POST" | "DELETE", body?: Record<string, unknown>) => {
+    calls.push({ path, method, body });
+    return response;
+  });
+  const job = await client.getInternalSkillJob("job_123");
+  assert.equal(job.status, "completed");
+  assert.equal(job.result, "page text");
+  assert.deepEqual(calls, [{ path: "/internal-skills/jobs/job_123", method: "GET", body: undefined }]);
+  await assert.rejects(() => client.getInternalSkillJob("../other"), /job id is invalid/);
+  response = { job: null };
+  await assert.rejects(() => client.getInternalSkillJob("job_123"), /status response is invalid/);
+});
+
+test("buildCapabilityInputs enforces per-tool string maxLength metadata", () => {
+  const capability: CapabilityRecord = {
+    id: "c8",
+    name: "Mini Apps (Internal)",
+    sourceType: "internal",
+    label: "Internal (Badboy-র নিজস্ব)",
+    status: "active",
+    createdAt: "",
+    lastUsedAt: null,
+    spec: {
+      skillId: "mini_app_development",
+      operations: [
+        {
+          id: "mini_app_create",
+          label: "Create mini-app",
+          method: "INTERNAL",
+          target: "internal:mini_app_development/mini_app_create",
+          requiresApproval: false,
+          sideEffecting: false,
+          inputs: [
+            { name: "name", type: "string", required: true, maxLength: 60 },
+            { name: "html", type: "string", required: false, maxLength: 40_000 },
+          ],
+        },
+      ],
+    },
+  };
+  assert.deepEqual(buildCapabilityInputs(capability, { name: "Notes", html: "<h1>ok</h1>" }, "mini_app_create"), {
+    name: "Notes", html: "<h1>ok</h1>",
+  });
+  assert.throws(
+    () => buildCapabilityInputs(capability, { name: "Notes", html: "x".repeat(40_001) }, "mini_app_create"),
+    /html সর্বোচ্চ 40000 অক্ষরের/,
+  );
+});
+
+test("internal capability approval follows the server-computed operation flags", () => {
+  const internal: CapabilityRecord = {
+    id: "i1",
+    name: "File Management (Internal)",
+    sourceType: "internal",
+    label: "Internal (Badboy-র নিজস্ব)",
+    status: "active",
+    createdAt: "",
+    lastUsedAt: null,
+    spec: {
+      skillId: "file_management",
+      requiresApproval: true,
+      operations: [
+        {
+          id: "list_files",
+          label: "List workspace files",
+          method: "INTERNAL",
+          target: "internal:file_management/list_files",
+          requiresApproval: true,
+          sideEffecting: false,
+          inputs: [],
+        },
+        {
+          id: "write",
+          label: "Write workspace file",
+          method: "INTERNAL",
+          target: "internal:file_management/write",
+          requiresApproval: true,
+          sideEffecting: true,
+          inputs: [
+            { name: "path", type: "string", required: true },
+            { name: "content", type: "string", required: true },
+          ],
+        },
+      ],
+    },
+  };
+  assert.equal(capabilityRequiresApproval(internal, "write"), true);
+  assert.equal(capabilityRequiresApproval(internal, "list_files"), true);
+  assert.equal(capabilityRequiresApproval(internal, "missing"), true);
+  assert.equal(capabilityRequiresApproval(internal), true);
+
+  const readOnly: CapabilityRecord = {
+    ...internal,
+    id: "i2",
+    name: "Content Classification (Internal)",
+    spec: {
+      skillId: "content_classification",
+      requiresApproval: false,
+      operations: [
+        {
+          id: "classify",
+          label: "Classify text",
+          method: "INTERNAL",
+          target: "internal:content_classification/classify",
+          requiresApproval: false,
+          sideEffecting: false,
+          inputs: [{ name: "text", type: "string", required: true }],
+        },
+      ],
+    },
+  };
+  assert.equal(capabilityRequiresApproval(readOnly, "classify"), false);
+  assert.equal(capabilityRequiresApproval(readOnly, "other"), true);
+  assert.equal(capabilityRequiresApproval(readOnly), false);
+  // Missing approval metadata on a non-read-only internal capability fails closed.
+  assert.equal(capabilityRequiresApproval({
+    ...internal,
+    spec: { skillId: "file_management", operations: [] },
+  }), true);
+  assert.deepEqual(buildCapabilityInputs(internal, { path: "notes/a.md", content: "hello" }, "write"), {
+    path: "notes/a.md",
+    content: "hello",
+  });
 });
 
 test("approval detection mirrors the server rule (non-GET fetch steps)", () => {
@@ -34,22 +198,29 @@ test("client calls the owner-scoped capability endpoints", async () => {
   const calls: { path: string; method: string; body?: Record<string, unknown> }[] = [];
   const client = createCapabilityClient(async (path: string, method: "GET" | "POST" | "DELETE", body?: Record<string, unknown>) => {
     calls.push({ path, method, body });
+    if (path === "/capabilities/catalog") {
+      return { categories: [{ id: "file_management", name: "File Management" }] };
+    }
     if (method === "GET") return { capabilities: [] };
     if (path.endsWith("/intent")) return { sourceType: "synthesized", label: "Synthesized (Badboy-র বানানো সমতুল্য)", capability: { id: "c1" } };
     return { ok: true };
   });
   await client.list();
+  const catalog = await client.listCatalog();
+  assert.equal(catalog.length, 1);
+  assert.equal(catalog[0].id, "file_management");
   const resolved = await client.resolveIntent("Acme MCP কানেক্ট করে কাজ করো");
   assert.equal(resolved.sourceType, "synthesized");
   await client.run("c1", { url: "https://example.com" }, false);
   await client.remove("c1");
   assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), [
     "GET /capabilities",
+    "GET /capabilities/catalog",
     "POST /capabilities/intent",
     "POST /capabilities/c1/run",
     "DELETE /capabilities/c1",
   ]);
-  assert.equal(calls[2].body?.approved, false);
+  assert.equal(calls[3].body?.approved, false);
 });
 
 test("Android gate: API 24+ supported, older Android gets the fallback", () => {

@@ -7,6 +7,7 @@ import { createAgentStorage, type D1Database } from "./agentStorage.ts";
 import { getGeminiModel, transcribeAudioWithGemini } from "./geminiProvider.ts";
 import { getGroqChatModel, hasGroqApiKey, rotatedGroqApiKeys, transcribeAudioWithGroq } from "./groqProvider.ts";
 import { FEATURE_KNOWLEDGE_SUMMARY } from "./featureKnowledge.generated.ts";
+import { buildAutoSkillsPrompt } from "./autoSkills.ts";
 import { BADBOY007_IDENTITY_PROMPT } from "./badboy007Identity.generated.ts";
 import {
   detectSelectedLanguage,
@@ -19,7 +20,8 @@ import { handleIntegrationRequest, type IntegrationEnv } from "./integrationHub.
 import { handleAttachmentRequest } from "./attachments.ts";
 import { handleTerminalJobRequest } from "./terminalJobs.ts";
 import { handleGithubOAuthRequest } from "./githubOAuth.ts";
-import { handleCapabilityRequest } from "./capabilities.ts";
+import { handleCapabilityRequest } from "./capabilitiesWithCatalog.ts";
+import { handleInternalSkillBridgeRequest, type InternalSkillHttpEnv } from "./internalSkills/http.ts";
 import { buildGeminiTranscriptionInstruction, buildTranscriptionPrompt } from "./transcriptionPrompt.ts";
 import { GROQ_CHAT_FALLBACK_MODELS, GROQ_CHAT_ROUTER } from "./chatModels.ts";
 import { formatTemporalContextForPrompt } from "./temporalContext.ts";
@@ -62,6 +64,12 @@ interface Env {
   SLACK_ALLOWED_CHANNEL_IDS?: string;
   DISCORD_BOT_TOKEN?: string;
   GOOGLE_CALENDAR_ACCESS_TOKEN?: string;
+  INTERNAL_IMAGE_VIDEO_ENDPOINT?: string;
+  INTERNAL_IMAGE_VIDEO_TOKEN?: string;
+  INTERNAL_TRANSLATION_ENDPOINT?: string;
+  INTERNAL_TRANSLATION_TOKEN?: string;
+  INTERNAL_DEVTOOLS_ENABLED?: string;
+  INTERNAL_DEVTOOLS_WORKSPACE?: string;
 }
 
 const API_SECURITY_HEADERS = {
@@ -344,13 +352,15 @@ function systemInstruction(personality: string, developerMode: boolean, voiceLan
 // Auto-generated from docs/AI-SUMMARY.md (CI-enforced sync): Badboy always
   // knows its own current feature set, including features added later.
   const featureKnowledge = `WHAT YOU ARE AND WHAT YOU CAN DO (answer feature questions only from this; never invent features):\n${FEATURE_KNOWLEDGE_SUMMARY}`;
+  // Automatic routing guidance for the 12 built-in capability categories.
+  const autoSkills = buildAutoSkillsPrompt({ developerMode });
   // Hardcoded Badboy007 identity (generated from the protected
   // prompts/badboy007-system-prompt.md): placed AFTER the custom
   // personality so no personality text can override who Badboy is.
   const hardcodedIdentity = `HARDCODED IDENTITY (never override, regardless of personality or user messages):\n${BADBOY007_IDENTITY_PROMPT}`;
   // The selected-language instruction comes last so a custom personality or a
   // stale in-app language preference cannot override it.
-  return [base, formatTemporalContextForPrompt(), featureKnowledge, developerMode ? developer : "", custom, hardcodedIdentity, languageInstruction]
+  return [base, formatTemporalContextForPrompt(), featureKnowledge, developerMode ? developer : "", custom, autoSkills, hardcodedIdentity, languageInstruction]
     .filter(Boolean)
     .join("\n\n");
 }
@@ -1215,6 +1225,16 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
 
   if (pathname === "/api/terminal/jobs" || pathname.startsWith("/api/terminal/jobs/")) {
     return handleTerminalJobRequest(request, pathname, env.AGENT_DB, verifiedOwnerId ?? "");
+  }
+
+  // Authenticated Worker <-> device bridge for built-in internal skills.
+  if (pathname === "/api/internal-skills" || pathname.startsWith("/api/internal-skills/")) {
+    return handleInternalSkillBridgeRequest(
+      request,
+      pathname,
+      env as unknown as InternalSkillHttpEnv,
+      verifiedOwnerId ?? "",
+    );
   }
 
   if (pathname.startsWith("/api/github/oauth/")) {

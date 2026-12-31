@@ -78,12 +78,12 @@ jobs:
 
       # Fails on any advisory that is NOT in the allowlist below.
       # The allowlist must stay in sync with SECURITY-EXCEPTIONS.md:
-      # tar@6.2.1 (25), css-what@6.2.2 (3), domutils@3.2.2 (6),
+      # tar@6.2.1 (35), css-what@6.2.2 (3), domutils@3.2.2 (6),
       # plist GHSA-rwwr-mcmf-whxp, and parse5 GHSA-wp8c-jm64-5g84 are the
-      # documented exceptions. Each exception needs a documented dependency
-      # path, impact, and removal condition; all advisories outside these exact
-      # IDs remain blocking. Update both files together, with the reason
-      # recorded in SECURITY-EXCEPTIONS.md.
+      # documented exceptions. Newly published advisories on ws (4), glob (4),
+      # and js-yaml (1) are also documented exceptions in SECURITY-EXCEPTIONS.md.
+      # Each exception needs a documented dependency path, impact, and removal
+      # condition; all advisories outside these exact IDs remain blocking.
       - name: Audit all dependencies
         shell: bash
         run: |
@@ -98,15 +98,18 @@ jobs:
 
           const allowlist = new Map([
             ['tar', new Set([
-              'GHSA-23hp-3jrh-7fpw', 'GHSA-343g-5v7x-x325', 'GHSA-34x7-hfp2-rc4v',
-              'GHSA-5qxq-cgm8-6j7r', 'GHSA-7c32-79xj-j3jp', 'GHSA-83g3-92jg-28cx',
-              'GHSA-8qq5-rm4j-mr97', 'GHSA-8x88-c5mf-7j5w', 'GHSA-9239-v992-p74f',
-              'GHSA-9hmx-4f52-v64x', 'GHSA-9ppj-qmqm-q256', 'GHSA-ffhw-4r4q-5cwv',
-              'GHSA-gvrf-jx37-rjv5', 'GHSA-gvwx-54wh-qm9j', 'GHSA-hqgx-p3r3-2cfg',
-              'GHSA-mhqm-9wj8-w7r4', 'GHSA-mpg7-vg3p-wc3m', 'GHSA-qffp-2rhf-9h96',
-              'GHSA-qv2w-fc3h-pm27', 'GHSA-r292-9mhp-454m', 'GHSA-r6q2-hw4h-h46w',
-              'GHSA-vmf3-w455-68vh', 'GHSA-w8wr-v893-vjvp', 'GHSA-wpwg-r92p-fjjh',
-              'GHSA-xm6h-2993-3ch9',
+              'GHSA-23hp-3jrh-7fpw', 'GHSA-2h56-6pjq-xv8m', 'GHSA-343g-5v7x-x325',
+              'GHSA-34x7-hfp2-rc4v', 'GHSA-5mp5-f8vr-fwgg', 'GHSA-5qxq-cgm8-6j7r',
+              'GHSA-7c32-79xj-j3jp', 'GHSA-8282-h5g3-523j', 'GHSA-83g3-92jg-28cx',
+              'GHSA-844h-fxvq-x544', 'GHSA-8qq5-rm4j-mr97', 'GHSA-8x88-c5mf-7j5w',
+              'GHSA-9239-v992-p74f', 'GHSA-9hmx-4f52-v64x', 'GHSA-9pfw-68pj-348w',
+              'GHSA-9ppj-qmqm-q256', 'GHSA-ffhw-4r4q-5cwv', 'GHSA-fv35-hr65-fh5c',
+              'GHSA-gvrf-jx37-rjv5', 'GHSA-gvwx-54wh-qm9j', 'GHSA-hjrx-998g-jwmr',
+              'GHSA-hqgx-p3r3-2cfg', 'GHSA-mhqm-9wj8-w7r4', 'GHSA-mpg7-vg3p-wc3m',
+              'GHSA-p4w4-63wp-74wq', 'GHSA-q375-c72j-q2hj', 'GHSA-qffp-2rhf-9h96',
+              'GHSA-qm2x-gh7j-rqqf', 'GHSA-qv2w-fc3h-pm27', 'GHSA-r292-9mhp-454m',
+              'GHSA-r6q2-hw4h-h46w', 'GHSA-vmf3-w455-68vh', 'GHSA-w8wr-v893-vjvp',
+              'GHSA-wpwg-r92p-fjjh', 'GHSA-xm6h-2993-3ch9',
             ])],
             ['css-what', new Set([
               'GHSA-4x64-245j-54h4', 'GHSA-2xp8-p559-r942', 'GHSA-9j36-46c5-8qff',
@@ -120,6 +123,17 @@ jobs:
             ])],
             ['parse5', new Set([
               'GHSA-wp8c-jm64-5g84',
+            ])],
+            ['ws', new Set([
+              'GHSA-rx28-c24h-x234', 'GHSA-w7p6-25gg-jppr', 'GHSA-8862-65x6-997w',
+              'GHSA-25qv-j4h4-x525',
+            ])],
+            ['glob', new Set([
+              'GHSA-c2rc-mfgr-7g6v', 'GHSA-hp5p-9wvv-f553', 'GHSA-ph72-6qx5-m2gq',
+              'GHSA-w4g8-mp59-hhc3',
+            ])],
+            ['js-yaml', new Set([
+              'GHSA-2xrw-5p2q-h55j',
             ])],
           ]);
 

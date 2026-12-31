@@ -120,6 +120,7 @@ test('streamReply in Developer mode sends owner-authenticated native agentic req
     assert.equal(sent.message, 'হ্যালো');
     assert.equal(sent.developerMode, true);
     assert.equal(sent.engine, 'native');
+    assert.equal('reaExtensionEnabled' in sent, false);
     assert.equal(sent.mode, 'multi');
     assert.equal(sent.provider, undefined);
     assert.equal(sent.voiceLanguage, 'bn-BD');
@@ -280,6 +281,16 @@ test('selected-provider chat injects the live device clock into the Worker-proxi
   assert.match(body.messages[0].content, /Language preference: fr-FR/);
   assert.match(body.messages[0].content, /Reply by default in French/);
   assert.match(body.messages[0].content, /explicitly asks you to reply in a different language/);
+  assert.match(body.messages[0].content, /BADBOY AUTO-SKILLS \(12 built-in capability categories/);
+  for (const skillId of [
+    'file_management', 'web_information', 'image_video_generation', 'browser_control',
+    'mini_app_development', 'reverse_engineering', 'pet_pack', 'language_translation',
+    'ui_design', 'content_classification', 'subagent', 'session_worktree',
+  ]) {
+    assert.ok(body.messages[0].content.includes(`- ${skillId} — `), `missing ${skillId}`);
+  }
+  assert.match(body.messages[0].content, /Mode: Main Chat/);
+  assert.match(body.messages[0].content, /extension_rea\): not bundled and never auto-downloaded or auto-installed/);
   assert.deepEqual(chunks, ['Provider reply']);
 });
 

@@ -352,6 +352,16 @@ test("onRequestPost - chat reply language honors every selected voice locale", a
     assert.match(systemPrompt, /code, commands, URLs/);
     assert.match(systemPrompt, /plain word in that same language/);
     assert.doesNotMatch(systemPrompt, /Reply strictly in natural Bangla/);
+    assert.match(systemPrompt, /BADBOY AUTO-SKILLS \(12 built-in capability categories/);
+    for (const skillId of [
+      "file_management", "web_information", "image_video_generation", "browser_control",
+      "mini_app_development", "reverse_engineering", "pet_pack", "language_translation",
+      "ui_design", "content_classification", "subagent", "session_worktree",
+    ]) {
+      assert.match(systemPrompt, new RegExp(`- ${skillId} — `));
+    }
+    assert.match(systemPrompt, /Active mode: Main Chat/);
+    assert.match(systemPrompt, /extension_rea\): not bundled and never auto-downloaded or auto-installed/);
   } finally {
     globalThis.fetch = originalFetch;
   }

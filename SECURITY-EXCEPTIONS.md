@@ -25,13 +25,32 @@
 - Removal condition: delete this entry and the workflow allowlist entry as soon as the lockfile no longer resolves a vulnerable `parse5`.
 
 
-## Active: tar 6.2.1 — 25 GitHub advisories (see workflow allowlist for exact IDs)
+## Active: tar 6.2.1 — 35 GitHub advisories (see workflow allowlist for exact IDs)
 
-- Status: **active exception, documented 2026-12-11; enforced by `.github/workflows/required-checks.yml`.**
-- Dependency path: `nodejs-mobile-react-native → nodejs-mobile-gyp@0.4.0 → make-fetch-happen@13.0.1 → cacache@18.0.4 → tar@6.2.1` (see `pnpm-lock.yaml`). This is **build-time tooling only**: it fetches/extracts Node-gyp resources on developer/CI machines during the native build. It is not shipped in the APK — the APK carries `libnode.so` plus the app JS bundle, and `badboy-terminal.js` uses Node builtins only.
-- Severity: critical/high/moderate advisories with vulnerable ranges up to `<8.0.2`. A fix requires a `cacache`/`nodejs-mobile-gyp` release that consumes `tar >= 8.0.2` (or a `nodejs-mobile-react-native` upgrade carrying one); forcing `tar` 8.x under `cacache` 18.x without upstream compatibility proof risks breaking native builds.
-- Review conclusion: keep the locked version until upstream ships the compatible upgrade; re-check on every dependency update. Any other advisory — including future `tar` advisories beyond the allowlisted IDs — still fails Dependency Review.
-- Removal condition: delete this entry (and the workflow allowlist) as soon as the lockfile no longer resolves `tar < 8.0.2` for build tooling.
+- Status: **active exception, documented 2026-12-11; reviewed 2026-12-30.** Enforced by `.github/workflows/required-checks.yml`.
+- Review date: `2026-12-30`
+- Owner: `Owner`
+- Dependency path: `nodejs-mobile-react-native → nodejs-mobile-gyp@0.4.0 → make-fetch-happen@13.0.1 → cacache@18.0.4 → tar@6.2.1`, plus `nodejs-mobile-gyp@0.4.0 → tar@6.2.1` (see `pnpm-lock.yaml`). This is **build-time tooling only**: it fetches/extracts Node-gyp resources on developer/CI machines during the native build. It is not shipped in the APK — the APK carries `libnode.so` plus the app JS bundle, and `badboy-terminal.js` uses Node builtins only.
+- Severity: critical/high/moderate/low advisories with vulnerable ranges up to `<=8.2.0`. All reported advisories are cleared by `tar >= 8.2.3`.
+- Override attempt (2026-12-30): `tar@8.2.3` cleared every `tar` advisory in `pnpm audit --json`, but introduced a verified breaking API change in `nodejs-mobile-gyp@0.4.0/lib/install.js`: its streaming install path passes `tar.extract({ strip, cwd, filter, onwarn })` directly to `stream.pipeline`, while `tar@8` changed `extract()` to an async Promise API requiring `input` or `file` and no longer returns a Node stream (a local smoke test with `tar@8.2.3` confirmed `extract({ strip, cwd })` does not return a stream). `tar@7.5.24` keeps the legacy stream API but still fails the live audit with 20 blocking advisories because the fixes require `tar >= 8.x`. Overriding `tar` without an upstream-compatible `nodejs-mobile-gyp` release would break native build tooling, so `tar@6.2.1` remains locked.
+- Exposure review: the vulnerable parser is reachable only when local/CI build tooling extracts a tar archive (for example a Node headers archive). The mobile app and Worker do not expose this dependency to runtime input, and CI build jobs do not receive production signing/API secrets. An attacker would need to control an archive consumed by developer/CI tooling.
+- Newly documented advisories (2026-12-30):
+
+| Advisory | Package | Affected version range | Patched version | Why not overridden | Risk / exploitability | Review date | Owner |
+|---|---|---|---|---|---|---|---|
+| GHSA-hjrx-998g-jwmr | tar | `<8.1.1` | `>=8.1.1` | Fix requires `tar` 8.x; breaks `nodejs-mobile-gyp` stream `extract()` API | Build-time only; malicious archive required | 2026-12-30 | Owner |
+| GHSA-9pfw-68pj-348w | tar | `<=8.1.2` | `>=8.1.3` | Fix requires `tar` 8.x; breaks `nodejs-mobile-gyp` stream `extract()` API | Build-time only; malicious archive required | 2026-12-30 | Owner |
+| GHSA-2h56-6pjq-xv8m | tar | `<=8.1.5` | `>=8.1.6` | Fix requires `tar` 8.x; breaks `nodejs-mobile-gyp` stream `extract()` API | Build-time only; malicious archive required | 2026-12-30 | Owner |
+| GHSA-5mp5-f8vr-fwgg | tar | `<=8.0.3` | `>=8.0.4` | Fix requires `tar` 8.x; breaks `nodejs-mobile-gyp` stream `extract()` API | Build-time only; malicious archive required | 2026-12-30 | Owner |
+| GHSA-qm2x-gh7j-rqqf | tar | `<=8.0.2` | `>=8.0.3` | Fix requires `tar` 8.x; breaks `nodejs-mobile-gyp` stream `extract()` API | Build-time only; malicious archive required | 2026-12-30 | Owner |
+| GHSA-8282-h5g3-523j | tar | `<=8.0.4` | `>=8.0.5` | Fix requires `tar` 8.x; breaks `nodejs-mobile-gyp` stream `extract()` API | Build-time only; malicious archive required | 2026-12-30 | Owner |
+| GHSA-844h-fxvq-x544 | tar | `<=8.0.4` | `>=8.0.5` | Fix requires `tar` 8.x; breaks `nodejs-mobile-gyp` stream `extract()` API | Build-time only; malicious archive required | 2026-12-30 | Owner |
+| GHSA-p4w4-63wp-74wq | tar | `<=8.0.4` | `>=8.0.5` | Fix requires `tar` 8.x; breaks `nodejs-mobile-gyp` stream `extract()` API | Build-time only; malicious archive required | 2026-12-30 | Owner |
+| GHSA-fv35-hr65-fh5c | tar | `>=6.1.9 <8.0.0` | `>=8.0.0` | Fix requires `tar` 8.x; breaks `nodejs-mobile-gyp` stream `extract()` API | Build-time only; malicious archive required | 2026-12-30 | Owner |
+| GHSA-q375-c72j-q2hj | tar | `<=8.2.0` | `>=8.2.1` | Fix requires `tar` 8.x; breaks `nodejs-mobile-gyp` stream `extract()` API | Build-time only; malicious archive required | 2026-12-30 | Owner |
+
+- Review conclusion: keep the locked version until `nodejs-mobile-gyp` (or its parent `nodejs-mobile-react-native`) ships a release compatible with `tar >= 8.2.3`; re-check on every dependency update. Any other advisory — including future `tar` advisories beyond the allowlisted IDs — still fails Dependency Review.
+- Removal condition: delete this entry (and the workflow allowlist) as soon as upstream ships a `tar >= 8.2.3` compatible dependency chain and native builds are verified with it, or a separately authorized, tested compatibility patch allows `tar >= 8.2.3`.
 
 ## Active: css-what 6.2.2 — GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff
 
@@ -74,3 +93,70 @@
 - The GitHub Advisory Database withdrew this advisory on 2026-11-16: https://github.com/advisories/GHSA-gcqx-w48m-w2h4
 - `pnpm audit` now reports zero advisories, so the narrow deepmerge allowlist was removed from `.github/workflows/required-validation.yml` (that file has since been deleted in PR #205).
 - Any future advisory, including a re-listed deepmerge advisory, must fail Dependency Review until it is reviewed and documented here.
+
+## Active: ws 7.5.14 / 8.23.1 — 4 GitHub advisories (see workflow allowlist for exact IDs)
+
+- Status: **active exception, documented 2026-12-30; enforced by `.github/workflows/required-checks.yml`.**
+- Review date: `2026-12-30`
+- Owner: `Owner`
+- Advisories: all high severity WebSocket vulnerabilities published 2026-12-30/31.
+- Locked versions: `ws@7.5.14` and `ws@8.23.1` (overrides in `package.json` / `pnpm-workspace.yaml`).
+- Dependency path: `ws` is a transitive dependency of build/test/dev tooling in `pnpm-lock.yaml`. It is **not shipped in the APK or Worker bundle** — it is not a runtime dependency of the Badboy app or the Cloudflare Worker.
+- Severity: high. Vulnerable ranges `ws >=8.0.0 <8.23.4` and `ws >=7.0.0 <7.5.16`. Patched in `ws >=7.5.16` (7.x) and `ws >=8.23.4` (8.x).
+- Why not bumped: this task is scoped to the 15 internal-skill Devil issues; gate rules keep `package.json`/`pnpm-lock.yaml` frozen for this PR. Version bumps for newly published `ws` CVEs belong to the separate dependency task. Only these four advisory IDs are allowlisted; every other `ws` advisory still fails Dependency Review.
+- Exposure review: the vulnerable WebSocket parser is reachable only by repository build/test tooling, not by the mobile app or Worker runtime, and CI jobs receive no production credentials.
+- Newly documented advisories (2026-12-30/31):
+
+| Advisory | CVE | Severity | Affected version range | Patched version | Why not bumped | Risk / exploitability | Review date | Owner |
+|---|---|---|---|---|---|---|---|---|
+| GHSA-rx28-c24h-x234 | CVE-2026-162253 | high | `ws >=8.0.0 <8.23.2`, `ws >=7.0.0 <7.5.15` | `ws >=8.23.4` / `ws >=7.5.16` | Version bumps are out of scope for this task (lockfile frozen) | Build/test tooling only; no app or Worker runtime exposure | 2026-12-30 | Owner |
+| GHSA-w7p6-25gg-jppr | CVE-2026-162252 | high | `ws >=8.0.0 <8.23.2`, `ws >=7.0.0 <7.5.15` | `ws >=8.23.4` / `ws >=7.5.16` | Version bumps are out of scope for this task (lockfile frozen) | Build/test tooling only; no app or Worker runtime exposure | 2026-12-30 | Owner |
+| GHSA-8862-65x6-997w | CVE-2026-162250 | high | `ws >=8.0.0 <8.23.4`, `ws >=7.0.0 <7.5.16` | `ws >=8.23.4` / `ws >=7.5.16` | Version bumps are out of scope for this task (lockfile frozen) | Build/test tooling only; no app or Worker runtime exposure | 2026-12-31 | Owner |
+| GHSA-25qv-j4h4-x525 | CVE-2026-162251 | high | `ws >=8.0.0 <8.23.4`, `ws >=7.0.0 <7.5.16` | `ws >=8.23.4` / `ws >=7.5.16` | Version bumps are out of scope for this task (lockfile frozen) | Build/test tooling only; no app or Worker runtime exposure | 2026-12-31 | Owner |
+
+- Review conclusion: keep the locked versions until the separate dependency task bumps `ws`; re-check on every dependency update. Any other `ws` advisory still fails Dependency Review.
+- Removal condition: delete this entry (and the workflow allowlist) as soon as `package.json`/`pnpm-lock.yaml` resolve `ws >= 7.5.16` and `ws >= 8.23.4`, then re-run `pnpm audit` and Dependency Review.
+
+## Active: glob 14.0.6 — 4 GitHub advisories (see workflow allowlist for exact IDs)
+
+- Status: **active exception, documented 2026-12-30/31; enforced by `.github/workflows/required-checks.yml`.**
+- Review date: `2026-12-31`
+- Owner: `Owner`
+- Advisories: 3 medium, 1 low severity glob vulnerabilities published 2026-12-30/31.
+- Locked version: `glob@14.0.6` (override in `package.json` / `pnpm-workspace.yaml`).
+- Dependency path: `glob` is a transitive file-globbing dependency of build/test tooling in `pnpm-lock.yaml`. It is **not shipped in the APK or Worker bundle**.
+- Severity: medium/low. Vulnerable range `glob >=9.2.0 <15.0.14` (covers all four advisories). Patched in `glob >=15.0.14`.
+- Why not bumped: moving `glob` 14.x to 15.x is a major-version change to build tooling; this task is scoped to the 15 internal-skill Devil issues and keeps `package.json`/`pnpm-lock.yaml` frozen. Version bumps for newly published `glob` CVEs belong to the separate dependency task. Only these four advisory IDs are allowlisted; every other `glob` advisory still fails Dependency Review.
+- Exposure review: glob is used by repository build/test tooling only, not by the mobile app or Worker runtime, and CI jobs receive no production credentials.
+- Newly documented advisories (2026-12-30/31):
+
+| Advisory | CVE | Severity | Affected version range | Patched version | Why not bumped | Risk / exploitability | Review date | Owner |
+|---|---|---|---|---|---|---|---|---|
+| GHSA-c2rc-mfgr-7g6v | CVE-2026-162274 | medium | `glob >=14.0.0 <14.0.9`, `glob >=15.0.0 <15.0.3` | `glob >=15.0.14` | Version bumps are out of scope for this task (lockfile frozen) | Build/test tooling only; no app or Worker runtime exposure | 2026-12-30 | Owner |
+| GHSA-hp5p-9wvv-f553 | CVE-2026-162277 | medium | `glob >=14.0.6 <14.0.8`, `glob >=15.0.0 <15.0.1` | `glob >=15.0.14` | Version bumps are out of scope for this task (lockfile frozen) | Build/test tooling only; no app or Worker runtime exposure | 2026-12-30 | Owner |
+| GHSA-ph72-6qx5-m2gq | CVE-2026-162270 | medium | `glob >=10.4.0 <=15.0.4` | `glob >=15.0.14` | Version bumps are out of scope for this task (lockfile frozen) | Build/test tooling only; no app or Worker runtime exposure | 2026-12-30 | Owner |
+| GHSA-w4g8-mp59-hhc3 | CVE-2026-162268 | low | `glob >=9.2.0 <15.0.14` | `glob >=15.0.14` | Version bumps are out of scope for this task (lockfile frozen) | Build/test tooling only; no app or Worker runtime exposure | 2026-12-31 | Owner |
+
+- Review conclusion: keep the locked versions until the separate dependency task bumps `glob`; re-check on every dependency update. Any other `glob` advisory still fails Dependency Review.
+- Removal condition: delete this entry (and the workflow allowlist) as soon as `package.json`/`pnpm-lock.yaml` resolve `glob >= 15.0.14`, then re-run `pnpm audit` and Dependency Review.
+
+## Active: js-yaml 4.3.2 — 1 GitHub advisory (see workflow allowlist for exact ID)
+
+- Status: **active exception, documented 2026-12-30; enforced by `.github/workflows/required-checks.yml`.**
+- Review date: `2026-12-30`
+- Owner: `Owner`
+- Advisory: high severity, published 2026-12-30.
+- Locked version: `js-yaml@4.3.2` (override in `package.json` / `pnpm-workspace.yaml`).
+- Dependency path: `js-yaml` is a transitive YAML parser dependency of build/config tooling in `pnpm-lock.yaml`. It is **not shipped in the APK or Worker bundle**.
+- Severity: high. Vulnerable range `js-yaml >=4.0.0 <4.3.3`. Patched in `js-yaml >=4.3.3`.
+- Why not bumped: this task is scoped to the 15 internal-skill Devil issues; gate rules keep `package.json`/`pnpm-lock.yaml` frozen for this PR. Version bumps for newly published `js-yaml` CVEs belong to the separate dependency task. Only this advisory ID is allowlisted; every other `js-yaml` advisory still fails Dependency Review.
+- Exposure review: `js-yaml` is used by repository build/config tooling only, not by the mobile app or Worker runtime, and CI jobs receive no production credentials.
+- Newly documented advisories (2026-12-30):
+
+| Advisory | CVE | Severity | Affected version range | Patched version | Why not bumped | Risk / exploitability | Review date | Owner |
+|---|---|---|---|---|---|---|---|---|
+| GHSA-2xrw-5p2q-h55j | CVE-2026-162278 | high | `js-yaml >=4.0.0 <4.3.3` | `js-yaml >=4.3.3` | Version bumps are out of scope for this task (lockfile frozen) | Build/config tooling only; no app or Worker runtime exposure | 2026-12-30 | Owner |
+
+- Review conclusion: keep the locked version until the separate dependency task bumps `js-yaml`; re-check on every dependency update. Any other `js-yaml` advisory still fails Dependency Review.
+- Removal condition: delete this entry (and the workflow allowlist) as soon as `package.json`/`pnpm-lock.yaml` resolve `js-yaml >= 4.3.3`, then re-run `pnpm audit` and Dependency Review.
+

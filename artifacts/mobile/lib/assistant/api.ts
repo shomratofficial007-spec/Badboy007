@@ -1,4 +1,5 @@
 import { fetch as expoFetch } from 'expo/fetch';
+import { buildMobileAutoSkillsPrompt } from './autoSkills';
 import * as FileSystem from 'expo-file-system/legacy';
 import type { AssistantSettings, ChatAttachmentReference } from '@/lib/assistant/types';
 import { getTranscriptionLanguageCode } from './transcriptionLanguage';
@@ -511,6 +512,7 @@ function buildChainMessages(
       role: 'system',
       content: settings.personality + '\n\n' + temporalContext + '\n\n' + buildLanguageInstruction(settings.voiceLanguage)
         + (settings.developerMode ? '\nDeveloper mode is enabled. Preserve existing behavior and explain code changes clearly.' : '')
+        + '\n\n' + buildMobileAutoSkillsPrompt({ developerMode: settings.developerMode })
         + (memoryContext ? '\n\nRelevant project memory:\n' + memoryContext.slice(0, 5000) : '')
         + (skillContext ? '\n\nLocal skill guidance:\n' + skillContext.slice(0, 4000) : ''),
     },

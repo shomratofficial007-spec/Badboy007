@@ -53,13 +53,24 @@ Owner Token দিয়ে লগইন করলে Badboy তোমাকে **�
 - রিমাইন্ডার ও ক্যালেন্ডার ড্রাফট তৈরি
 - লাইভ ওয়েব সার্চ
 
-### ৮. ক্যাপাবিলিটি (ঐচ্ছিক / opt-in)
+### ৮. ক্যাপাবিলিটি (ঐচ্ছিক / opt-in) ও ১২টি Internal Skill
 - Settings থেকে চ্যাটের জন্য ক্যাপাবিলিটি টুল চালু করা যায়; ডিফল্টে বন্ধ থাকে
-- চ্যাট সংরক্ষিত ক্যাপাবিলিটি দেখাতে পারে এবং শুধু একটি স্পষ্টভাবে বেছে নেওয়া declarative GET/HEAD OpenAPI operation চালাতে পারে
+- চ্যাট সংরক্ষিত ক্যাপাবিলিটি দেখাতে পারে এবং শুধু একটি স্পষ্টভাবে বেছে নেওয়া read-only operation চালাতে পারে
 - লেখা (write) operation, side-effecting ধাপ এবং connected MCP টুলের জন্য Capabilities স্ক্রিনে আলাদা action ও Owner & user অনুমোদন লাগে; চ্যাট নিজে থেকে সেগুলো চালায় না
+- Capabilities স্ক্রিনে ১২টি প্রথম পক্ষের **Internal skill** দেখা যায় — প্রতিটির ঝুঁকি (read_only / side_effect / high_privilege), Owner & user অনুমোদন লাগবে কিনা, configured/unconfigured অবস্থা, টুল সংখ্যা এবং একটি চালু/বন্ধ (toggle) বাটন থাকে
+- Internal skill-এর read-only কাজ বেছে নিলে অনুমোদন ছাড়াই চলে; side-effecting বা high-privilege কাজ সবসময় Owner & user অনুমোদন চায়
+- Image & Video Generation এবং Session & Worktree Management ডিফল্টে **unconfigured** থাকে — Owner Worker-এ নির্দিষ্ট সেটিং দিলে তবেই চালু হয়; আগে থেকে বানানো configured/connected capability আগের মতোই কাজ করে
+- Device-নির্ভর কাজ (ব্রাউজার, ডিভাইস ফাইল, মিনি-অ্যাপ, পেট, প্যাকেজ পরিদর্শন) লগইন করা অ্যাপ চালু থাকলে নিরাপদ Worker↔device ব্রিজ দিয়ে চলে; ডিভাইস না থাকলে সৎভাবে ব্যর্থতা জানায়, ভুয়া সফলতা দেখায় না
 - সমর্থন না করা MCP/OpenAPI রূপান্তর ব্যর্থতা সৎভাবে জানানো হয়, ভুয়া synthesized skill হিসেবে সেভ করা হয় না
 
-### ৯. স্ক্রিন অ্যাওয়ারনেস
+### ৯. বিল্ট-ইন অটো-স্কিল (১২টি ক্যাপাবিলিটি ক্যাটাগরি)
+- Main Chat ও Developer Mode-এ ১২টি ক্যাপাবিলিটি ক্যাটাগরি স্বয়ংক্রিয় auto-skill হিসেবে কাজ করে: File Management, Web & Information Gathering, Image & Video Generation, Browser Control, Mini-App Development, Reverse Engineering, Pet Pack, Language Translation, UI Design, Content Classification, Sub-agent এবং Session & Worktree Management
+- প্রতিটি ক্যাটাগরির জন্য Badboy-র নিজস্ব প্রথম পক্ষের internal skill আছে; কোনো external MCP বা third-party extension ডাউনলোড/ইনস্টল করা লাগে না (চাইলে আলাদাভাবে connected MCP/OpenAPI adapter যোগ করা যায়)
+- Side-effecting বা high-privilege কাজে Owner & user অনুমোদন লাগে; চ্যাট নিজে থেকে write বা MCP/internal side-effecting action চালায় না
+- Reverse Engineering (`extension_rea`) আলাদাভাবে bundled/downloaded/auto-installed নয় — Badboy-র নিজস্ব internal `reverse_engineering` skill (Worker static analyzer + ডিভাইস স্যান্ডবক্স পরিদর্শন) ব্যবহার হয়; আসল টুল ফলাফল ছাড়া কখনো APK/ফাইল বিশ্লেষণ হয়েছে বলে দাবি করে না
+- চালু/বন্ধ করতে Capabilities স্ক্রিনের Internal skills তালিকার toggle ব্যবহার করা যায়; বন্ধ/unconfigured skill চললে সৎভাবে কারণ জানায়
+
+### ১০. স্ক্রিন অ্যাওয়ারনেস
 - Android Accessibility সেটিংসে চালু করলে স্ক্রিনের লেখা পড়তে পারে
 - শুধু তখনই কাজ করে যখন ইউজার নিজে চালু করে
 
