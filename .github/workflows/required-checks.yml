@@ -80,8 +80,8 @@ jobs:
       # The allowlist must stay in sync with SECURITY-EXCEPTIONS.md:
       # tar@6.2.1 (35), css-what@6.2.2 (3), domutils@3.2.2 (6),
       # plist GHSA-rwwr-mcmf-whxp, and parse5 GHSA-wp8c-jm64-5g84 are the
-      # documented exceptions. Newly published advisories on ws (4), glob (4),
-      # and js-yaml (1) are also documented exceptions in SECURITY-EXCEPTIONS.md.
+      # documented exceptions. ws, glob, and js-yaml advisories were fixed
+      # by dependency overrides in PR #263 and removed from this allowlist.
       # Each exception needs a documented dependency path, impact, and removal
       # condition; all advisories outside these exact IDs remain blocking.
       - name: Audit all dependencies
@@ -123,17 +123,6 @@ jobs:
             ])],
             ['parse5', new Set([
               'GHSA-wp8c-jm64-5g84',
-            ])],
-            ['ws', new Set([
-              'GHSA-rx28-c24h-x234', 'GHSA-w7p6-25gg-jppr', 'GHSA-8862-65x6-997w',
-              'GHSA-25qv-j4h4-x525',
-            ])],
-            ['glob', new Set([
-              'GHSA-c2rc-mfgr-7g6v', 'GHSA-hp5p-9wvv-f553', 'GHSA-ph72-6qx5-m2gq',
-              'GHSA-w4g8-mp59-hhc3',
-            ])],
-            ['js-yaml', new Set([
-              'GHSA-2xrw-5p2q-h55j',
             ])],
           ]);
 
