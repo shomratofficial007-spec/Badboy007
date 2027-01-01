@@ -50,7 +50,7 @@ Do not run this against an unintended database. Until the migration is applied, 
 
 - Branch protection on `main` with required PR review is required before relying on automatic D1 migrations.
 - `.github/workflows/auto-migrate-d1-on-main.yml` runs only when a push to `main` changes `migrations/**`; its destructive-SQL guard blocks `DROP TABLE`, `DROP COLUMN`, `ALTER TABLE ... DROP`, and `DELETE FROM` outside comments.
-- Every run performs a fresh local D1 dry-run before listing pending remote migrations, and applies them with Wrangler `4.162.0`.
+- Every run performs a fresh local D1 dry-run before listing pending remote migrations, and applies them with Wrangler `4.162.0`. The manual **Deploy to Cloudflare Workers** workflow runs the same guarded migration job before deploying.
 - After applying, CI verifies that the `d1_migrations` row count matches `migrations/*.sql` and that the latest applied migration matches the latest migration file; any mismatch fails the run.
 - Destructive migrations must be applied manually via **Apply Production D1 Migrations**. Rollback uses Cloudflare D1 Time Travel (30 days).
 
