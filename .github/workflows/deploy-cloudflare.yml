@@ -1,23 +1,33 @@
 name: Deploy to Cloudflare Workers
 
-# Production deploys are Owner-only: this workflow never runs automatically on
-# push. Trigger it manually from the Actions tab (workflow_dispatch) on main.
-# The job targets the `production` GitHub Environment, whose required-reviewer
-# and protected-branch protection rules gate deployment so manual dispatch
-# alone cannot deploy without Owner approval.
+# Runs on push to main and manually via workflow_dispatch. On every run the
+# reusable D1 auto-migration workflow runs first (it skips when the push has no
+# migration changes or when triggered by workflow_dispatch). The deploy job
+# still targets the `production` GitHub Environment, whose required-reviewer
+# and protected-branch protection rules gate actual deployment.
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: cloudflare-production-deploy
+  group: production-deploy
   cancel-in-progress: false
 
 jobs:
+  migrate:
+    name: Apply D1 migrations before deploy
+    uses: ./.github/workflows/auto-migrate-d1-on-main.yml
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
   build-and-deploy:
     name: Build and deploy production
+    needs: migrate
     runs-on: ubuntu-latest
     environment: production
     steps:
