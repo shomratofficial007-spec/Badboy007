@@ -13,7 +13,7 @@ export function createOwnerJsonRequester(
 ) {
   return async function requestOwnerJson<T>(
     path: string,
-    method: "GET" | "POST" | "DELETE",
+    method: "GET" | "POST" | "PATCH" | "DELETE",
     body?: Record<string, unknown>,
   ): Promise<T> {
     const token = await getToken();

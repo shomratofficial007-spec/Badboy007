@@ -1697,6 +1697,13 @@ test("requires owner authentication for private API and Developer Agent routes",
     "/api/assistant/speak",
     "/api/assistant/voice",
     "/api/developer/analyze",
+    "/api/jarvis/state",
+    "/api/jarvis/briefing",
+    "/api/jarvis/answer",
+    "/api/jarvis/commitments",
+    "/api/jarvis/commitments/some-id",
+    "/api/jarvis/alerts/some-id/dismiss",
+    "/api/jarvis/reminders",
   ];
   for (const path of protectedPostPaths) {
     const response = await rawOnRequestPost({
@@ -1715,6 +1722,10 @@ test("requires owner authentication for private API and Developer Agent routes",
     "/api/developer/tasks",
     "/api/developer/projects",
     "/api/developer/project-memory",
+    "/api/jarvis/state",
+    "/api/jarvis/briefing",
+    "/api/jarvis/alerts/pending",
+    "/api/jarvis/commitments",
   ];
   for (const path of protectedGetPaths) {
     const response = await rawOnRequestGet({

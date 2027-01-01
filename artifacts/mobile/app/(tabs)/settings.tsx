@@ -1203,6 +1203,7 @@ export default function SettingsScreen() {
           recordSettingsSection={recordSettingsSection}
           onStartBubble={() => { void handleStartBubble(); }}
           onStopBubble={() => { void handleStopBubble(); }}
+          onOpenJarvisMode={() => { router.push('/jarvis-mode' as never); }}
           onConfigureScreenAwareness={() => { void handleConfigureScreenAwareness(); }}
           onGrantOverlayPermission={() => { void handleGrantOverlayPermission(); }}
           onScreenContextAutoSendChange={(value) => { void updateSettings({ screenContextAutoSend: value }); }}
