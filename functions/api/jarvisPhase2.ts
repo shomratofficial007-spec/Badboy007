@@ -179,3 +179,88 @@ export async function upsertMorningBriefingRoutine(
     .run();
   return (await listJarvisRoutines(db, ownerId)).find((r) => r.routineId === routineId)!;
 }
+
+/** Chat context block for main + Developer mode (quiet/off → null). */
+export async function buildJarvisChatContextBlock(
+  db: D1Database,
+  ownerId: string,
+  getState: (db: D1Database, ownerId: string) => Promise<{ mode: string }>,
+  buildBriefing: (db: D1Database, ownerId: string, now?: Date) => Promise<{
+    summary: string;
+    pendingAlerts: number | null;
+    upcomingDeadlines: Array<{ title: string; at: string }>;
+  }>,
+  now = new Date(),
+): Promise<string | null> {
+  const state = await getState(db, ownerId);
+  if (state.mode === "off" || state.mode === "quiet") return null;
+  const briefing = await buildBriefing(db, ownerId, now);
+  const lines: string[] = ["[Jarvis context]"];
+  lines.push(`Mode: ${state.mode}.`);
+  lines.push(briefing.summary);
+  if (briefing.pendingAlerts !== null) lines.push(`Pending alerts: ${briefing.pendingAlerts}.`);
+  if (briefing.upcomingDeadlines.length) {
+    lines.push(
+      "Upcoming deadlines: " +
+        briefing.upcomingDeadlines.slice(0, 5).map((d) => `${d.title} @ ${d.at}`).join("; ") +
+        ".",
+    );
+  } else {
+    lines.push("No structured upcoming deadlines.");
+  }
+  return lines.join(" ");
+}
+
+/** deadline_soon from structured deadline_at only. */
+export async function queueDeadlineSoonAlerts(
+  db: D1Database,
+  ownerId: string,
+  insertAlert: (
+    db: D1Database,
+    ownerId: string,
+    kind: string,
+    payload: Record<string, unknown>,
+    now: Date,
+    options: { dedupeKey?: string | null },
+  ) => Promise<unknown>,
+  now = new Date(),
+  horizonHours = 24,
+): Promise<number> {
+  let queued = 0;
+  try {
+    const until = new Date(now.getTime() + horizonHours * 60 * 60 * 1000).toISOString();
+    const rows = await db
+      .prepare(
+        `SELECT memory_id, content, deadline_at
+         FROM agent_project_memory
+         WHERE owner_id = ? AND confirmed = 1 AND deleted_at IS NULL
+           AND deadline_at IS NOT NULL AND deadline_at >= ? AND deadline_at <= ?
+         ORDER BY deadline_at ASC LIMIT 20`,
+      )
+      .bind(ownerId, now.toISOString(), until)
+      .all<{ memory_id: string; content: string; deadline_at: string }>();
+    for (const row of rows.results ?? []) {
+      if (!Number.isFinite(Date.parse(row.deadline_at))) continue;
+      const deadlineAt = new Date(Date.parse(row.deadline_at)).toISOString();
+      const dedupeKey = `deadline_soon:${row.memory_id}:${deadlineAt.slice(0, 13)}`;
+      const result = await insertAlert(
+        db,
+        ownerId,
+        "deadline_soon",
+        {
+          memoryId: row.memory_id,
+          content: (row.content ?? "").slice(0, 400),
+          deadline_at: deadlineAt,
+          at: deadlineAt,
+          title: (row.content ?? "Upcoming deadline").slice(0, 120),
+        },
+        now,
+        { dedupeKey },
+      );
+      if (result) queued += 1;
+    }
+  } catch {
+    /* deadline_at may be missing until migration 0011 */
+  }
+  return queued;
+}
