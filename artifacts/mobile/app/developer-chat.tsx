@@ -33,6 +33,7 @@ import {
 } from '@/lib/assistant/api';
 import { getResponsiveScale, shouldUseCompactLayout } from '@/lib/assistant/responsiveLayout';
 import { dictateOnce, getVoiceErrorMessage, speak, stopSpeaking } from '@/lib/assistant/voice';
+import { resolveJarvisVoiceLocale } from '@/lib/assistant/jarvisVoicePhase3';
 import { listDeveloperProjects } from '@/lib/assistant/developerData';
 import {
   createDeveloperThread,
@@ -521,7 +522,8 @@ export default function DeveloperChatScreen() {
     setError(null);
     setDictating(true);
     stopDictationRef.current = dictateOnce({
-      lang: settings.voiceLanguage ?? 'bn-BD',
+      // Phase 3: same resolved Jarvis locale as main chat (auto = voiceLanguage).
+      lang: resolveJarvisVoiceLocale(settings.jarvisVoiceLanguage, settings.voiceLanguage ?? 'bn-BD').sttLocale,
       continuous: false,
       onTranscript: (transcript, isFinal) => {
         const clean = transcript.trim().slice(0, 4000);
@@ -541,7 +543,7 @@ export default function DeveloperChatScreen() {
         setError(getVoiceErrorMessage(errorType));
       },
     });
-  }, [dictating, settings.voiceInputEnabled, settings.voiceLanguage, settings.voiceProcessingConsent]);
+  }, [dictating, settings.jarvisVoiceLanguage, settings.voiceInputEnabled, settings.voiceLanguage, settings.voiceProcessingConsent]);
 
   const fallbackCapability: TerminalCapability = capability ?? {
     supported: false,

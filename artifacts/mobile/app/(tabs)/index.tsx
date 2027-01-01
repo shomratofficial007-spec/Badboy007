@@ -68,7 +68,8 @@ import { useColors } from '@/hooks/useColors';
 import { isNearLatestMessageList } from '@/lib/assistant/chatHistoryScroll';
 import { getResponsiveScale, shouldUseCompactLayout } from '@/lib/assistant/responsiveLayout';
 import { dismissKeyboardOnBack } from '@/lib/assistant/keyboardBehavior';
-import { getOfflineWakeWordStatus, startOfflineWakeWord, stopOfflineWakeWord, subscribeToWakeWord, subscribeToWakeWordStatus } from '@/lib/assistant/wakeWord';
+import { getOfflineWakeWordStatus, setWakeWordBargeInEnabled, startOfflineWakeWord, stopOfflineWakeWord, subscribeToWakeWord, subscribeToWakeWordStatus } from '@/lib/assistant/wakeWord';
+import { decideBargeIn, resolveJarvisVoiceLocale } from '@/lib/assistant/jarvisVoicePhase3';
 import { getActiveCustomSkillContext } from '@/lib/assistant/skillStorage';
 import { loadEnabledPluginIds } from '@/lib/assistant/pluginStorage';
 import { getDeveloperModeSkillContext } from '@/lib/assistant/developerModeSkill';
@@ -120,6 +121,7 @@ export default function ChatScreen() {
   const routeParams = useLocalSearchParams<{
     screen_context?: string | string[];
     screen_context_type?: string | string[];
+    action?: string | string[];
   }>();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerModal, setDrawerModal] = useState<'search' | 'history' | 'options' | 'newChat' | 'tools' | null>(null);
@@ -217,6 +219,8 @@ export default function ChatScreen() {
   // it; delayed recognition callbacks/timers compare it before mutating state
   // or reopening the microphone.
   const voiceSessionEpochRef = useRef(0);
+  /** Phase 3 barge-in cooldown anchor (last accepted wake-during-playback interrupt). */
+  const lastBargeInRef = useRef<number | null>(null);
   const voiceCaptureAllowedRef = useRef(settings.voiceInputEnabled && settings.voiceProcessingConsent);
   voiceCaptureAllowedRef.current = settings.voiceInputEnabled && settings.voiceProcessingConsent;
   const suppressAutoSpeakForNextReplyRef = useRef(false);
@@ -319,7 +323,15 @@ export default function ChatScreen() {
     clearDeepLink();
   }, [applyScreenContextDraft, routeParams.screen_context, routeParams.screen_context_type, router]);
 
-  useEffect(() => { setSelectedLang(settings.voiceLanguage); }, [settings.voiceLanguage]);
+  // Phase 3: Jarvis voice-language preference drives STT+TTS locale; `auto`
+  // keeps the existing voiceLanguage exactly, so default behaviour is unchanged.
+  useEffect(() => {
+    setSelectedLang(resolveJarvisVoiceLocale(settings.jarvisVoiceLanguage, settings.voiceLanguage).sttLocale);
+  }, [settings.jarvisVoiceLanguage, settings.voiceLanguage]);
+  // Phase 3: push the barge-in setting to the native wake gate (default ON).
+  useEffect(() => {
+    setWakeWordBargeInEnabled(settings.jarvisBargeIn !== false);
+  }, [settings.jarvisBargeIn]);
   useEffect(() => {
     if (!settings.voiceOutputEnabled) {
       stopSpeaking();
@@ -1794,6 +1806,22 @@ export default function ChatScreen() {
     await stopActiveVoiceSession();
   }, [stopActiveVoiceSession]);
 
+  // Phase 3 bubble mic button: badboyai://jarvis?action=listen lands here
+  // (forwarded by app/jarvis.tsx). Interrupt any TTS playback (tap-bubble
+  // barge-in) and start listening immediately; clear the param so a later
+  // remount does not reopen the microphone unasked.
+  const bubbleListenHandledRef = useRef(false);
+  const bubbleAction = Array.isArray(routeParams.action) ? routeParams.action[0] : routeParams.action;
+  useEffect(() => {
+    if (bubbleAction !== 'listen' || bubbleListenHandledRef.current) return;
+    bubbleListenHandledRef.current = true;
+    stopCurrentSpeechPlayback();
+    void startLiveVoiceConversation();
+    void Promise.resolve()
+      .then(() => router.replace('/(tabs)' as never))
+      .catch(() => undefined);
+  }, [bubbleAction, router, startLiveVoiceConversation, stopCurrentSpeechPlayback]);
+
   // Android foreground microphone service is started only after voice consent and permission.
   const wakeHandoffRef = useRef(false);
   const toggleVoiceRef = useRef(toggleVoice);
@@ -1817,9 +1845,27 @@ export default function ChatScreen() {
     let active = true;
     wakeWordAllowedRef.current = true;
     setWakeWordReady(false);
-    const subscription = subscribeToWakeWord(() => {
+    const subscription = subscribeToWakeWord((wakeEvent) => {
       if (!active || wakeHandoffRef.current) return;
-      if (isSpeechActive()) {
+      // Phase 3 barge-in: a wake phrase during TTS may interrupt playback
+      // and fall through to the normal wake handoff (start listening).
+      // decideBargeIn keeps the echo guards: speech onset is required (the
+      // native detector only fires on mic audio), confidence threshold and
+      // a cooldown since the last barge-in; never during recording/meeting
+      // capture (a capture session owns voiceSessionModeRef here).
+      const bargeIn = decideBargeIn({
+        bargeInEnabled: settings.jarvisBargeIn !== false,
+        playbackActive: isSpeechActive(),
+        recordingOrMeeting: voiceSessionModeRef.current !== null,
+        speechOnset: true,
+        confidence: wakeEvent?.confidence ?? null,
+        nowMs: Date.now(),
+        lastBargeInMs: lastBargeInRef.current,
+      });
+      if (bargeIn.action === 'stop-and-listen') {
+        lastBargeInRef.current = Date.now();
+        stopCurrentSpeechPlayback();
+      } else if (isSpeechActive()) {
         // A detection that raced with TTS start must never launch recognition
         // over playback. The native service stops itself when it triggers, so
         // queue a re-arm now: the native playback gate keeps inference paused
@@ -2006,7 +2052,7 @@ export default function ChatScreen() {
       // onTaskRemoved; a re-mounted effect re-activates and re-checks status.
       wakeWordLifecycle.detach(generation);
     };
-  }, [ensureVoiceMicrophonePermission, settings.floatingAssistantEnabled, settings.voiceProcessingConsent, settings.wakeWordEnabled, settings.voiceInputEnabled, setVoiceSession, updateSettings, wakeWordLifecycle]);
+  }, [ensureVoiceMicrophonePermission, settings.floatingAssistantEnabled, settings.jarvisBargeIn, settings.voiceProcessingConsent, settings.wakeWordEnabled, settings.voiceInputEnabled, setVoiceSession, updateSettings, wakeWordLifecycle]);
 
   const captureCurrentScreen = useCallback(async (delayMs = 0) => {
     if (Platform.OS === 'android' && !isScreenAwarenessEnabled()) {
