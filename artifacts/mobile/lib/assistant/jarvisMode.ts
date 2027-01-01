@@ -418,19 +418,22 @@ export function jarvisAnswerChip(answer: JarvisAnswer): JarvisChip | null {
 
 export interface JarvisBriefingItem {
   id: string;
-  kind: 'delivery' | 'commitment' | 'action';
+  kind: 'delivery' | 'action';
   text: string;
 }
 
+/**
+ * Read-only briefing rows. Commitments are deliberately not listed here:
+ * they live in the interactive Commitments card (GET/POST/PATCH/DELETE
+ * /jarvis/commitments), so every commitment is shown exactly once and can be
+ * edited or deleted from one place.
+ */
 export function jarvisBriefingItems(briefing: JarvisBriefing): JarvisBriefingItem[] {
   const items: JarvisBriefingItem[] = [];
   for (const delivery of briefing.unreadDeliveries) {
     const prefix = delivery.kind === 'alert' ? 'Alert' : 'Briefing';
     items.push({ id: `delivery-${delivery.id}`, kind: 'delivery', text: `${prefix} · ${delivery.title} — ${delivery.body}`.trim() });
   }
-  briefing.commitments.forEach((commitment, index) => {
-    items.push({ id: `commitment-${index}`, kind: 'commitment', text: `Commitment · ${commitment}` });
-  });
   briefing.nextActions.forEach((action, index) => {
     items.push({ id: `action-${index}`, kind: 'action', text: `Next · ${action}` });
   });

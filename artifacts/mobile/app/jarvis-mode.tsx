@@ -22,6 +22,7 @@ import {
   jarvisSendGuard,
   type JarvisBriefing,
   type JarvisChip,
+  type JarvisCommitment,
   type JarvisMode,
   type JarvisPendingAlert,
   type JarvisPhase,
@@ -89,6 +90,14 @@ export default function JarvisModeScreen() {
   const [alerts, setAlerts] = useState<JarvisPendingAlert[]>([]);
   const [alertsError, setAlertsError] = useState<string | null>(null);
   const [dismissing, setDismissing] = useState<string | null>(null);
+  const [commitments, setCommitments] = useState<JarvisCommitment[]>([]);
+  const [commitmentsError, setCommitmentsError] = useState<string | null>(null);
+  const [commitmentDraft, setCommitmentDraft] = useState('');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState('');
+  const [commitmentBusy, setCommitmentBusy] = useState(false);
+  const [reminderDraft, setReminderDraft] = useState('');
+  const [reminderBusy, setReminderBusy] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -101,12 +110,18 @@ export default function JarvisModeScreen() {
     } finally {
       setLoading(false);
     }
-    // The proactive queue is supplementary: a failure here never blanks the panel.
+    // Supplementary sections: a failure here never blanks the panel.
     try {
       setAlerts(await jarvisClient.listPendingAlerts());
       setAlertsError(null);
     } catch (cause) {
       setAlertsError(errorText(cause, 'Proactive alerts could not be loaded.'));
+    }
+    try {
+      setCommitments(await jarvisClient.listCommitments());
+      setCommitmentsError(null);
+    } catch (cause) {
+      setCommitmentsError(errorText(cause, 'Commitments could not be loaded.'));
     }
   }, []);
 
@@ -182,6 +197,80 @@ export default function JarvisModeScreen() {
       setDismissing(null);
     }
   }, []);
+
+  const onAddCommitment = useCallback(async () => {
+    const draft = commitmentDraft.trim();
+    if (!draft) {
+      setCommitmentsError('Commitment খালি — কিছু লিখে Add চাপুন।');
+      return;
+    }
+    setCommitmentBusy(true);
+    try {
+      const created = await jarvisClient.createCommitment(draft);
+      if (created) setCommitments((current) => [created, ...current]);
+      setCommitmentDraft('');
+      setCommitmentsError(null);
+    } catch (cause) {
+      setCommitmentsError(errorText(cause, 'The commitment could not be saved.'));
+    } finally {
+      setCommitmentBusy(false);
+    }
+  }, [commitmentDraft]);
+
+  const onSaveCommitment = useCallback(async (commitmentId: string) => {
+    const draft = editDraft.trim();
+    if (!draft) {
+      setCommitmentsError('Commitment খালি — কিছু লিখুন বা Cancel চাপুন।');
+      return;
+    }
+    setCommitmentBusy(true);
+    try {
+      const updated = await jarvisClient.updateCommitment(commitmentId, draft);
+      if (updated) {
+        // The Worker supersedes: the correction is a new row with a new id.
+        setCommitments((current) => [updated, ...current.filter((entry) => entry.id !== commitmentId)]);
+      }
+      setEditingId(null);
+      setEditDraft('');
+      setCommitmentsError(null);
+    } catch (cause) {
+      setCommitmentsError(errorText(cause, 'The commitment could not be corrected.'));
+    } finally {
+      setCommitmentBusy(false);
+    }
+  }, [editDraft]);
+
+  const onDeleteCommitment = useCallback(async (commitmentId: string) => {
+    setCommitmentBusy(true);
+    try {
+      await jarvisClient.removeCommitment(commitmentId);
+      setCommitments((current) => current.filter((entry) => entry.id !== commitmentId));
+      setCommitmentsError(null);
+    } catch (cause) {
+      setCommitmentsError(errorText(cause, 'The commitment could not be deleted.'));
+    } finally {
+      setCommitmentBusy(false);
+    }
+  }, []);
+
+  const onSetReminder = useCallback(async () => {
+    const draft = reminderDraft.trim();
+    if (!draft) {
+      setAlertsError('Reminder খালি — কিছু লিখে Set reminder চাপুন।');
+      return;
+    }
+    setReminderBusy(true);
+    try {
+      const alert = await jarvisClient.createReminder(draft);
+      if (alert) setAlerts((current) => [alert, ...current]);
+      setReminderDraft('');
+      setAlertsError(null);
+    } catch (cause) {
+      setAlertsError(errorText(cause, 'The reminder could not be set.'));
+    } finally {
+      setReminderBusy(false);
+    }
+  }, [reminderDraft]);
 
   const powerOn = jarvisIsOn(state.mode);
   const quietOn = jarvisIsQuiet(state.mode);
@@ -414,8 +503,7 @@ export default function JarvisModeScreen() {
                   key={item.id}
                   style={{
                     borderLeftWidth: 3,
-                    borderLeftColor:
-                      item.kind === 'delivery' ? COLORS.primary : item.kind === 'commitment' ? COLORS.ok : COLORS.border,
+                    borderLeftColor: item.kind === 'delivery' ? COLORS.primary : COLORS.border,
                     paddingLeft: 8,
                   }}
                 >
@@ -445,49 +533,222 @@ export default function JarvisModeScreen() {
           ) : null}
         </View>
 
-        {/* Proactive alerts --------------------------------------------- */}
-        {alertsError || alerts.length > 0 ? (
-          <View style={{ backgroundColor: COLORS.card, borderColor: COLORS.border, borderWidth: 1, borderRadius: 14, padding: 14 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <Feather name="bell" size={16} color={COLORS.warn} />
-              <Text style={{ color: COLORS.fg, fontSize: 15, fontWeight: '700', flex: 1 }}>Proactive alerts</Text>
-              <Text style={{ color: COLORS.muted, fontSize: 12 }}>{`${alerts.length} pending`}</Text>
-            </View>
-
-            {alertsError ? (
-              <Text accessibilityRole="alert" style={{ color: COLORS.danger, fontSize: 12, marginTop: 8 }}>
-                {alertsError}
-              </Text>
-            ) : null}
-
-            {alerts.map((alert) => (
-              <View key={alert.id} style={{ marginTop: 10, borderLeftWidth: 3, borderLeftColor: COLORS.warn, paddingLeft: 8 }}>
-                <Text style={{ color: COLORS.warn, fontSize: 12, fontWeight: '700' }}>
-                  {jarvisAlertKindLabel(alert.kind)}
-                </Text>
-                <Text style={{ color: COLORS.fg, fontSize: 13 }}>{jarvisAlertText(alert)}</Text>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`Dismiss alert ${alert.id}`}
-                  disabled={dismissing === alert.id}
-                  onPress={() => void onDismissAlert(alert.id)}
-                  style={{
-                    alignSelf: 'flex-start',
-                    marginTop: 6,
-                    borderWidth: 1,
-                    borderColor: COLORS.border,
-                    borderRadius: 8,
-                    paddingHorizontal: 10,
-                    paddingVertical: 6,
-                    opacity: dismissing === alert.id ? 0.6 : 1,
-                  }}
-                >
-                  <Text style={{ color: COLORS.muted, fontSize: 12, fontWeight: '700' }}>Dismiss</Text>
-                </Pressable>
-              </View>
-            ))}
+        {/* Commitments ---------------------------------------------------- */}
+        <View style={{ backgroundColor: COLORS.card, borderColor: COLORS.border, borderWidth: 1, borderRadius: 14, padding: 14 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Feather name="check-circle" size={16} color={COLORS.ok} />
+            <Text style={{ color: COLORS.fg, fontSize: 15, fontWeight: '700', flex: 1 }}>Commitments</Text>
+            <Text style={{ color: COLORS.muted, fontSize: 12 }}>{`${commitments.length} saved`}</Text>
           </View>
-        ) : null}
+          <Text style={{ color: COLORS.muted, fontSize: 12, marginTop: 4 }}>
+            Owner & user এর নিজের লেখা প্রতিশ্রুতি — যোগ, সংশোধন বা মুছুন।
+          </Text>
+
+          {commitmentsError ? (
+            <Text accessibilityRole="alert" style={{ color: COLORS.danger, fontSize: 12, marginTop: 8 }}>
+              {commitmentsError}
+            </Text>
+          ) : null}
+
+          {commitments.map((entry) => (
+            <View key={entry.id} style={{ marginTop: 10, borderLeftWidth: 3, borderLeftColor: COLORS.ok, paddingLeft: 8 }}>
+              {editingId === entry.id ? (
+                <>
+                  <TextInput
+                    accessibilityLabel={`Edit commitment ${entry.id}`}
+                    value={editDraft}
+                    onChangeText={setEditDraft}
+                    editable={!commitmentBusy}
+                    placeholder="Commitment সংশোধন করুন"
+                    placeholderTextColor={COLORS.muted}
+                    style={{
+                      borderWidth: 1,
+                      borderColor: COLORS.border,
+                      borderRadius: 10,
+                      paddingHorizontal: 12,
+                      paddingVertical: 10,
+                      color: COLORS.fg,
+                      fontSize: 14,
+                    }}
+                  />
+                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 6 }}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Save commitment ${entry.id}`}
+                      disabled={commitmentBusy}
+                      onPress={() => void onSaveCommitment(entry.id)}
+                      style={{
+                        backgroundColor: commitmentBusy ? COLORS.border : COLORS.ok,
+                        borderRadius: 8,
+                        paddingHorizontal: 12,
+                        paddingVertical: 8,
+                        opacity: commitmentBusy ? 0.6 : 1,
+                      }}
+                    >
+                      <Text style={{ color: COLORS.primaryFg, fontWeight: '800', fontSize: 12 }}>Save</Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Cancel commitment edit"
+                      disabled={commitmentBusy}
+                      onPress={() => {
+                        setEditingId(null);
+                        setEditDraft('');
+                      }}
+                      style={{ borderWidth: 1, borderColor: COLORS.border, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8 }}
+                    >
+                      <Text style={{ color: COLORS.muted, fontWeight: '700', fontSize: 12 }}>Cancel</Text>
+                    </Pressable>
+                  </View>
+                </>
+              ) : (
+                <>
+                  <Text style={{ color: COLORS.fg, fontSize: 13 }}>{entry.content}</Text>
+                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 6 }}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Edit commitment ${entry.id}`}
+                      disabled={commitmentBusy}
+                      onPress={() => {
+                        setEditingId(entry.id);
+                        setEditDraft(entry.content);
+                      }}
+                      style={{ borderWidth: 1, borderColor: COLORS.border, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6 }}
+                    >
+                      <Text style={{ color: COLORS.primary, fontWeight: '700', fontSize: 12 }}>Edit</Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Delete commitment ${entry.id}`}
+                      disabled={commitmentBusy}
+                      onPress={() => void onDeleteCommitment(entry.id)}
+                      style={{ borderWidth: 1, borderColor: COLORS.border, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6 }}
+                    >
+                      <Text style={{ color: COLORS.danger, fontWeight: '700', fontSize: 12 }}>Delete</Text>
+                    </Pressable>
+                  </View>
+                </>
+              )}
+            </View>
+          ))}
+
+          <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+            <TextInput
+              accessibilityLabel="New commitment"
+              value={commitmentDraft}
+              onChangeText={setCommitmentDraft}
+              editable={!commitmentBusy}
+              placeholder="নতুন commitment লিখুন"
+              placeholderTextColor={COLORS.muted}
+              style={{
+                flex: 1,
+                borderWidth: 1,
+                borderColor: COLORS.border,
+                borderRadius: 10,
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                color: COLORS.fg,
+                fontSize: 14,
+              }}
+            />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Add commitment"
+              disabled={commitmentBusy}
+              onPress={() => void onAddCommitment()}
+              style={{
+                backgroundColor: commitmentBusy ? COLORS.border : COLORS.ok,
+                borderRadius: 10,
+                paddingHorizontal: 16,
+                justifyContent: 'center',
+                opacity: commitmentBusy ? 0.6 : 1,
+              }}
+            >
+              <Text style={{ color: COLORS.primaryFg, fontWeight: '800', fontSize: 13 }}>Add</Text>
+            </Pressable>
+          </View>
+        </View>
+
+        {/* Proactive alerts --------------------------------------------- */}
+        <View style={{ backgroundColor: COLORS.card, borderColor: COLORS.border, borderWidth: 1, borderRadius: 14, padding: 14 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Feather name="bell" size={16} color={COLORS.warn} />
+            <Text style={{ color: COLORS.fg, fontSize: 15, fontWeight: '700', flex: 1 }}>Proactive alerts</Text>
+            <Text style={{ color: COLORS.muted, fontSize: 12 }}>{`${alerts.length} pending`}</Text>
+          </View>
+
+          {alertsError ? (
+            <Text accessibilityRole="alert" style={{ color: COLORS.danger, fontSize: 12, marginTop: 8 }}>
+              {alertsError}
+            </Text>
+          ) : null}
+
+          {alerts.map((alert) => (
+            <View key={alert.id} style={{ marginTop: 10, borderLeftWidth: 3, borderLeftColor: COLORS.warn, paddingLeft: 8 }}>
+              <Text style={{ color: COLORS.warn, fontSize: 12, fontWeight: '700' }}>
+                {jarvisAlertKindLabel(alert.kind)}
+              </Text>
+              <Text style={{ color: COLORS.fg, fontSize: 13 }}>{jarvisAlertText(alert)}</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Dismiss alert ${alert.id}`}
+                disabled={dismissing === alert.id}
+                onPress={() => void onDismissAlert(alert.id)}
+                style={{
+                  alignSelf: 'flex-start',
+                  marginTop: 6,
+                  borderWidth: 1,
+                  borderColor: COLORS.border,
+                  borderRadius: 8,
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  opacity: dismissing === alert.id ? 0.6 : 1,
+                }}
+              >
+                <Text style={{ color: COLORS.muted, fontSize: 12, fontWeight: '700' }}>Dismiss</Text>
+              </Pressable>
+            </View>
+          ))}
+
+          <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+            <TextInput
+              accessibilityLabel="Reminder message"
+              value={reminderDraft}
+              onChangeText={setReminderDraft}
+              editable={!reminderBusy}
+              placeholder="Reminder কী? যেমন: sponsor-কে জানানো"
+              placeholderTextColor={COLORS.muted}
+              style={{
+                flex: 1,
+                borderWidth: 1,
+                borderColor: COLORS.border,
+                borderRadius: 10,
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                color: COLORS.fg,
+                fontSize: 14,
+              }}
+            />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Set reminder"
+              disabled={reminderBusy}
+              onPress={() => void onSetReminder()}
+              style={{
+                backgroundColor: reminderBusy ? COLORS.border : COLORS.warn,
+                borderRadius: 10,
+                paddingHorizontal: 16,
+                justifyContent: 'center',
+                opacity: reminderBusy ? 0.6 : 1,
+              }}
+            >
+              <Text style={{ color: COLORS.primaryFg, fontWeight: '800', fontSize: 13 }}>Set</Text>
+            </Pressable>
+          </View>
+          <Text style={{ color: COLORS.muted, fontSize: 11, marginTop: 6 }}>
+            Set চাপলে রিমাইন্ডার queue-তে যোগ হবে ও এখানেই দেখা যাবে।
+          </Text>
+        </View>
       </ScrollView>
     </SafeAreaView>
   );

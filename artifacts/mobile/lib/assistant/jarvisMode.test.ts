@@ -257,13 +257,17 @@ test('the skill-used chip is dismissible and always honest about approval', () =
   assert.equal(jarvisAnswerChip({ status: 'input_required', reply: 'send text' }), null);
 });
 
-test('briefing items keep deliveries, commitments and next actions in order', () => {
+test('briefing items keep deliveries and next actions in order without duplicating commitments', () => {
   const items = jarvisBriefingItems(parseJarvisBriefing(BRIEFING));
-  assert.deepEqual(items.map((item) => item.kind), ['delivery', 'delivery', 'commitment', 'action']);
+  assert.deepEqual(items.map((item) => item.kind), ['delivery', 'delivery', 'action']);
   assert.match(items[0].text, /^Briefing · Jarvis briefing/);
   assert.match(items[1].text, /^Alert · Terminal command failed/);
-  assert.match(items[2].text, /^Commitment · Ship on Friday/);
-  assert.match(items[3].text, /^Next · Ask Jarvis/);
+  assert.match(items[2].text, /^Next · Ask Jarvis/);
+  assert.equal(
+    items.some((item) => item.text.startsWith('Commitment ·')),
+    false,
+    'commitments render once, in the interactive Commitments card',
+  );
   assert.equal(new Set(items.map((item) => item.id)).size, items.length, 'every row needs a stable key');
   assert.deepEqual(jarvisBriefingItems(parseJarvisBriefing(null)), []);
 });

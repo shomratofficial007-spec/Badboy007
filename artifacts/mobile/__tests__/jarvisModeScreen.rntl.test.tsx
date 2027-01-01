@@ -35,10 +35,16 @@ const EMPTY_BRIEFING = {
 
 type Handler = Record<string, unknown>;
 
+/** Sections every screen load fetches; tests override them when they care. */
+const DEFAULT_HANDLERS: Handler = {
+  'GET /jarvis/commitments': { commitments: [] },
+  'GET /jarvis/alerts/pending': { alerts: [], deliveredNow: 0 },
+};
+
 function respondWith(handlers: Handler) {
   mockedRequest.mockImplementation(async (path: string, method: string, body?: Record<string, unknown>) => {
     const key = `${method} ${path}`;
-    const value = handlers[key];
+    const value = key in handlers ? handlers[key] : DEFAULT_HANDLERS[key];
     if (typeof value === 'function') return (value as (arg?: Record<string, unknown>) => unknown)(body);
     if (value instanceof Error) throw value;
     if (value === undefined) throw new Error(`unexpected call ${key}`);
@@ -73,6 +79,12 @@ describe('JarvisModeScreen', () => {
         briefing.unreadDeliveries = [];
         return { markedRead: 1 };
       },
+      'GET /jarvis/commitments': {
+        commitments: [
+          { id: 'm1', content: 'Ship on Friday', source: 'jarvis', createdAt: '2026-12-31T06:00:00.000Z', updatedAt: '2026-12-31T06:00:00.000Z' },
+        ],
+      },
+      'GET /jarvis/alerts/pending': { alerts: [], deliveredNow: 0 },
     });
 
     await render(<JarvisModeScreen />);
@@ -82,7 +94,8 @@ describe('JarvisModeScreen', () => {
     expect(screen.getByLabelText('Jarvis power').props.value).toBe(true);
     expect(screen.getByText(/Memories: 4/)).toBeOnTheScreen();
     expect(screen.getByText(/^Briefing · Jarvis briefing — ambient/)).toBeOnTheScreen();
-    expect(screen.getByText('Commitment · Ship on Friday')).toBeOnTheScreen();
+    expect(screen.getByText('Ship on Friday')).toBeOnTheScreen();
+    expect(screen.getByText('1 saved')).toBeOnTheScreen();
     expect(screen.getByText('Ambient')).toBeOnTheScreen();
 
     await fireEvent.press(screen.getByLabelText('Mark Jarvis briefings as read'));
@@ -250,5 +263,94 @@ describe('JarvisModeScreen', () => {
     expect(screen.getByText('Sponsor reply due — 2027-01-02 18:00 UTC')).toBeOnTheScreen();
     expect(screen.getByText(/Source: jarvis_pending_alerts/)).toBeOnTheScreen();
     expect(screen.queryByLabelText(/^Dismiss alert/)).toBeNull();
+  });
+
+  it('adds, corrects and deletes a commitment from the Jarvis screen', async () => {
+    let nextId = 1;
+    const stored: Array<Record<string, unknown>> = [
+      { id: 'm1', content: 'Ship on Friday', source: 'jarvis', createdAt: '2026-12-31T06:00:00.000Z', updatedAt: '2026-12-31T06:00:00.000Z' },
+    ];
+    respondWith({
+      'GET /jarvis/state': { mode: 'ambient', updatedAt: null },
+      'GET /jarvis/briefing': EMPTY_BRIEFING,
+      'GET /jarvis/commitments': { commitments: stored },
+      'POST /jarvis/commitments': (body?: Record<string, unknown>) => {
+        const created = {
+          id: `m${++nextId}`,
+          content: String((body as { content: string }).content),
+          source: 'jarvis',
+          createdAt: '2027-01-01T10:00:00.000Z',
+          updatedAt: '2027-01-01T10:00:00.000Z',
+        };
+        stored.unshift(created);
+        return { commitment: created };
+      },
+      'PATCH /jarvis/commitments/m2': (body?: Record<string, unknown>) => ({
+        commitment: {
+          id: 'm3',
+          content: String((body as { content: string }).content),
+          source: 'jarvis',
+          createdAt: '2027-01-01T10:00:00.000Z',
+          updatedAt: '2027-01-01T10:05:00.000Z',
+        },
+        supersededId: 'm2',
+      }),
+      'DELETE /jarvis/commitments/m1': { id: 'm1', deleted: true },
+    });
+
+    await render(<JarvisModeScreen />);
+    await waitFor(() => expect(screen.getByText('Ship on Friday')).toBeOnTheScreen());
+    expect(screen.getByText('1 saved')).toBeOnTheScreen();
+
+    // Add
+    await fireEvent.changeText(screen.getByLabelText('New commitment'), 'Review PR #265');
+    await fireEvent.press(screen.getByLabelText('Add commitment'));
+    await waitFor(() => expect(screen.getByText('Review PR #265')).toBeOnTheScreen());
+    await waitFor(() => expect(screen.getByText('2 saved')).toBeOnTheScreen());
+    expect(mockedRequest).toHaveBeenCalledWith('/jarvis/commitments', 'POST', { content: 'Review PR #265' });
+
+    // Correct (the Worker supersedes: the row gets a new id)
+    await fireEvent.press(screen.getByLabelText('Edit commitment m2'));
+    await fireEvent.changeText(screen.getByLabelText('Edit commitment m2'), 'Review PR #265 today');
+    await fireEvent.press(screen.getByLabelText('Save commitment m2'));
+    await waitFor(() => expect(screen.getByText('Review PR #265 today')).toBeOnTheScreen());
+    expect(mockedRequest).toHaveBeenCalledWith('/jarvis/commitments/m2', 'PATCH', { content: 'Review PR #265 today' });
+    expect(screen.queryByText('Review PR #265')).toBeNull();
+
+    // Delete (soft delete on the Worker)
+    await fireEvent.press(screen.getByLabelText('Delete commitment m1'));
+    await waitFor(() => expect(screen.queryByText('Ship on Friday')).toBeNull());
+    await waitFor(() => expect(screen.getByText('1 saved')).toBeOnTheScreen());
+    expect(mockedRequest).toHaveBeenCalledWith('/jarvis/commitments/m1', 'DELETE');
+  });
+
+  it('sets a reminder that lands in the proactive queue', async () => {
+    respondWith({
+      'GET /jarvis/state': { mode: 'ambient', updatedAt: null },
+      'GET /jarvis/briefing': EMPTY_BRIEFING,
+      'POST /jarvis/reminders': (body?: Record<string, unknown>) => ({
+        alert: {
+          id: 'r1',
+          kind: 'reminder',
+          payload: { title: 'Reminder', message: String((body as { message: string }).message) },
+          createdAt: '2027-01-01T10:00:00.000Z',
+        },
+      }),
+    });
+
+    await render(<JarvisModeScreen />);
+    await waitFor(() => expect(screen.getByText('Proactive alerts')).toBeOnTheScreen());
+    expect(screen.getByText('0 pending')).toBeOnTheScreen();
+
+    await fireEvent.changeText(screen.getByLabelText('Reminder message'), 'Call the sponsor');
+    await fireEvent.press(screen.getByLabelText('Set reminder'));
+
+    await waitFor(() =>
+      expect(mockedRequest).toHaveBeenCalledWith('/jarvis/reminders', 'POST', { message: 'Call the sponsor' }),
+    );
+    await waitFor(() => expect(screen.getByText('Reminder — Call the sponsor')).toBeOnTheScreen());
+    expect(screen.getByText('1 pending')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Dismiss alert r1')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Reminder message').props.value).toBe('');
   });
 });
