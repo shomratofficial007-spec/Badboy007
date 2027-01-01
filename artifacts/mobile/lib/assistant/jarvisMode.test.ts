@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   createJarvisClient,
+  jarvisAlertIsScheduled,
   jarvisAlertKindLabel,
   jarvisAlertText,
   jarvisAnswerChip,
@@ -16,6 +17,7 @@ import {
   jarvisPhaseLabel,
   jarvisPowerTarget,
   jarvisQuietTarget,
+  jarvisRoutineKindLabel,
   jarvisSendGuard,
   parseJarvisAnswer,
   parseJarvisBriefing,
@@ -199,6 +201,69 @@ test('createJarvisClient covers the alert, commitment and reminder endpoints', a
   );
   assert.deepEqual(calls[3]?.body, { content: 'Ship on Friday' });
   assert.deepEqual(calls[6]?.body, { message: 'Call the sponsor', title: 'Reminder' });
+});
+
+test('createJarvisClient covers scheduled reminders, manual alerts, routines and commitment search', async () => {
+  const scheduledAlert = {
+    id: 'r2',
+    kind: 'reminder',
+    payload: { title: 'Reminder', message: 'Later', at: '2027-01-02T09:00:00.000Z' },
+    createdAt: '2027-01-01T10:00:00.000Z',
+    notBefore: '2027-01-02T09:00:00.000Z',
+  };
+  const routine = {
+    id: 'rt1',
+    name: 'Morning briefing',
+    kind: 'briefing',
+    schedule: 'daily 09:00',
+    active: true,
+    createdAt: '2027-01-01T06:00:00.000Z',
+    updatedAt: '2027-01-01T06:00:00.000Z',
+  };
+  const { calls, request } = fakeRequester({
+    'POST /jarvis/reminders': { alert: scheduledAlert },
+    'POST /jarvis/alerts': { alert: { ...scheduledAlert, id: 'a1', kind: 'deadline_soon' } },
+    'GET /jarvis/routines': { routines: [routine, { id: 'broken' }] },
+    'POST /jarvis/routines': { routine },
+    'PATCH /jarvis/routines/rt1': { routine: { ...routine, active: false } },
+    'DELETE /jarvis/routines/rt1': { id: 'rt1', deleted: true },
+    'GET /jarvis/commitments?q=ship&limit=10&offset=5': { commitments: [] },
+  });
+  const client = createJarvisClient(request);
+
+  const reminder = await client.createReminder('Later', undefined, '2027-01-02T09:00:00.000Z');
+  assert.equal(reminder?.notBefore, '2027-01-02T09:00:00.000Z');
+  assert.equal(jarvisAlertIsScheduled(reminder!, Date.parse('2027-01-01T00:00:00.000Z')), true);
+  assert.equal(jarvisAlertIsScheduled(reminder!, Date.parse('2027-01-03T00:00:00.000Z')), false);
+
+  assert.equal((await client.createAlert({ kind: 'deadline_soon', title: 'Due', at: '2027-01-05T09:00:00.000Z' }))?.kind, 'deadline_soon');
+  assert.equal((await client.listRoutines()).length, 1, 'a routine without a name is dropped, never rendered');
+  assert.equal((await client.createRoutine({ name: 'Morning briefing', kind: 'briefing', schedule: 'daily 09:00' }))?.id, 'rt1');
+  assert.equal((await client.updateRoutine('rt1', { active: false }))?.active, false);
+  assert.equal(await client.removeRoutine('rt1'), true);
+  assert.deepEqual(await client.listCommitments({ query: 'ship', limit: 10, offset: 5 }), []);
+
+  assert.deepEqual(
+    calls.map((call) => `${call.method} ${call.path}`),
+    [
+      'POST /jarvis/reminders',
+      'POST /jarvis/alerts',
+      'GET /jarvis/routines',
+      'POST /jarvis/routines',
+      'PATCH /jarvis/routines/rt1',
+      'DELETE /jarvis/routines/rt1',
+      'GET /jarvis/commitments?q=ship&limit=10&offset=5',
+    ],
+  );
+  assert.deepEqual(calls[0]?.body, { message: 'Later', at: '2027-01-02T09:00:00.000Z' });
+  assert.deepEqual(calls[1]?.body, { kind: 'deadline_soon', title: 'Due', at: '2027-01-05T09:00:00.000Z' });
+  assert.deepEqual(calls[3]?.body, { name: 'Morning briefing', kind: 'briefing', schedule: 'daily 09:00' });
+  assert.deepEqual(calls[4]?.body, { active: false });
+});
+
+test('routine kind labels are stable', () => {
+  assert.equal(jarvisRoutineKindLabel('briefing'), 'Briefing');
+  assert.equal(jarvisRoutineKindLabel('alert'), 'Alert');
 });
 
 /* ----------------------------------------------------------- view model */

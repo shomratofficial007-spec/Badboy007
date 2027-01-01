@@ -5,6 +5,7 @@ import { ActivityIndicator, Pressable, ScrollView, Switch, Text, TextInput, View
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import {
+  jarvisAlertIsScheduled,
   jarvisAlertKindLabel,
   jarvisAlertText,
   jarvisAnswerChip,
@@ -19,13 +20,16 @@ import {
   jarvisPhaseLabel,
   jarvisPowerTarget,
   jarvisQuietTarget,
+  jarvisRoutineKindLabel,
   jarvisSendGuard,
   type JarvisBriefing,
   type JarvisChip,
   type JarvisCommitment,
+  type JarvisManualAlertKind,
   type JarvisMode,
   type JarvisPendingAlert,
   type JarvisPhase,
+  type JarvisRoutine,
   type JarvisState,
 } from '@/lib/assistant/jarvisMode';
 
@@ -67,6 +71,18 @@ function formatDeadline(iso: string): string {
   return `${iso.slice(0, 16).replace('T', ' ')} UTC`;
 }
 
+/** Quick schedule targets for the reminder composer (device-local choices, stored as ISO/UTC). */
+function inOneHourIso(now: Date = new Date()): string {
+  return new Date(now.getTime() + 60 * 60 * 1000).toISOString();
+}
+
+function tomorrowNineAmIso(now: Date = new Date()): string {
+  const target = new Date(now);
+  target.setDate(target.getDate() + 1);
+  target.setHours(9, 0, 0, 0);
+  return target.toISOString();
+}
+
 /**
  * Jarvis all-in-one control panel (Phase 1).
  *
@@ -98,6 +114,21 @@ export default function JarvisModeScreen() {
   const [commitmentBusy, setCommitmentBusy] = useState(false);
   const [reminderDraft, setReminderDraft] = useState('');
   const [reminderBusy, setReminderBusy] = useState(false);
+  const [reminderAt, setReminderAt] = useState<string | null>(null);
+  const [reminderWhen, setReminderWhen] = useState<'now' | 'hour' | 'tomorrow'>('now');
+  const [scheduledAlerts, setScheduledAlerts] = useState<JarvisPendingAlert[]>([]);
+  const [commitmentQuery, setCommitmentQuery] = useState('');
+  const [manualKind, setManualKind] = useState<JarvisManualAlertKind>('deadline_soon');
+  const [manualTitle, setManualTitle] = useState('');
+  const [manualMessage, setManualMessage] = useState('');
+  const [manualAt, setManualAt] = useState('');
+  const [manualBusy, setManualBusy] = useState(false);
+  const [routines, setRoutines] = useState<JarvisRoutine[]>([]);
+  const [routinesError, setRoutinesError] = useState<string | null>(null);
+  const [routineName, setRoutineName] = useState('');
+  const [routineKind, setRoutineKind] = useState<JarvisRoutine['kind']>('briefing');
+  const [routineSchedule, setRoutineSchedule] = useState('');
+  const [routineBusy, setRoutineBusy] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -122,6 +153,12 @@ export default function JarvisModeScreen() {
       setCommitmentsError(null);
     } catch (cause) {
       setCommitmentsError(errorText(cause, 'Commitments could not be loaded.'));
+    }
+    try {
+      setRoutines(await jarvisClient.listRoutines());
+      setRoutinesError(null);
+    } catch (cause) {
+      setRoutinesError(errorText(cause, 'Routines could not be loaded.'));
     }
   }, []);
 
@@ -261,16 +298,121 @@ export default function JarvisModeScreen() {
     }
     setReminderBusy(true);
     try {
-      const alert = await jarvisClient.createReminder(draft);
-      if (alert) setAlerts((current) => [alert, ...current]);
+      const alert = await jarvisClient.createReminder(draft, undefined, reminderAt ?? undefined);
+      if (alert) {
+        // A scheduled reminder is queued for later: show it as scheduled, not delivered.
+        if (jarvisAlertIsScheduled(alert)) setScheduledAlerts((current) => [alert, ...current]);
+        else setAlerts((current) => [alert, ...current]);
+      }
       setReminderDraft('');
+      setReminderAt(null);
+      setReminderWhen('now');
       setAlertsError(null);
     } catch (cause) {
       setAlertsError(errorText(cause, 'The reminder could not be set.'));
     } finally {
       setReminderBusy(false);
     }
-  }, [reminderDraft]);
+  }, [reminderDraft, reminderAt]);
+
+  const onSearchCommitments = useCallback(async (text: string) => {
+    setCommitmentQuery(text);
+    try {
+      setCommitments(await jarvisClient.listCommitments(text.trim() ? { query: text.trim() } : undefined));
+      setCommitmentsError(null);
+    } catch (cause) {
+      setCommitmentsError(errorText(cause, 'Commitments could not be searched.'));
+    }
+  }, []);
+
+  const onQueueAlert = useCallback(async () => {
+    const title = manualTitle.trim();
+    const message = manualMessage.trim();
+    const at = manualAt.trim();
+    if (!title && !message) {
+      setAlertsError('Title বা message লিখুন — খালি alert queue করা যাবে না।');
+      return;
+    }
+    if (manualKind === 'deadline_soon' && !at) {
+      setAlertsError('Deadline-এর জন্য তারিখ/সময় (ISO) বাধ্যতামূলক — যেমন 2027-01-05T09:00:00Z।');
+      return;
+    }
+    if (at && !Number.isFinite(Date.parse(at))) {
+      setAlertsError('তারিখ/সময় ISO format-এ দিন — যেমন 2027-01-05T09:00:00Z।');
+      return;
+    }
+    setManualBusy(true);
+    try {
+      const alert = await jarvisClient.createAlert({
+        kind: manualKind,
+        ...(title ? { title } : {}),
+        ...(message ? { message } : {}),
+        ...(at ? { at } : {}),
+      });
+      if (alert) {
+        if (jarvisAlertIsScheduled(alert)) setScheduledAlerts((current) => [alert, ...current]);
+        else setAlerts((current) => [alert, ...current]);
+      }
+      setManualTitle('');
+      setManualMessage('');
+      setManualAt('');
+      setAlertsError(null);
+    } catch (cause) {
+      setAlertsError(errorText(cause, 'The alert could not be queued.'));
+    } finally {
+      setManualBusy(false);
+    }
+  }, [manualKind, manualTitle, manualMessage, manualAt]);
+
+  const onAddRoutine = useCallback(async () => {
+    const name = routineName.trim();
+    if (!name) {
+      setRoutinesError('Routine-এর নাম খালি — কিছু লিখে Add routine চাপুন।');
+      return;
+    }
+    setRoutineBusy(true);
+    try {
+      const created = await jarvisClient.createRoutine({
+        name,
+        kind: routineKind,
+        schedule: routineSchedule.trim() ? routineSchedule.trim() : null,
+      });
+      if (created) setRoutines((current) => [created, ...current]);
+      setRoutineName('');
+      setRoutineSchedule('');
+      setRoutinesError(null);
+    } catch (cause) {
+      setRoutinesError(errorText(cause, 'The routine could not be saved.'));
+    } finally {
+      setRoutineBusy(false);
+    }
+  }, [routineName, routineKind, routineSchedule]);
+
+  const onToggleRoutine = useCallback(async (routineId: string, active: boolean) => {
+    setRoutineBusy(true);
+    try {
+      const updated = await jarvisClient.updateRoutine(routineId, { active });
+      if (updated) setRoutines((current) => current.map((entry) => (entry.id === routineId ? updated : entry)));
+      setRoutinesError(null);
+    } catch (cause) {
+      setRoutinesError(errorText(cause, 'The routine could not be updated.'));
+    } finally {
+      setRoutineBusy(false);
+    }
+  }, []);
+
+  const onDeleteRoutine = useCallback(async (routineId: string) => {
+    setRoutineBusy(true);
+    try {
+      await jarvisClient.removeRoutine(routineId);
+      setRoutines((current) => current.filter((entry) => entry.id !== routineId));
+      setRoutinesError(null);
+    } catch (cause) {
+      setRoutinesError(errorText(cause, 'The routine could not be deleted.'));
+    } finally {
+      setRoutineBusy(false);
+    }
+  }, []);
 
   const powerOn = jarvisIsOn(state.mode);
   const quietOn = jarvisIsQuiet(state.mode);
@@ -550,6 +692,24 @@ export default function JarvisModeScreen() {
             </Text>
           ) : null}
 
+          <TextInput
+            accessibilityLabel="Search commitments"
+            value={commitmentQuery}
+            onChangeText={(text) => void onSearchCommitments(text)}
+            placeholder="Commitment খুঁজুন (search)"
+            placeholderTextColor={COLORS.muted}
+            style={{
+              borderWidth: 1,
+              borderColor: COLORS.border,
+              borderRadius: 10,
+              paddingHorizontal: 12,
+              paddingVertical: 10,
+              color: COLORS.fg,
+              fontSize: 14,
+              marginTop: 10,
+            }}
+          />
+
           {commitments.map((entry) => (
             <View key={entry.id} style={{ marginTop: 10, borderLeftWidth: 3, borderLeftColor: COLORS.ok, paddingLeft: 8 }}>
               {editingId === entry.id ? (
@@ -669,6 +829,140 @@ export default function JarvisModeScreen() {
           </View>
         </View>
 
+        {/* Routines -------------------------------------------------------- */}
+        <View style={{ backgroundColor: COLORS.card, borderColor: COLORS.border, borderWidth: 1, borderRadius: 14, padding: 14 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Feather name="repeat" size={16} color={COLORS.primary} />
+            <Text style={{ color: COLORS.fg, fontSize: 15, fontWeight: '700', flex: 1 }}>Routines</Text>
+            <Text style={{ color: COLORS.muted, fontSize: 12 }}>{`${routines.filter((entry) => entry.active).length} active`}</Text>
+          </View>
+          <Text style={{ color: COLORS.muted, fontSize: 12, marginTop: 4 }}>
+            Proactive routine যোগ/বন্ধ/মুছুন — schedule আপনি যা লিখবেন তাই থাকবে।
+          </Text>
+
+          {routinesError ? (
+            <Text accessibilityRole="alert" style={{ color: COLORS.danger, fontSize: 12, marginTop: 8 }}>
+              {routinesError}
+            </Text>
+          ) : null}
+
+          {routines.map((routine) => (
+            <View key={routine.id} style={{ marginTop: 10, borderLeftWidth: 3, borderLeftColor: routine.active ? COLORS.primary : COLORS.border, paddingLeft: 8 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: COLORS.fg, fontSize: 13, fontWeight: '600' }}>{routine.name}</Text>
+                  <Text style={{ color: COLORS.muted, fontSize: 12 }}>
+                    {`${jarvisRoutineKindLabel(routine.kind)} · ${routine.schedule ?? 'Schedule নেই'}`}
+                  </Text>
+                </View>
+                <Switch
+                  accessibilityLabel={`Toggle routine ${routine.id}`}
+                  value={routine.active}
+                  disabled={routineBusy}
+                  onValueChange={(value) => void onToggleRoutine(routine.id, value)}
+                  trackColor={{ false: COLORS.border, true: COLORS.primary }}
+                  thumbColor={COLORS.fg}
+                />
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Delete routine ${routine.id}`}
+                disabled={routineBusy}
+                onPress={() => void onDeleteRoutine(routine.id)}
+                style={{
+                  alignSelf: 'flex-start',
+                  marginTop: 6,
+                  borderWidth: 1,
+                  borderColor: COLORS.border,
+                  borderRadius: 8,
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  opacity: routineBusy ? 0.6 : 1,
+                }}
+              >
+                <Text style={{ color: COLORS.danger, fontWeight: '700', fontSize: 12 }}>Delete</Text>
+              </Pressable>
+            </View>
+          ))}
+
+          <TextInput
+            accessibilityLabel="Routine name"
+            value={routineName}
+            onChangeText={setRoutineName}
+            editable={!routineBusy}
+            placeholder="Routine-এর নাম, যেমন: সকালের briefing"
+            placeholderTextColor={COLORS.muted}
+            style={{
+              borderWidth: 1,
+              borderColor: COLORS.border,
+              borderRadius: 10,
+              paddingHorizontal: 12,
+              paddingVertical: 10,
+              color: COLORS.fg,
+              fontSize: 14,
+              marginTop: 12,
+            }}
+          />
+          <TextInput
+            accessibilityLabel="Routine schedule"
+            value={routineSchedule}
+            onChangeText={setRoutineSchedule}
+            editable={!routineBusy}
+            placeholder="Schedule (optional, যেমন: daily 09:00)"
+            placeholderTextColor={COLORS.muted}
+            style={{
+              borderWidth: 1,
+              borderColor: COLORS.border,
+              borderRadius: 10,
+              paddingHorizontal: 12,
+              paddingVertical: 10,
+              color: COLORS.fg,
+              fontSize: 14,
+              marginTop: 8,
+            }}
+          />
+          <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+            {(['briefing', 'alert'] as JarvisRoutine['kind'][]).map((kind) => {
+              const selected = routineKind === kind;
+              return (
+                <Pressable
+                  key={kind}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Routine kind ${kind}`}
+                  disabled={routineBusy}
+                  onPress={() => setRoutineKind(kind)}
+                  style={{
+                    borderWidth: 1,
+                    borderColor: selected ? COLORS.primary : COLORS.border,
+                    borderRadius: 999,
+                    paddingHorizontal: 12,
+                    paddingVertical: 6,
+                  }}
+                >
+                  <Text style={{ color: selected ? COLORS.primary : COLORS.muted, fontWeight: '700', fontSize: 12 }}>
+                    {jarvisRoutineKindLabel(kind)}
+                  </Text>
+                </Pressable>
+              );
+            })}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Add routine"
+              disabled={routineBusy}
+              onPress={() => void onAddRoutine()}
+              style={{
+                backgroundColor: routineBusy ? COLORS.border : COLORS.primary,
+                borderRadius: 10,
+                paddingHorizontal: 16,
+                justifyContent: 'center',
+                opacity: routineBusy ? 0.6 : 1,
+              }}
+            >
+              <Text style={{ color: COLORS.primaryFg, fontWeight: '800', fontSize: 13 }}>Add routine</Text>
+            </Pressable>
+          </View>
+        </View>
+
         {/* Proactive alerts --------------------------------------------- */}
         <View style={{ backgroundColor: COLORS.card, borderColor: COLORS.border, borderWidth: 1, borderRadius: 14, padding: 14 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -745,9 +1039,195 @@ export default function JarvisModeScreen() {
               <Text style={{ color: COLORS.primaryFg, fontWeight: '800', fontSize: 13 }}>Set</Text>
             </Pressable>
           </View>
+          {scheduledAlerts.length > 0 ? (
+            <View style={{ marginTop: 12, gap: 6 }}>
+              <Text style={{ color: COLORS.primary, fontSize: 13, fontWeight: '700' }}>Scheduled (সময় হলে দেখাবে)</Text>
+              {scheduledAlerts.map((alert) => {
+                const when = alert.notBefore ?? (typeof alert.payload.at === 'string' ? alert.payload.at : null);
+                return (
+                  <View key={alert.id} style={{ borderLeftWidth: 3, borderLeftColor: COLORS.primary, paddingLeft: 8 }}>
+                    <Text style={{ color: COLORS.muted, fontSize: 12, fontWeight: '700' }}>{jarvisAlertKindLabel(alert.kind)}</Text>
+                    <Text style={{ color: COLORS.fg, fontSize: 13 }}>
+                      {when ? `${jarvisAlertText(alert)} — ${formatDeadline(when)}` : jarvisAlertText(alert)}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          ) : null}
+
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 12 }}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Schedule reminder now"
+              disabled={reminderBusy}
+              onPress={() => {
+                setReminderWhen('now');
+                setReminderAt(null);
+              }}
+              style={{
+                borderWidth: 1,
+                borderColor: reminderWhen === 'now' ? COLORS.warn : COLORS.border,
+                borderRadius: 999,
+                paddingHorizontal: 12,
+                paddingVertical: 6,
+              }}
+            >
+              <Text style={{ color: reminderWhen === 'now' ? COLORS.warn : COLORS.muted, fontWeight: '700', fontSize: 12 }}>এখনই</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Schedule reminder in one hour"
+              disabled={reminderBusy}
+              onPress={() => {
+                setReminderWhen('hour');
+                setReminderAt(inOneHourIso());
+              }}
+              style={{
+                borderWidth: 1,
+                borderColor: reminderWhen === 'hour' ? COLORS.warn : COLORS.border,
+                borderRadius: 999,
+                paddingHorizontal: 12,
+                paddingVertical: 6,
+              }}
+            >
+              <Text style={{ color: reminderWhen === 'hour' ? COLORS.warn : COLORS.muted, fontWeight: '700', fontSize: 12 }}>+১ ঘণ্টা</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Schedule reminder tomorrow 9 AM"
+              disabled={reminderBusy}
+              onPress={() => {
+                setReminderWhen('tomorrow');
+                setReminderAt(tomorrowNineAmIso());
+              }}
+              style={{
+                borderWidth: 1,
+                borderColor: reminderWhen === 'tomorrow' ? COLORS.warn : COLORS.border,
+                borderRadius: 999,
+                paddingHorizontal: 12,
+                paddingVertical: 6,
+              }}
+            >
+              <Text style={{ color: reminderWhen === 'tomorrow' ? COLORS.warn : COLORS.muted, fontWeight: '700', fontSize: 12 }}>কাল সকাল ৯টা</Text>
+            </Pressable>
+          </View>
           <Text style={{ color: COLORS.muted, fontSize: 11, marginTop: 6 }}>
             Set চাপলে রিমাইন্ডার queue-তে যোগ হবে ও এখানেই দেখা যাবে।
           </Text>
+
+          <Text style={{ color: COLORS.fg, fontSize: 13, fontWeight: '700', marginTop: 14 }}>Deadline / Sponsor alert যোগ করুন</Text>
+          <Text style={{ color: COLORS.muted, fontSize: 11, marginTop: 2 }}>
+            আপনি যা লিখবেন ঠিক সেটাই queue হবে — Jarvis নিজে থেকে deadline বা sponsor activity বানাবে না।
+          </Text>
+          <View style={{ flexDirection: 'row', gap: 6, marginTop: 8 }}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Manual alert kind deadline"
+              disabled={manualBusy}
+              onPress={() => setManualKind('deadline_soon')}
+              style={{
+                borderWidth: 1,
+                borderColor: manualKind === 'deadline_soon' ? COLORS.warn : COLORS.border,
+                borderRadius: 999,
+                paddingHorizontal: 12,
+                paddingVertical: 6,
+              }}
+            >
+              <Text style={{ color: manualKind === 'deadline_soon' ? COLORS.warn : COLORS.muted, fontWeight: '700', fontSize: 12 }}>
+                Deadline
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Manual alert kind sponsor"
+              disabled={manualBusy}
+              onPress={() => setManualKind('sponsor_reply_pending')}
+              style={{
+                borderWidth: 1,
+                borderColor: manualKind === 'sponsor_reply_pending' ? COLORS.warn : COLORS.border,
+                borderRadius: 999,
+                paddingHorizontal: 12,
+                paddingVertical: 6,
+              }}
+            >
+              <Text style={{ color: manualKind === 'sponsor_reply_pending' ? COLORS.warn : COLORS.muted, fontWeight: '700', fontSize: 12 }}>
+                Sponsor reply
+              </Text>
+            </Pressable>
+          </View>
+          <TextInput
+            accessibilityLabel="Alert title"
+            value={manualTitle}
+            onChangeText={setManualTitle}
+            editable={!manualBusy}
+            placeholder="Title, যেমন: Sponsor reply due"
+            placeholderTextColor={COLORS.muted}
+            style={{
+              borderWidth: 1,
+              borderColor: COLORS.border,
+              borderRadius: 10,
+              paddingHorizontal: 12,
+              paddingVertical: 10,
+              color: COLORS.fg,
+              fontSize: 14,
+              marginTop: 8,
+            }}
+          />
+          <TextInput
+            accessibilityLabel="Alert message"
+            value={manualMessage}
+            onChangeText={setManualMessage}
+            editable={!manualBusy}
+            placeholder="Message (optional)"
+            placeholderTextColor={COLORS.muted}
+            style={{
+              borderWidth: 1,
+              borderColor: COLORS.border,
+              borderRadius: 10,
+              paddingHorizontal: 12,
+              paddingVertical: 10,
+              color: COLORS.fg,
+              fontSize: 14,
+              marginTop: 8,
+            }}
+          />
+          <TextInput
+            accessibilityLabel="Alert date and time"
+            value={manualAt}
+            onChangeText={setManualAt}
+            editable={!manualBusy}
+            placeholder="তারিখ/সময় ISO — যেমন 2027-01-05T09:00:00Z"
+            placeholderTextColor={COLORS.muted}
+            autoCapitalize="none"
+            style={{
+              borderWidth: 1,
+              borderColor: COLORS.border,
+              borderRadius: 10,
+              paddingHorizontal: 12,
+              paddingVertical: 10,
+              color: COLORS.fg,
+              fontSize: 14,
+              marginTop: 8,
+            }}
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Queue manual alert"
+            disabled={manualBusy}
+            onPress={() => void onQueueAlert()}
+            style={{
+              alignSelf: 'flex-start',
+              marginTop: 8,
+              backgroundColor: manualBusy ? COLORS.border : COLORS.warn,
+              borderRadius: 10,
+              paddingHorizontal: 16,
+              paddingVertical: 10,
+              opacity: manualBusy ? 0.6 : 1,
+            }}
+          >
+            <Text style={{ color: COLORS.primaryFg, fontWeight: '800', fontSize: 13 }}>Queue alert</Text>
+          </Pressable>
         </View>
       </ScrollView>
     </SafeAreaView>

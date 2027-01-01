@@ -39,6 +39,7 @@ type Handler = Record<string, unknown>;
 const DEFAULT_HANDLERS: Handler = {
   'GET /jarvis/commitments': { commitments: [] },
   'GET /jarvis/alerts/pending': { alerts: [], deliveredNow: 0 },
+  'GET /jarvis/routines': { routines: [] },
 };
 
 function respondWith(handlers: Handler) {
@@ -352,5 +353,153 @@ describe('JarvisModeScreen', () => {
     expect(screen.getByText('1 pending')).toBeOnTheScreen();
     expect(screen.getByLabelText('Dismiss alert r1')).toBeOnTheScreen();
     expect(screen.getByLabelText('Reminder message').props.value).toBe('');
+  });
+
+  it('schedules a reminder for later instead of showing it as delivered now', async () => {
+    const before = Date.now();
+    respondWith({
+      'GET /jarvis/state': { mode: 'ambient', updatedAt: null },
+      'GET /jarvis/briefing': EMPTY_BRIEFING,
+      'POST /jarvis/reminders': (body?: Record<string, unknown>) => ({
+        alert: {
+          id: 'r9',
+          kind: 'reminder',
+          payload: { title: 'Reminder', message: String((body as { message: string }).message), at: String((body as { at: string }).at) },
+          createdAt: '2027-01-01T10:00:00.000Z',
+          notBefore: String((body as { at: string }).at),
+        },
+      }),
+    });
+
+    await render(<JarvisModeScreen />);
+    await waitFor(() => expect(screen.getByText('Proactive alerts')).toBeOnTheScreen());
+    expect(screen.getByText('0 pending')).toBeOnTheScreen();
+
+    await fireEvent.changeText(screen.getByLabelText('Reminder message'), 'Future sponsor call');
+    await fireEvent.press(screen.getByLabelText('Schedule reminder in one hour'));
+    await fireEvent.press(screen.getByLabelText('Set reminder'));
+
+    await waitFor(() => expect(screen.getByText(/Scheduled \(সময় হলে দেখাবে\)/)).toBeOnTheScreen());
+    const posted = callsTo('/jarvis/reminders', 'POST')[0] as { message: string; at?: string };
+    expect(posted.message).toBe('Future sponsor call');
+    expect(typeof posted.at).toBe('string');
+    const atMs = Date.parse(posted.at as string);
+    expect(atMs).toBeGreaterThan(before);
+    expect(atMs).toBeLessThan(before + 2 * 60 * 60 * 1000);
+    expect(screen.getByText(/Future sponsor call/)).toBeOnTheScreen();
+    expect(screen.getByText('0 pending')).toBeOnTheScreen();
+    expect(screen.queryByLabelText('Dismiss alert r9')).toBeNull();
+  });
+
+  it('queues a deadline alert from the manual composer with its structured date', async () => {
+    respondWith({
+      'GET /jarvis/state': { mode: 'ambient', updatedAt: null },
+      'GET /jarvis/briefing': EMPTY_BRIEFING,
+      'POST /jarvis/alerts': (body?: Record<string, unknown>) => ({
+        alert: {
+          id: 'a9',
+          kind: String((body as { kind: string }).kind),
+          payload: { title: String((body as { title: string }).title), at: String((body as { at: string }).at) },
+          createdAt: '2027-01-01T10:00:00.000Z',
+          notBefore: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        },
+      }),
+    });
+
+    await render(<JarvisModeScreen />);
+    await waitFor(() => expect(screen.getByText('Proactive alerts')).toBeOnTheScreen());
+
+    await fireEvent.changeText(screen.getByLabelText('Alert title'), 'Sponsor reply due');
+    await fireEvent.changeText(screen.getByLabelText('Alert date and time'), '2027-01-05T09:00:00Z');
+    await fireEvent.press(screen.getByLabelText('Queue manual alert'));
+
+    await waitFor(() => expect(screen.getByText(/Sponsor reply due/)).toBeOnTheScreen());
+    expect(mockedRequest).toHaveBeenCalledWith('/jarvis/alerts', 'POST', {
+      kind: 'deadline_soon',
+      title: 'Sponsor reply due',
+      at: '2027-01-05T09:00:00Z',
+    });
+    expect(screen.getByLabelText('Alert title').props.value).toBe('');
+  });
+
+  it('adds, toggles and deletes a routine from the Routines card', async () => {
+    const morning = {
+      id: 'rt1',
+      name: 'Morning briefing',
+      kind: 'briefing',
+      schedule: 'daily 09:00',
+      active: true,
+      createdAt: '2027-01-01T06:00:00.000Z',
+      updatedAt: '2027-01-01T06:00:00.000Z',
+    };
+    respondWith({
+      'GET /jarvis/state': { mode: 'ambient', updatedAt: null },
+      'GET /jarvis/briefing': EMPTY_BRIEFING,
+      'GET /jarvis/routines': { routines: [morning] },
+      'POST /jarvis/routines': (body?: Record<string, unknown>) => ({
+        routine: {
+          id: 'rt2',
+          name: String((body as { name: string }).name),
+          kind: String((body as { kind: string }).kind),
+          schedule: ((body as { schedule?: string }).schedule ?? null) as string | null,
+          active: true,
+          createdAt: '2027-01-01T07:00:00.000Z',
+          updatedAt: '2027-01-01T07:00:00.000Z',
+        },
+      }),
+      'PATCH /jarvis/routines/rt1': (body?: Record<string, unknown>) => ({
+        routine: { ...morning, active: Boolean((body as { active: boolean }).active) },
+      }),
+      'DELETE /jarvis/routines/rt1': { id: 'rt1', deleted: true },
+    });
+
+    await render(<JarvisModeScreen />);
+    await waitFor(() => expect(screen.getByText('Morning briefing')).toBeOnTheScreen());
+    expect(screen.getByText('1 active')).toBeOnTheScreen();
+    expect(screen.getByText(/Briefing · daily 09:00/)).toBeOnTheScreen();
+
+    await fireEvent(screen.getByLabelText('Toggle routine rt1'), 'valueChange', false);
+    await waitFor(() => expect(screen.getByText('0 active')).toBeOnTheScreen());
+    expect(mockedRequest).toHaveBeenCalledWith('/jarvis/routines/rt1', 'PATCH', { active: false });
+
+    await fireEvent.changeText(screen.getByLabelText('Routine name'), 'Evening alert');
+    await fireEvent.changeText(screen.getByLabelText('Routine schedule'), 'daily 21:00');
+    await fireEvent.press(screen.getByLabelText('Routine kind alert'));
+    await fireEvent.press(screen.getByLabelText('Add routine'));
+    await waitFor(() => expect(screen.getByText('Evening alert')).toBeOnTheScreen());
+    expect(mockedRequest).toHaveBeenCalledWith('/jarvis/routines', 'POST', {
+      name: 'Evening alert',
+      kind: 'alert',
+      schedule: 'daily 21:00',
+    });
+    expect(screen.getByText('1 active')).toBeOnTheScreen();
+
+    await fireEvent.press(screen.getByLabelText('Delete routine rt1'));
+    await waitFor(() => expect(screen.queryByText('Morning briefing')).toBeNull());
+    expect(mockedRequest).toHaveBeenCalledWith('/jarvis/routines/rt1', 'DELETE');
+  });
+
+  it('searches commitments through the Worker query instead of only filtering the loaded page', async () => {
+    const all = [
+      { id: 'm1', content: 'Ship on Friday', source: 'jarvis', createdAt: '2026-12-31T06:00:00.000Z', updatedAt: '2026-12-31T06:00:00.000Z' },
+      { id: 'm2', content: 'Review the sponsor contract', source: 'jarvis', createdAt: '2026-12-31T06:00:00.000Z', updatedAt: '2026-12-31T06:00:00.000Z' },
+    ];
+    respondWith({
+      'GET /jarvis/state': { mode: 'ambient', updatedAt: null },
+      'GET /jarvis/briefing': EMPTY_BRIEFING,
+      'GET /jarvis/commitments': { commitments: all },
+      'GET /jarvis/commitments?q=ship': { commitments: [all[0]] },
+    });
+
+    await render(<JarvisModeScreen />);
+    await waitFor(() => expect(screen.getByText('Ship on Friday')).toBeOnTheScreen());
+    expect(screen.getByText('Review the sponsor contract')).toBeOnTheScreen();
+
+    await fireEvent.changeText(screen.getByLabelText('Search commitments'), 'ship');
+    await waitFor(() =>
+      expect(mockedRequest).toHaveBeenCalledWith('/jarvis/commitments?q=ship', 'GET'),
+    );
+    await waitFor(() => expect(screen.queryByText('Review the sponsor contract')).toBeNull());
+    expect(screen.getByText('Ship on Friday')).toBeOnTheScreen();
   });
 });
