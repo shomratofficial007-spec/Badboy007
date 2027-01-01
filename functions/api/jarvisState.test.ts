@@ -29,6 +29,7 @@ class JarvisD1 implements D1Database {
   deliveries: Row[] = [];
   failedJobs: Row[] = [];
   pendingAlerts: Row[] = [];
+  routines: Row[] = [];
   memories: Row[] = [];
   githubLogin: string | null = null;
   /** Simulates a Worker whose migrations have not been applied yet. */
@@ -74,10 +75,22 @@ class JarvisD1 implements D1Database {
     if (/SELECT COUNT\(\*\) AS total FROM/.test(sql)) {
       if (this.failCounts) throw new Error("no such table");
       if (/agent_project_memory/.test(sql)) return { total: this.counts.memory };
-      if (/jarvis_routines/.test(sql)) return { total: this.counts.routines };
+      if (/jarvis_routines/.test(sql)) {
+        // Legacy tests seed `counts.routines` directly; once a test manages
+        // real routine rows, the count comes from those rows instead.
+        return { total: this.routines.length > 0 ? this.routines.filter((row) => row.active === 1).length : this.counts.routines };
+      }
       if (/internal_skill_settings/.test(sql)) return { total: this.counts.skills };
       if (/jarvis_pending_alerts/.test(sql)) {
         const ownerId = typeof values[0] === "string" ? (values[0] as string) : null;
+        if (sql.includes("not_before >")) {
+          const dueAfter = typeof values[1] === "string" ? (values[1] as string) : "";
+          return {
+            total: this.pendingAlerts.filter(
+              (row) => (!ownerId || row.owner_id === ownerId) && !row.delivered_at && !row.dismissed_at && row.not_before && row.not_before > dueAfter,
+            ).length,
+          };
+        }
         return {
           total: this.pendingAlerts.filter(
             (row) => (!ownerId || row.owner_id === ownerId) && !row.delivered_at && !row.dismissed_at,
@@ -100,24 +113,44 @@ class JarvisD1 implements D1Database {
       // owner_id is always the first bound parameter in both statements.
       const ownerId = typeof values[0] === "string" ? (values[0] as string) : null;
       const limit = typeof values.at(-1) === "number" ? (values.at(-1) as number) : 50;
+      const dueBefore = sql.includes("not_before <=") && typeof values[1] === "string" ? (values[1] as string) : null;
       return this.pendingAlerts
         .filter((row) => (ownerId ? row.owner_id === ownerId : true))
         .filter((row) => (sql.includes("kind = 'deadline_soon'") ? row.kind === "deadline_soon" : true))
         .filter((row) => (sql.includes("delivered_at IS NULL") ? !row.delivered_at : true))
         .filter((row) => (sql.includes("dismissed_at IS NULL") ? !row.dismissed_at : true))
+        .filter((row) => (dueBefore ? !row.not_before || row.not_before <= dueBefore : true))
         .slice(0, limit);
     }
-    if (/SELECT memory_id, content, source, created_at, updated_at/.test(sql) && /agent_project_memory/.test(sql)) {
-      // Both the list (owner_id, limit) and the single-row lookup
-      // (owner_id, memory_id) bind owner first: never cross owners.
+    if (/FROM jarvis_routines/.test(sql)) {
       const ownerId = typeof values[0] === "string" ? (values[0] as string) : null;
-      const memoryId = typeof values[1] === "string" ? (values[1] as string) : null;
-      const limit = typeof values.at(-1) === "number" ? (values.at(-1) as number) : 50;
-      return this.memories
+      const routineId = sql.includes("routine_id = ?") && typeof values[1] === "string" ? (values[1] as string) : null;
+      return this.routines
         .filter((row) => (ownerId ? row.owner_id === ownerId : true))
-        .filter((row) => (memoryId ? row.memory_id === memoryId : true))
-        .filter((row) => row.category === "commitment" && row.confirmed === 1 && !row.deleted_at)
-        .slice(0, limit);
+        .filter((row) => (routineId ? row.routine_id === routineId : true))
+        .slice(0, 100);
+    }
+    if (/SELECT memory_id, content, source, created_at, updated_at/.test(sql) && /agent_project_memory/.test(sql)) {
+      // Single-row lookup binds (owner_id, memory_id); the list binds
+      // (owner_id, [like-pattern,] limit, offset). Never cross owners.
+      const ownerId = typeof values[0] === "string" ? (values[0] as string) : null;
+      let rows = this.memories.filter(
+        (row) => (ownerId ? row.owner_id === ownerId : true) && row.category === "commitment" && row.confirmed === 1 && !row.deleted_at,
+      );
+      if (sql.includes("memory_id = ?")) {
+        const memoryId = typeof values[1] === "string" ? (values[1] as string) : null;
+        return rows.filter((row) => (memoryId ? row.memory_id === memoryId : true));
+      }
+      let index = 1;
+      if (sql.includes("LIKE ?")) {
+        const pattern = typeof values[index] === "string" ? (values[index] as string) : "";
+        index += 1;
+        const needle = pattern.replace(/^%/, "").replace(/%$/, "").replace(/\\(.)/g, "$1").toLowerCase();
+        rows = rows.filter((row) => String(row.content).toLowerCase().includes(needle));
+      }
+      const limit = typeof values[index] === "number" ? (values[index] as number) : 50;
+      const offset = typeof values[index + 1] === "number" ? (values[index + 1] as number) : 0;
+      return rows.slice(offset, offset + limit);
     }
     if (/SELECT content/.test(sql) && /agent_project_memory/.test(sql)) {
       return this.commitments.map((content) => ({ content }));
@@ -146,15 +179,54 @@ class JarvisD1 implements D1Database {
         kind: values[2],
         payload_json: values[3],
         created_at: values[4],
+        not_before: values[5] ?? null,
         delivered_at: null,
         dismissed_at: null,
       });
       return 1;
     }
+    if (/INSERT INTO jarvis_routines/.test(sql)) {
+      this.routines.push({
+        routine_id: values[0],
+        owner_id: values[1],
+        name: values[2],
+        kind: values[3],
+        schedule: values[4],
+        active: 1,
+        created_at: values[5],
+        updated_at: values[6],
+      });
+      return 1;
+    }
+    if (/UPDATE jarvis_routines/.test(sql)) {
+      const row = this.routines.find((entry) => entry.owner_id === values[5] && entry.routine_id === values[6]);
+      if (!row) return 0;
+      row.name = values[0];
+      row.kind = values[1];
+      row.schedule = values[2];
+      row.active = values[3];
+      row.updated_at = values[4];
+      return 1;
+    }
+    if (/DELETE FROM jarvis_routines/.test(sql)) {
+      const before = this.routines.length;
+      this.routines = this.routines.filter((row) => !(row.owner_id === values[0] && row.routine_id === values[1]));
+      return before - this.routines.length;
+    }
+    if (/DELETE FROM jarvis_pending_alerts/.test(sql)) {
+      const cutoff = String(values[0] ?? "");
+      const before = this.pendingAlerts.length;
+      this.pendingAlerts = this.pendingAlerts.filter(
+        (row) => !((row.delivered_at && row.delivered_at < cutoff) || (row.dismissed_at && row.dismissed_at < cutoff)),
+      );
+      return before - this.pendingAlerts.length;
+    }
     if (/UPDATE jarvis_pending_alerts SET delivered_at/.test(sql)) {
+      const dueBefore = sql.includes("not_before <=") && typeof values[2] === "string" ? (values[2] as string) : null;
       let changed = 0;
       for (const row of this.pendingAlerts) {
-        if (row.owner_id === values[1] && !row.delivered_at && !row.dismissed_at) {
+        const due = !dueBefore || !row.not_before || row.not_before <= dueBefore;
+        if (due && row.owner_id === values[1] && !row.delivered_at && !row.dismissed_at) {
           row.delivered_at = values[0];
           changed += 1;
         }
@@ -543,7 +615,7 @@ test("runJarvisAnswer never claims a commitment was saved without storage", asyn
 
 test("runJarvisScheduled does nothing without D1", async () => {
   assert.deepEqual(await runJarvisScheduled(envWith(undefined)), {
-    ownersScanned: 0, briefingsDelivered: 0, alertsDelivered: 0, expiredDeliveriesRemoved: 0,
+    ownersScanned: 0, briefingsDelivered: 0, alertsDelivered: 0, expiredDeliveriesRemoved: 0, expiredAlertsRemoved: 0,
   });
 });
 
@@ -819,4 +891,257 @@ test("briefing never invents deadlines when no structured alert data exists", as
   assert.equal(briefing.upcomingDeadlines.length, 0, "memory text is never parsed for dates");
   assert.equal(briefing.pendingAlerts, 0);
   assert.ok(briefing.nextActions.some((action) => /No structured deadlines recorded/i.test(action)));
+});
+
+/* ------------------------------------------- scheduled alerts (Phase 2) */
+
+test("a scheduled reminder stays queued until its time, then delivers exactly once", async () => {
+  const db = new JarvisD1();
+  const at = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const created = await handleJarvisRequest(
+    jsonRequest("/api/jarvis/reminders", { message: "Call the sponsor", at }),
+    "/api/jarvis/reminders",
+    envWith(db),
+    OWNER,
+  );
+  assert.equal(created?.status, 201);
+  const createdPayload = (await created?.json()) as { alert: { notBefore: string | null; payload: Record<string, unknown> } };
+  assert.equal(createdPayload.alert.notBefore, at, "the schedule is stored, not dropped");
+  assert.equal(createdPayload.alert.payload.at, at);
+
+  const early = await handleJarvisRequest(new Request("https://worker.example/api/jarvis/alerts/pending"), "/api/jarvis/alerts/pending", envWith(db), OWNER);
+  const earlyPayload = (await early?.json()) as { alerts: unknown[]; deliveredNow: number; scheduled: number };
+  assert.deepEqual(earlyPayload.alerts, [], "a future reminder is not delivered early");
+  assert.equal(earlyPayload.deliveredNow, 0, "and it is not silently stamped as delivered");
+  assert.equal(earlyPayload.scheduled, 1);
+  assert.equal(db.pendingAlerts[0].delivered_at, null, "the row stays undelivered until due");
+
+  // Time passes: the same row now delivers, once.
+  db.pendingAlerts[0].not_before = new Date(Date.now() - 1000).toISOString();
+  const due = await handleJarvisRequest(new Request("https://worker.example/api/jarvis/alerts/pending"), "/api/jarvis/alerts/pending", envWith(db), OWNER);
+  const duePayload = (await due?.json()) as { alerts: Array<{ kind: string }>; deliveredNow: number; scheduled: number };
+  assert.equal(duePayload.alerts.length, 1);
+  assert.equal(duePayload.alerts[0].kind, "reminder");
+  assert.equal(duePayload.scheduled, 0);
+});
+
+test("an immediate reminder still delivers on the next pending read", async () => {
+  const db = new JarvisD1();
+  const created = await handleJarvisRequest(jsonRequest("/api/jarvis/reminders", { message: "Now please" }), "/api/jarvis/reminders", envWith(db), OWNER);
+  assert.equal(created?.status, 201);
+  const createdPayload = (await created?.json()) as { alert: { notBefore: string | null } };
+  assert.equal(createdPayload.alert.notBefore, null);
+
+  const pending = await handleJarvisRequest(new Request("https://worker.example/api/jarvis/alerts/pending"), "/api/jarvis/alerts/pending", envWith(db), OWNER);
+  const payload = (await pending?.json()) as { alerts: unknown[]; deliveredNow: number };
+  assert.equal(payload.alerts.length, 1);
+  assert.equal(payload.deliveredNow, 1);
+});
+
+test("a reminder with an unparseable at is rejected, not silently made immediate", async () => {
+  const db = new JarvisD1();
+  const res = await handleJarvisRequest(jsonRequest("/api/jarvis/reminders", { message: "Someday", at: "next tuesday-ish" }), "/api/jarvis/reminders", envWith(db), OWNER);
+  assert.equal(res?.status, 400);
+  assert.equal(db.pendingAlerts.length, 0, "nothing was queued from a bad schedule");
+});
+
+test("POST /api/jarvis/alerts produces the deadline_soon alert the briefing reads", async () => {
+  const db = new JarvisD1();
+  const at = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
+  const created = await handleJarvisRequest(
+    jsonRequest("/api/jarvis/alerts", { kind: "deadline_soon", title: "Sponsor reply due", at }),
+    "/api/jarvis/alerts",
+    envWith(db),
+    OWNER,
+  );
+  assert.equal(created?.status, 201);
+  const createdPayload = (await created?.json()) as { alert: { kind: string; payload: Record<string, unknown>; notBefore: string | null } };
+  assert.equal(createdPayload.alert.kind, "deadline_soon");
+  assert.equal(createdPayload.alert.payload.at, at, "the structured deadline timestamp is stored exactly");
+  assert.ok(createdPayload.alert.notBefore && createdPayload.alert.notBefore < at, "delivery is scheduled before the deadline itself");
+
+  const briefing = await buildJarvisBriefing(db, OWNER);
+  assert.equal(briefing.upcomingDeadlines.length, 1, "the briefing deadline list is no longer permanently empty");
+  assert.equal(briefing.upcomingDeadlines[0].title, "Sponsor reply due");
+  assert.equal(briefing.upcomingDeadlines[0].at, at);
+
+  const pending = await handleJarvisRequest(new Request("https://worker.example/api/jarvis/alerts/pending"), "/api/jarvis/alerts/pending", envWith(db), OWNER);
+  const pendingPayload = (await pending?.json()) as { alerts: unknown[]; scheduled: number };
+  assert.deepEqual(pendingPayload.alerts, [], "not delivered three days early");
+  assert.equal(pendingPayload.scheduled, 1);
+});
+
+test("deadline alerts require a future at; sponsor alerts are explicit Owner & user follow-ups", async () => {
+  const db = new JarvisD1();
+  const past = new Date(Date.now() - 1000).toISOString();
+  const pastDeadline = await handleJarvisRequest(
+    jsonRequest("/api/jarvis/alerts", { kind: "deadline_soon", title: "Too late", at: past }),
+    "/api/jarvis/alerts",
+    envWith(db),
+    OWNER,
+  );
+  assert.equal(pastDeadline?.status, 400, "a deadline in the past is refused instead of stored as fake news");
+  const noAt = await handleJarvisRequest(jsonRequest("/api/jarvis/alerts", { kind: "deadline_soon", title: "No date" }), "/api/jarvis/alerts", envWith(db), OWNER);
+  assert.equal(noAt?.status, 400);
+  const badKind = await handleJarvisRequest(jsonRequest("/api/jarvis/alerts", { kind: "reminder", message: "x" }), "/api/jarvis/alerts", envWith(db), OWNER);
+  assert.equal(badKind?.status, 400, "reminders keep their own endpoint; manual creation is deadline/sponsor only");
+  assert.equal(db.pendingAlerts.length, 0);
+
+  const sponsor = await handleJarvisRequest(
+    jsonRequest("/api/jarvis/alerts", { kind: "sponsor_reply_pending", message: "Chase the sponsor invoice reply" }),
+    "/api/jarvis/alerts",
+    envWith(db),
+    OWNER,
+  );
+  assert.equal(sponsor?.status, 201);
+  const sponsorPayload = (await sponsor?.json()) as { alert: { kind: string; payload: Record<string, unknown> } };
+  assert.equal(sponsorPayload.alert.kind, "sponsor_reply_pending");
+  assert.equal(sponsorPayload.alert.payload.message, "Chase the sponsor invoice reply");
+
+  const pending = await handleJarvisRequest(new Request("https://worker.example/api/jarvis/alerts/pending"), "/api/jarvis/alerts/pending", envWith(db), OWNER);
+  const pendingPayload = (await pending?.json()) as { alerts: Array<{ kind: string }> };
+  assert.equal(pendingPayload.alerts.length, 1);
+  assert.equal(pendingPayload.alerts[0].kind, "sponsor_reply_pending");
+});
+
+/* --------------------------------------------------------- routines */
+
+test("routines can be created, listed, patched and deleted by their owner only", async () => {
+  const db = new JarvisD1();
+  const created = await handleJarvisRequest(
+    jsonRequest("/api/jarvis/routines", { name: "Morning briefing", schedule: "daily 09:00" }),
+    "/api/jarvis/routines",
+    envWith(db),
+    OWNER,
+  );
+  assert.equal(created?.status, 201);
+  const createdPayload = (await created?.json()) as { routine: { id: string; kind: string; schedule: string | null; active: boolean } };
+  assert.equal(createdPayload.routine.kind, "briefing", "kind defaults to briefing");
+  assert.equal(createdPayload.routine.schedule, "daily 09:00");
+  assert.equal(createdPayload.routine.active, true);
+  const routineId = createdPayload.routine.id;
+
+  const list = await handleJarvisRequest(new Request("https://worker.example/api/jarvis/routines"), "/api/jarvis/routines", envWith(db), OWNER);
+  const listPayload = (await list?.json()) as { routines: unknown[] };
+  assert.equal(listPayload.routines.length, 1);
+
+  const pathed = await handleJarvisRequest(
+    jsonRequest(`/api/jarvis/routines/${routineId}`, { active: false, schedule: null }, "PATCH"),
+    `/api/jarvis/routines/${routineId}`,
+    envWith(db),
+    OWNER,
+  );
+  const patchedPayload = (await pathed?.json()) as { routine: { active: boolean; schedule: string | null } };
+  assert.equal(patchedPayload.routine.active, false);
+  assert.equal(patchedPayload.routine.schedule, null, "schedule can be explicitly cleared");
+
+  // Another owner sees nothing and can neither patch nor delete the row.
+  const otherList = await handleJarvisRequest(new Request("https://worker.example/api/jarvis/routines"), "/api/jarvis/routines", envWith(db), "other-owner");
+  assert.deepEqual(((await otherList?.json()) as { routines: unknown[] }).routines, []);
+  const otherPatch = await handleJarvisRequest(
+    jsonRequest(`/api/jarvis/routines/${routineId}`, { active: true }, "PATCH"),
+    `/api/jarvis/routines/${routineId}`,
+    envWith(db),
+    "other-owner",
+  );
+  assert.equal(otherPatch?.status, 404);
+  const otherDelete = await handleJarvisRequest(
+    new Request(`https://worker.example/api/jarvis/routines/${routineId}`, { method: "DELETE" }),
+    `/api/jarvis/routines/${routineId}`,
+    envWith(db),
+    "other-owner",
+  );
+  assert.equal(otherDelete?.status, 404);
+  assert.equal(db.routines.length, 1, "the owner's row survives other-owner attempts");
+
+  const deleted = await handleJarvisRequest(
+    new Request(`https://worker.example/api/jarvis/routines/${routineId}`, { method: "DELETE" }),
+    `/api/jarvis/routines/${routineId}`,
+    envWith(db),
+    OWNER,
+  );
+  assert.equal(deleted?.status, 200);
+  assert.equal(db.routines.length, 0);
+  const deletedAgain = await handleJarvisRequest(
+    new Request(`https://worker.example/api/jarvis/routines/${routineId}`, { method: "DELETE" }),
+    `/api/jarvis/routines/${routineId}`,
+    envWith(db),
+    OWNER,
+  );
+  assert.equal(deletedAgain?.status, 404);
+});
+
+test("routine writes validate kind, name and patch shape", async () => {
+  const db = new JarvisD1();
+  const badKind = await handleJarvisRequest(jsonRequest("/api/jarvis/routines", { name: "X", kind: "chaos" }), "/api/jarvis/routines", envWith(db), OWNER);
+  assert.equal(badKind?.status, 400);
+  const emptyName = await handleJarvisRequest(jsonRequest("/api/jarvis/routines", { name: "   " }), "/api/jarvis/routines", envWith(db), OWNER);
+  assert.equal(emptyName?.status, 400);
+  const created = await handleJarvisRequest(jsonRequest("/api/jarvis/routines", { name: "Alert me" }), "/api/jarvis/routines", envWith(db), OWNER);
+  const id = ((await created?.json()) as { routine: { id: string } }).routine.id;
+  const emptyPatch = await handleJarvisRequest(jsonRequest(`/api/jarvis/routines/${id}`, {}, "PATCH"), `/api/jarvis/routines/${id}`, envWith(db), OWNER);
+  assert.equal(emptyPatch?.status, 400, "an empty patch is refused instead of pretending to save");
+  const badActive = await handleJarvisRequest(jsonRequest(`/api/jarvis/routines/${id}`, { active: "yes" }, "PATCH"), `/api/jarvis/routines/${id}`, envWith(db), OWNER);
+  assert.equal(badActive?.status, 400);
+  assert.equal(db.routines.length, 1);
+  assert.equal(db.routines[0].active, 1, "invalid patches never mutated the row");
+});
+
+/* ------------------------------------------- commitments search/page */
+
+test("commitments list supports substring search and limit/offset paging", async () => {
+  const db = new JarvisD1();
+  for (const content of ["Ship the app on Friday", "Review the sponsor contract", "Ship the fix on Monday"]) {
+    const res = await handleJarvisRequest(jsonRequest("/api/jarvis/commitments", { content }), "/api/jarvis/commitments", envWith(db), OWNER);
+    assert.equal(res?.status, 201);
+  }
+
+  const search = await handleJarvisRequest(new Request("https://worker.example/api/jarvis/commitments?q=ship"), "/api/jarvis/commitments", envWith(db), OWNER);
+  const searchPayload = (await search?.json()) as { commitments: Array<{ content: string }> };
+  assert.equal(searchPayload.commitments.length, 2, "search matches content case-insensitively");
+  assert.ok(searchPayload.commitments.every((entry) => entry.content.toLowerCase().includes("ship")));
+
+  const firstPage = await handleJarvisRequest(new Request("https://worker.example/api/jarvis/commitments?limit=1&offset=0"), "/api/jarvis/commitments", envWith(db), OWNER);
+  const secondPage = await handleJarvisRequest(new Request("https://worker.example/api/jarvis/commitments?limit=1&offset=1"), "/api/jarvis/commitments", envWith(db), OWNER);
+  const firstPayload = (await firstPage?.json()) as { commitments: Array<{ content: string }> };
+  const secondPayload = (await secondPage?.json()) as { commitments: Array<{ content: string }> };
+  assert.equal(firstPayload.commitments.length, 1);
+  assert.equal(secondPayload.commitments.length, 1);
+  assert.notEqual(firstPayload.commitments[0].content, secondPayload.commitments[0].content, "offset moves to a different row");
+  assert.ok(
+    [firstPayload.commitments[0].content, secondPayload.commitments[0].content].every((content) =>
+      ["Ship the app on Friday", "Review the sponsor contract", "Ship the fix on Monday"].includes(content),
+    ),
+  );
+
+  const badLimit = await handleJarvisRequest(new Request("https://worker.example/api/jarvis/commitments?limit=0"), "/api/jarvis/commitments", envWith(db), OWNER);
+  assert.equal(badLimit?.status, 400);
+  const badOffset = await handleJarvisRequest(new Request("https://worker.example/api/jarvis/commitments?offset=-1"), "/api/jarvis/commitments", envWith(db), OWNER);
+  assert.equal(badOffset?.status, 400);
+
+  const percent = await handleJarvisRequest(new Request(`https://worker.example/api/jarvis/commitments?q=${encodeURIComponent("%_")}`), "/api/jarvis/commitments", envWith(db), OWNER);
+  const percentPayload = (await percent?.json()) as { commitments: unknown[] };
+  assert.deepEqual(percentPayload.commitments, [], "LIKE wildcards in the query are escaped, not patterns");
+});
+
+/* ------------------------------------------------------- cron prune */
+
+test("the scheduled run prunes delivered/dismissed alerts past retention, never undelivered ones", async () => {
+  const db = new JarvisD1();
+  const base = { owner_id: OWNER, payload_json: "{}", created_at: "2026-12-01T00:00:00.000Z", not_before: null };
+  db.pendingAlerts.push(
+    { ...base, alert_id: "old-delivered", kind: "reminder", delivered_at: "2026-12-15T00:00:00.000Z", dismissed_at: null },
+    { ...base, alert_id: "old-dismissed", kind: "reminder", delivered_at: "2026-12-10T00:00:00.000Z", dismissed_at: "2026-12-20T00:00:00.000Z" },
+    { ...base, alert_id: "recent-delivered", kind: "reminder", delivered_at: "2027-01-20T00:00:00.000Z", dismissed_at: null },
+    { ...base, alert_id: "undelivered-old", kind: "reminder", delivered_at: null, dismissed_at: null },
+    { ...base, alert_id: "scheduled-future", kind: "deadline_soon", delivered_at: null, dismissed_at: null, not_before: "2027-03-01T00:00:00.000Z" },
+  );
+
+  const result = await runJarvisScheduled(envWith(db), new Date("2027-01-31T00:00:00.000Z"));
+  assert.equal(result.expiredAlertsRemoved, 2, "only delivered/dismissed rows past the 30-day window are pruned");
+  assert.deepEqual(
+    db.pendingAlerts.map((row) => row.alert_id).sort(),
+    ["recent-delivered", "scheduled-future", "undelivered-old"],
+    "undelivered and merely scheduled alerts are never pruned",
+  );
 });
