@@ -6,6 +6,12 @@
  *   GET/POST /api/jarvis/state       Jarvis mode (off/ambient/listening/working/alert/quiet)
  *   GET/POST /api/jarvis/briefing    Read-only briefing + unread proactive deliveries
  *   POST    /api/jarvis/answer       Single orchestrated answer router
+ *   GET     /api/jarvis/alerts/pending  Due alerts (read = delivery); scheduled stay queued
+ *   POST    /api/jarvis/alerts       Owner & user deadline / sponsor follow-up alerts
+ *   POST    /api/jarvis/alerts/:id/dismiss
+ *   GET/POST/PATCH/DELETE /api/jarvis/commitments[/:id]
+ *   GET/POST/PATCH/DELETE /api/jarvis/routines[/:id]
+ *   POST    /api/jarvis/reminders    Reminder alert, optionally scheduled with `at`
  *   scheduled()                      Cron: briefing + proactive alert delivery
  *
  * Design rules kept from the rest of the Worker:
@@ -162,6 +168,12 @@ export interface JarvisPendingAlert {
   kind: JarvisAlertKind | string;
   payload: Record<string, unknown>;
   createdAt: string;
+  /**
+   * Earliest delivery time (ISO), or null for immediate alerts. Rows created
+   * before migration 0010 have no column value and always read as null =
+   * deliver now, so the Phase 1 queue keeps working unchanged.
+   */
+  notBefore: string | null;
 }
 
 export interface JarvisDeadline {
@@ -390,40 +402,63 @@ export async function markJarvisDeliveriesRead(db: D1Database, ownerId: string, 
 /* ------------------------------------------------------ pending alerts */
 
 /**
- * Returns the owner's undelivered, undismissed alerts and marks them
+ * Returns the owner's due undelivered, undismissed alerts and marks them
  * delivered in the same request: reading an alert *is* the delivery.
+ * Scheduled alerts (`not_before` in the future, migration 0010) are neither
+ * returned nor stamped; they are counted in `scheduled` instead.
  */
 export async function listAndDeliverPendingAlerts(
   db: D1Database,
   ownerId: string,
   now = new Date(),
-): Promise<{ alerts: JarvisPendingAlert[]; deliveredNow: number }> {
+): Promise<{ alerts: JarvisPendingAlert[]; deliveredNow: number; scheduled: number }> {
+  const nowIso = now.toISOString();
   const rows = await db
     .prepare(
-      `SELECT alert_id, kind, payload_json, created_at
+      `SELECT alert_id, kind, payload_json, created_at, not_before
        FROM jarvis_pending_alerts
        WHERE owner_id = ? AND delivered_at IS NULL AND dismissed_at IS NULL
+         AND (not_before IS NULL OR not_before <= ?)
        ORDER BY created_at DESC
        LIMIT 50`,
     )
-    .bind(ownerId)
-    .all<{ alert_id: string; kind: string; payload_json: string; created_at: string }>();
+    .bind(ownerId, nowIso)
+    .all<{ alert_id: string; kind: string; payload_json: string; created_at: string; not_before: string | null }>();
 
   const alerts: JarvisPendingAlert[] = (rows.results ?? []).map((row) => ({
     id: row.alert_id,
     kind: row.kind,
     payload: parsePayload(row.payload_json),
     createdAt: row.created_at,
+    notBefore: typeof row.not_before === "string" && row.not_before ? row.not_before : null,
   }));
 
   const update = await db
     .prepare(
-      "UPDATE jarvis_pending_alerts SET delivered_at = ? WHERE owner_id = ? AND delivered_at IS NULL AND dismissed_at IS NULL",
+      `UPDATE jarvis_pending_alerts SET delivered_at = ?
+       WHERE owner_id = ? AND delivered_at IS NULL AND dismissed_at IS NULL
+         AND (not_before IS NULL OR not_before <= ?)`,
     )
-    .bind(now.toISOString(), ownerId)
+    .bind(nowIso, ownerId, nowIso)
     .run();
 
-  return { alerts, deliveredNow: update.meta?.changes ?? 0 };
+  // Scheduled (not yet due) alerts are counted, never delivered or stamped:
+  // consuming one here would lose an alert nobody has seen yet.
+  let scheduled = 0;
+  try {
+    const row = await db
+      .prepare(
+        `SELECT COUNT(*) AS total FROM jarvis_pending_alerts
+         WHERE owner_id = ? AND delivered_at IS NULL AND dismissed_at IS NULL AND not_before > ?`,
+      )
+      .bind(ownerId, nowIso)
+      .first<{ total: number }>();
+    scheduled = typeof row?.total === "number" && row.total > 0 ? row.total : 0;
+  } catch {
+    scheduled = 0;
+  }
+
+  return { alerts, deliveredNow: update.meta?.changes ?? 0, scheduled };
 }
 
 /** Dismisses one alert. Returns false when it does not exist for this owner. */
@@ -449,17 +484,22 @@ export async function insertPendingAlert(
   kind: JarvisAlertKind,
   payload: Record<string, unknown>,
   now = new Date(),
+  options: { notBefore?: string | null } = {},
 ): Promise<JarvisPendingAlert> {
   const alertId = crypto.randomUUID();
   const createdAt = now.toISOString();
+  const notBefore =
+    typeof options.notBefore === "string" && options.notBefore && Number.isFinite(Date.parse(options.notBefore))
+      ? new Date(Date.parse(options.notBefore)).toISOString()
+      : null;
   await db
     .prepare(
-      `INSERT INTO jarvis_pending_alerts (alert_id, owner_id, kind, payload_json, created_at)
-       VALUES (?, ?, ?, ?, ?)`,
+      `INSERT INTO jarvis_pending_alerts (alert_id, owner_id, kind, payload_json, created_at, not_before)
+       VALUES (?, ?, ?, ?, ?, ?)`,
     )
-    .bind(alertId, ownerId, kind, JSON.stringify(payload ?? {}).slice(0, 8_000), createdAt)
+    .bind(alertId, ownerId, kind, JSON.stringify(payload ?? {}).slice(0, 8_000), createdAt, notBefore)
     .run();
-  return { id: alertId, kind, payload: payload ?? {}, createdAt };
+  return { id: alertId, kind, payload: payload ?? {}, createdAt, notBefore };
 }
 
 /* --------------------------------------------------------- commitments */
@@ -504,22 +544,54 @@ export interface JarvisCommitment {
   updatedAt: string;
 }
 
-/** Confirmed, non-deleted commitments for this owner (recall list). */
+/** Escapes a user query for a `LIKE ... ESCAPE '\'` pattern. */
+function escapeLikePattern(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
+}
+
+export interface JarvisCommitmentListOptions {
+  /** Case-insensitive substring search over commitment content. */
+  query?: string;
+  limit?: number;
+  offset?: number;
+}
+
+/**
+ * Confirmed, non-deleted commitments for this owner (recall list).
+ * `query` filters by content substring; `limit`/`offset` page the result.
+ * The query is bound as a parameter (never interpolated), so a search term
+ * can only ever match rows, never change the statement.
+ */
 export async function listJarvisCommitments(
   db: D1Database,
   ownerId: string,
-  limit = 50,
+  options: JarvisCommitmentListOptions = {},
 ): Promise<JarvisCommitment[]> {
-  const rows = await db
-    .prepare(
-      `SELECT memory_id, content, source, created_at, updated_at
-       FROM agent_project_memory
-       WHERE owner_id = ? AND category = 'commitment' AND confirmed = 1 AND deleted_at IS NULL
-       ORDER BY updated_at DESC
-       LIMIT ?`,
-    )
-    .bind(ownerId, limit)
-    .all<{ memory_id: string; content: string; source: string; created_at: string; updated_at: string }>();
+  const limit = Math.min(100, Math.max(1, Math.floor(options.limit ?? 50) || 50));
+  const offset = Math.min(100_000, Math.max(0, Math.floor(options.offset ?? 0) || 0));
+  const query = typeof options.query === "string" ? collapse(options.query).slice(0, 200) : "";
+  const rows = query
+    ? await db
+        .prepare(
+          `SELECT memory_id, content, source, created_at, updated_at
+           FROM agent_project_memory
+           WHERE owner_id = ? AND category = 'commitment' AND confirmed = 1 AND deleted_at IS NULL
+             AND content LIKE ? ESCAPE '\\'
+           ORDER BY updated_at DESC
+           LIMIT ? OFFSET ?`,
+        )
+        .bind(ownerId, `%${escapeLikePattern(query)}%`, limit, offset)
+        .all<{ memory_id: string; content: string; source: string; created_at: string; updated_at: string }>()
+    : await db
+        .prepare(
+          `SELECT memory_id, content, source, created_at, updated_at
+           FROM agent_project_memory
+           WHERE owner_id = ? AND category = 'commitment' AND confirmed = 1 AND deleted_at IS NULL
+           ORDER BY updated_at DESC
+           LIMIT ? OFFSET ?`,
+        )
+        .bind(ownerId, limit, offset)
+        .all<{ memory_id: string; content: string; source: string; created_at: string; updated_at: string }>();
   return (rows.results ?? []).map((row) => ({
     id: row.memory_id,
     content: row.content,
@@ -584,6 +656,144 @@ export async function supersedeJarvisCommitment(
   if (!newId) return null;
   const created = await getCommitment(db, ownerId, newId);
   return created;
+}
+
+/* ------------------------------------------------------------ routines */
+
+/**
+ * Proactive routines (`jarvis_routines`, migration 0009). Phase 1 only
+ * counted active routines in the briefing; the Owner & user now manages them
+ * here (GET/POST/PATCH/DELETE /api/jarvis/routines). A routine is owner
+ * configuration, not an audit record, so DELETE removes the row (unlike
+ * commitments, which soft-delete). `schedule` is free text the Owner & user
+ * wrote (e.g. "daily 09:00") — Jarvis never invents one.
+ */
+export const JARVIS_ROUTINE_KINDS = ["briefing", "alert"] as const;
+export type JarvisRoutineKind = (typeof JARVIS_ROUTINE_KINDS)[number];
+
+export function isJarvisRoutineKind(value: unknown): value is JarvisRoutineKind {
+  return typeof value === "string" && (JARVIS_ROUTINE_KINDS as readonly string[]).includes(value);
+}
+
+export interface JarvisRoutine {
+  id: string;
+  name: string;
+  kind: JarvisRoutineKind;
+  schedule: string | null;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const MAX_ROUTINE_NAME_CHARS = 200;
+const MAX_ROUTINE_SCHEDULE_CHARS = 200;
+
+function routineRow(row: {
+  routine_id: string;
+  name: string;
+  kind: string;
+  schedule: string | null;
+  active: number;
+  created_at: string;
+  updated_at: string;
+}): JarvisRoutine {
+  return {
+    id: row.routine_id,
+    name: row.name,
+    kind: isJarvisRoutineKind(row.kind) ? row.kind : "briefing",
+    schedule: typeof row.schedule === "string" && row.schedule.trim() ? row.schedule : null,
+    active: row.active === 1,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+/** All routines for this owner, active first, newest first within each group. */
+export async function listJarvisRoutines(db: D1Database, ownerId: string): Promise<JarvisRoutine[]> {
+  const rows = await db
+    .prepare(
+      `SELECT routine_id, name, kind, schedule, active, created_at, updated_at
+       FROM jarvis_routines
+       WHERE owner_id = ?
+       ORDER BY active DESC, created_at DESC
+       LIMIT 100`,
+    )
+    .bind(ownerId)
+    .all<{ routine_id: string; name: string; kind: string; schedule: string | null; active: number; created_at: string; updated_at: string }>();
+  return (rows.results ?? []).map(routineRow);
+}
+
+async function getJarvisRoutine(db: D1Database, ownerId: string, routineId: string): Promise<JarvisRoutine | null> {
+  const rows = await db
+    .prepare(
+      `SELECT routine_id, name, kind, schedule, active, created_at, updated_at
+       FROM jarvis_routines
+       WHERE owner_id = ? AND routine_id = ?`,
+    )
+    .bind(ownerId, routineId)
+    .all<{ routine_id: string; name: string; kind: string; schedule: string | null; active: number; created_at: string; updated_at: string }>();
+  const row = (rows.results ?? [])[0];
+  return row ? routineRow(row) : null;
+}
+
+export async function insertJarvisRoutine(
+  db: D1Database,
+  ownerId: string,
+  input: { name: string; kind: JarvisRoutineKind; schedule: string | null },
+  now = new Date(),
+): Promise<JarvisRoutine | null> {
+  const routineId = crypto.randomUUID();
+  const timestamp = now.toISOString();
+  const result = await db
+    .prepare(
+      `INSERT INTO jarvis_routines (routine_id, owner_id, name, kind, schedule, active, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
+    )
+    .bind(routineId, ownerId, input.name, input.kind, input.schedule, timestamp, timestamp)
+    .run();
+  if ((result.meta?.changes ?? 0) !== 1) return null;
+  return getJarvisRoutine(db, ownerId, routineId);
+}
+
+/**
+ * Applies a partial patch to a routine. Returns null when the routine does
+ * not exist for this owner. The UPDATE always writes the fully merged row,
+ * so the statement shape never depends on which fields were present.
+ */
+export async function updateJarvisRoutine(
+  db: D1Database,
+  ownerId: string,
+  routineId: string,
+  patch: { name?: string; kind?: JarvisRoutineKind; schedule?: string | null; active?: boolean },
+  now = new Date(),
+): Promise<JarvisRoutine | null> {
+  const existing = await getJarvisRoutine(db, ownerId, routineId);
+  if (!existing) return null;
+  const merged = {
+    name: patch.name ?? existing.name,
+    kind: patch.kind ?? existing.kind,
+    schedule: patch.schedule !== undefined ? patch.schedule : existing.schedule,
+    active: patch.active !== undefined ? patch.active : existing.active,
+  };
+  const result = await db
+    .prepare(
+      `UPDATE jarvis_routines
+       SET name = ?, kind = ?, schedule = ?, active = ?, updated_at = ?
+       WHERE owner_id = ? AND routine_id = ?`,
+    )
+    .bind(merged.name, merged.kind, merged.schedule, merged.active ? 1 : 0, now.toISOString(), ownerId, routineId)
+    .run();
+  if ((result.meta?.changes ?? 0) === 0) return null;
+  return getJarvisRoutine(db, ownerId, routineId);
+}
+
+/** Hard-deletes one routine configuration row for this owner. */
+export async function deleteJarvisRoutine(db: D1Database, ownerId: string, routineId: string): Promise<boolean> {
+  const result = await db
+    .prepare("DELETE FROM jarvis_routines WHERE owner_id = ? AND routine_id = ?")
+    .bind(ownerId, routineId)
+    .run();
+  return (result.meta?.changes ?? 0) > 0;
 }
 
 /* ---------------------------------------------------------------- answer */
@@ -910,6 +1120,7 @@ export interface JarvisScheduledResult {
   briefingsDelivered: number;
   alertsDelivered: number;
   expiredDeliveriesRemoved: number;
+  expiredAlertsRemoved: number;
 }
 
 function hourKey(now: Date): string {
@@ -1036,6 +1247,7 @@ export async function runJarvisScheduled(env: JarvisEnv, now = new Date()): Prom
     briefingsDelivered: 0,
     alertsDelivered: 0,
     expiredDeliveriesRemoved: 0,
+    expiredAlertsRemoved: 0,
   };
   if (!db) return result;
 
@@ -1083,6 +1295,24 @@ export async function runJarvisScheduled(env: JarvisEnv, now = new Date()): Prom
     result.expiredDeliveriesRemoved = removed.meta?.changes ?? 0;
   } catch {
     result.expiredDeliveriesRemoved = 0;
+  }
+
+  try {
+    // Alert retention: drop alerts that were already delivered or dismissed
+    // more than the retention window ago. Undelivered rows (including future
+    // scheduled ones, whose delivered_at is still NULL) are never touched.
+    const cutoff = new Date(now.getTime() - DELIVERY_RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString();
+    const removed = await db
+      .prepare(
+        `DELETE FROM jarvis_pending_alerts
+         WHERE delivered_at IS NOT NULL AND delivered_at < ?
+            OR dismissed_at IS NOT NULL AND dismissed_at < ?`,
+      )
+      .bind(cutoff, cutoff)
+      .run();
+    result.expiredAlertsRemoved = removed.meta?.changes ?? 0;
+  } catch {
+    result.expiredAlertsRemoved = 0;
   }
 
   return result;
@@ -1204,7 +1434,22 @@ export async function handleJarvisRequest(
 
   if (pathname === "/api/jarvis/commitments") {
     if (request.method === "GET") {
-      return jsonResponse({ commitments: await listJarvisCommitments(db, ownerId) });
+      const params = new URL(request.url).searchParams;
+      const rawLimit = params.get("limit");
+      const rawOffset = params.get("offset");
+      const limit = rawLimit === null ? undefined : Number(rawLimit);
+      const offset = rawOffset === null ? undefined : Number(rawOffset);
+      if (
+        (limit !== undefined && (!Number.isFinite(limit) || limit < 1)) ||
+        (offset !== undefined && (!Number.isFinite(offset) || offset < 0))
+      ) {
+        return jsonResponse({ code: "INVALID_COMMITMENT_QUERY", error: "limit must be a positive number and offset a non-negative number." }, 400);
+      }
+      const query = params.get("q") ?? "";
+      return jsonResponse({
+        commitments: await listJarvisCommitments(db, ownerId, { query, limit, offset }),
+        ...(query ? { query } : {}),
+      });
     }
     if (request.method === "POST") {
       const body = await readJsonObject(request);
@@ -1262,7 +1507,7 @@ export async function handleJarvisRequest(
     if (request.method !== "POST") return methodNotAllowed("POST");
     const body = await readJsonObject(request);
     if (body instanceof Response) return body;
-    const unsupported = Object.keys(body).filter((key) => key !== "message" && key !== "title");
+    const unsupported = Object.keys(body).filter((key) => key !== "message" && key !== "title" && key !== "at");
     if (unsupported.length > 0) {
       return jsonResponse({ code: "INVALID_REMINDER", error: `Unsupported reminder fields: ${unsupported.join(", ")}.` }, 400);
     }
@@ -1271,8 +1516,175 @@ export async function handleJarvisRequest(
       return jsonResponse({ code: "INVALID_REMINDER", error: "message must be a non-empty string (max 2,000 characters)." }, 400);
     }
     const title = typeof body.title === "string" ? collapse(body.title).slice(0, 200) : "Reminder";
-    const alert = await insertPendingAlert(db, ownerId, "reminder", { title, message });
+    // Optional `at` (ISO timestamp) schedules the reminder: it stays
+    // undelivered until that time, then surfaces via alerts/pending.
+    let notBefore: string | null = null;
+    if (body.at !== undefined) {
+      const parsed = typeof body.at === "string" ? Date.parse(body.at) : NaN;
+      if (!Number.isFinite(parsed)) {
+        return jsonResponse({ code: "INVALID_REMINDER", error: "at must be a valid ISO timestamp when provided." }, 400);
+      }
+      notBefore = new Date(parsed).toISOString();
+    }
+    const alert = await insertPendingAlert(
+      db,
+      ownerId,
+      "reminder",
+      { title, message, ...(notBefore ? { at: notBefore } : {}) },
+      new Date(),
+      { notBefore },
+    );
     return jsonResponse({ alert }, 201);
+  }
+
+  // Owner & user created alerts: the producer for the two kinds nothing else
+  // creates. `deadline_soon` needs a future `at` (it becomes the briefing's
+  // structured deadline and is delivered 24h before it); `sponsor_reply_pending`
+  // is an explicit follow-up the Owner & user asked Jarvis to track — Jarvis
+  // never invents sponsor activity, it only queues what was asked for here.
+  if (pathname === "/api/jarvis/alerts") {
+    if (request.method !== "POST") return methodNotAllowed("POST");
+    const body = await readJsonObject(request);
+    if (body instanceof Response) return body;
+    const unsupported = Object.keys(body).filter((key) => !["kind", "title", "message", "at"].includes(key));
+    if (unsupported.length > 0) {
+      return jsonResponse({ code: "INVALID_ALERT", error: `Unsupported alert fields: ${unsupported.join(", ")}.` }, 400);
+    }
+    const kind = body.kind;
+    if (kind !== "deadline_soon" && kind !== "sponsor_reply_pending") {
+      return jsonResponse({ code: "INVALID_ALERT", error: "kind must be deadline_soon or sponsor_reply_pending." }, 400);
+    }
+    const title = typeof body.title === "string" ? collapse(body.title).slice(0, 200) : "";
+    const message = typeof body.message === "string" ? collapse(body.message).slice(0, 2_000) : "";
+    if (!title && !message) {
+      return jsonResponse({ code: "INVALID_ALERT", error: "title or message must be a non-empty string." }, 400);
+    }
+    const now = new Date();
+    let atIso: string | null = null;
+    if (body.at !== undefined) {
+      const parsed = typeof body.at === "string" ? Date.parse(body.at) : NaN;
+      if (!Number.isFinite(parsed)) {
+        return jsonResponse({ code: "INVALID_ALERT", error: "at must be a valid ISO timestamp when provided." }, 400);
+      }
+      atIso = new Date(parsed).toISOString();
+    }
+    if (kind === "deadline_soon") {
+      if (!atIso) {
+        return jsonResponse({ code: "INVALID_ALERT", error: "at is required for a deadline_soon alert (ISO timestamp of the deadline)." }, 400);
+      }
+      if (Date.parse(atIso) < now.getTime()) {
+        return jsonResponse({ code: "INVALID_ALERT", error: "at must be in the future for a deadline_soon alert." }, 400);
+      }
+      const deliverAt = new Date(Math.max(now.getTime(), Date.parse(atIso) - 24 * 60 * 60 * 1000)).toISOString();
+      const alert = await insertPendingAlert(
+        db,
+        ownerId,
+        kind,
+        { title: title || message, ...(message && title ? { message } : {}), at: atIso },
+        now,
+        { notBefore: deliverAt },
+      );
+      return jsonResponse({ alert }, 201);
+    }
+    const alert = await insertPendingAlert(
+      db,
+      ownerId,
+      kind,
+      { title: title || "Sponsor reply pending", ...(message ? { message } : {}), ...(atIso ? { at: atIso } : {}) },
+      now,
+      { notBefore: atIso },
+    );
+    return jsonResponse({ alert }, 201);
+  }
+
+  if (pathname === "/api/jarvis/routines") {
+    if (request.method === "GET") {
+      return jsonResponse({ routines: await listJarvisRoutines(db, ownerId) });
+    }
+    if (request.method === "POST") {
+      const body = await readJsonObject(request);
+      if (body instanceof Response) return body;
+      const unsupported = Object.keys(body).filter((key) => !["name", "kind", "schedule"].includes(key));
+      if (unsupported.length > 0) {
+        return jsonResponse({ code: "INVALID_ROUTINE", error: `Unsupported routine fields: ${unsupported.join(", ")}.` }, 400);
+      }
+      const name = typeof body.name === "string" ? collapse(body.name).slice(0, MAX_ROUTINE_NAME_CHARS) : "";
+      if (!name) {
+        return jsonResponse({ code: "INVALID_ROUTINE", error: `name must be a non-empty string (max ${MAX_ROUTINE_NAME_CHARS} characters).` }, 400);
+      }
+      const kind: JarvisRoutineKind = body.kind === undefined ? "briefing" : isJarvisRoutineKind(body.kind) ? body.kind : "briefing";
+      if (body.kind !== undefined && !isJarvisRoutineKind(body.kind)) {
+        return jsonResponse({ code: "INVALID_ROUTINE", error: `kind must be one of: ${JARVIS_ROUTINE_KINDS.join(", ")}.` }, 400);
+      }
+      const schedule =
+        typeof body.schedule === "string" && collapse(body.schedule) ? collapse(body.schedule).slice(0, MAX_ROUTINE_SCHEDULE_CHARS) : null;
+      if (body.schedule !== undefined && body.schedule !== null && typeof body.schedule !== "string") {
+        return jsonResponse({ code: "INVALID_ROUTINE", error: "schedule must be a string or null." }, 400);
+      }
+      const routine = await insertJarvisRoutine(db, ownerId, { name, kind, schedule });
+      if (!routine) {
+        return jsonResponse({ code: "ROUTINE_NOT_SAVED", error: "The routine could not be saved." }, 500);
+      }
+      return jsonResponse({ routine }, 201);
+    }
+    return methodNotAllowed("GET or POST");
+  }
+
+  const routineMatch = pathname.match(/^\/api\/jarvis\/routines\/([^/]+)$/);
+  if (routineMatch) {
+    const routineId = routeId(routineMatch[1]);
+    if (!routineId) return jsonResponse({ code: "INVALID_ROUTINE_ID", error: "routine id is not valid." }, 400);
+    if (request.method === "PATCH") {
+      const body = await readJsonObject(request);
+      if (body instanceof Response) return body;
+      const unsupported = Object.keys(body).filter((key) => !["name", "kind", "schedule", "active"].includes(key));
+      if (unsupported.length > 0) {
+        return jsonResponse({ code: "INVALID_ROUTINE", error: `Unsupported routine fields: ${unsupported.join(", ")}.` }, 400);
+      }
+      if (Object.keys(body).length === 0) {
+        return jsonResponse({ code: "INVALID_ROUTINE", error: "At least one routine field is required." }, 400);
+      }
+      const patch: { name?: string; kind?: JarvisRoutineKind; schedule?: string | null; active?: boolean } = {};
+      if (body.name !== undefined) {
+        const name = typeof body.name === "string" ? collapse(body.name).slice(0, MAX_ROUTINE_NAME_CHARS) : "";
+        if (!name) {
+          return jsonResponse({ code: "INVALID_ROUTINE", error: `name must be a non-empty string (max ${MAX_ROUTINE_NAME_CHARS} characters).` }, 400);
+        }
+        patch.name = name;
+      }
+      if (body.kind !== undefined) {
+        if (!isJarvisRoutineKind(body.kind)) {
+          return jsonResponse({ code: "INVALID_ROUTINE", error: `kind must be one of: ${JARVIS_ROUTINE_KINDS.join(", ")}.` }, 400);
+        }
+        patch.kind = body.kind;
+      }
+      if (body.schedule !== undefined) {
+        if (body.schedule !== null && typeof body.schedule !== "string") {
+          return jsonResponse({ code: "INVALID_ROUTINE", error: "schedule must be a string or null." }, 400);
+        }
+        patch.schedule =
+          typeof body.schedule === "string" && collapse(body.schedule) ? collapse(body.schedule).slice(0, MAX_ROUTINE_SCHEDULE_CHARS) : null;
+      }
+      if (body.active !== undefined) {
+        if (typeof body.active !== "boolean") {
+          return jsonResponse({ code: "INVALID_ROUTINE", error: "active must be a boolean." }, 400);
+        }
+        patch.active = body.active;
+      }
+      const routine = await updateJarvisRoutine(db, ownerId, routineId, patch);
+      if (!routine) {
+        return jsonResponse({ code: "ROUTINE_NOT_FOUND", error: "No such routine for this owner." }, 404);
+      }
+      return jsonResponse({ routine });
+    }
+    if (request.method === "DELETE") {
+      const deleted = await deleteJarvisRoutine(db, ownerId, routineId);
+      if (!deleted) {
+        return jsonResponse({ code: "ROUTINE_NOT_FOUND", error: "No such routine for this owner." }, 404);
+      }
+      return jsonResponse({ id: routineId, deleted: true });
+    }
+    return methodNotAllowed("PATCH or DELETE");
   }
 
   return jsonResponse({ code: "NOT_FOUND", error: "Unknown Jarvis endpoint." }, 404);

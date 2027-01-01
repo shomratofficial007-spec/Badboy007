@@ -1,10 +1,10 @@
 name: Deploy to Cloudflare Workers
 
-# Production deploys are Owner-only: this workflow never runs automatically on
-# push. Trigger it manually from the Actions tab (workflow_dispatch) on main.
-# The job targets the `production` GitHub Environment, whose required-reviewer
-# and protected-branch protection rules gate deployment so manual dispatch
-# alone cannot deploy without Owner approval.
+# Production deploys stay manual-only (workflow_dispatch) and target the
+# `production` GitHub Environment, whose required-reviewer and protected-branch
+# protection rules gate deployment. Before deploying, the migrate job applies
+# any pending additive D1 migrations via the shared guarded script; destructive
+# migrations are blocked and must use "Apply Production D1 Migrations".
 on:
   workflow_dispatch:
 
@@ -12,12 +12,52 @@ permissions:
   contents: read
 
 concurrency:
-  group: cloudflare-production-deploy
+  group: production-deploy
   cancel-in-progress: false
 
 jobs:
+  migrate:
+    name: Apply pending D1 migrations before deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: d1-migrations
+      cancel-in-progress: false
+    steps:
+      - name: Verify migration runs from main
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::Production deploy migration must run from main (received ${GITHUB_REF})."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10.8.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+
+      - name: Run guarded D1 migration
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: bash .github/scripts/d1-safe-migrate.sh
+
   build-and-deploy:
     name: Build and deploy production
+    needs: migrate
     runs-on: ubuntu-latest
     environment: production
     steps:

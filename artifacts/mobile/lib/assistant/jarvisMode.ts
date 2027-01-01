@@ -71,6 +71,30 @@ export interface JarvisPendingAlert {
   kind: JarvisAlertKind;
   payload: Record<string, unknown>;
   createdAt: string;
+  /** Planned delivery time (ISO) for scheduled alerts; absent/null = due now. */
+  notBefore?: string | null;
+}
+
+/** Kinds the Owner & user can queue manually (POST /jarvis/alerts). */
+export type JarvisManualAlertKind = 'deadline_soon' | 'sponsor_reply_pending';
+
+export interface JarvisManualAlertInput {
+  kind: JarvisManualAlertKind;
+  title?: string;
+  message?: string;
+  /** ISO timestamp: required (future) for deadlines, optional follow-up time for sponsor alerts. */
+  at?: string;
+}
+
+/** A proactive routine managed through GET/POST/PATCH/DELETE /jarvis/routines. */
+export interface JarvisRoutine {
+  id: string;
+  name: string;
+  kind: 'briefing' | 'alert';
+  schedule: string | null;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
 }
 
 /** A structured deadline taken from a `deadline_soon` alert — never from chat text. */
@@ -184,6 +208,21 @@ function parsePendingAlert(value: unknown): JarvisPendingAlert | null {
     kind: record.kind,
     payload: asRecord(record.payload) ?? {},
     createdAt: typeof record.createdAt === 'string' ? record.createdAt : '',
+    notBefore: typeof record.notBefore === 'string' && record.notBefore ? record.notBefore : null,
+  };
+}
+
+function parseRoutine(value: unknown): JarvisRoutine | null {
+  const record = asRecord(value);
+  if (!record || typeof record.id !== 'string' || typeof record.name !== 'string') return null;
+  return {
+    id: record.id,
+    name: record.name,
+    kind: record.kind === 'alert' ? 'alert' : 'briefing',
+    schedule: typeof record.schedule === 'string' && record.schedule.trim() ? record.schedule : null,
+    active: record.active === true,
+    createdAt: typeof record.createdAt === 'string' ? record.createdAt : '',
+    updatedAt: typeof record.updatedAt === 'string' ? record.updatedAt : '',
   };
 }
 
@@ -256,8 +295,13 @@ export function createJarvisClient(request: Requester = requestOwnerJson as unkn
       const payload = asRecord(await request<unknown>(`/jarvis/alerts/${encodeURIComponent(alertId)}/dismiss`, 'POST'));
       return payload?.dismissed === true;
     },
-    async listCommitments(): Promise<JarvisCommitment[]> {
-      const payload = asRecord(await request<unknown>('/jarvis/commitments', 'GET'));
+    async listCommitments(options?: { query?: string; limit?: number; offset?: number }): Promise<JarvisCommitment[]> {
+      const params: string[] = [];
+      if (options?.query) params.push(`q=${encodeURIComponent(options.query)}`);
+      if (typeof options?.limit === 'number') params.push(`limit=${options.limit}`);
+      if (typeof options?.offset === 'number') params.push(`offset=${options.offset}`);
+      const path = params.length > 0 ? `/jarvis/commitments?${params.join('&')}` : '/jarvis/commitments';
+      const payload = asRecord(await request<unknown>(path, 'GET'));
       const commitments = Array.isArray(payload?.commitments) ? payload.commitments : [];
       return commitments.map(parseCommitment).filter((entry): entry is JarvisCommitment => entry !== null);
     },
@@ -275,11 +319,43 @@ export function createJarvisClient(request: Requester = requestOwnerJson as unkn
       const payload = asRecord(await request<unknown>(`/jarvis/commitments/${encodeURIComponent(commitmentId)}`, 'DELETE'));
       return payload?.deleted === true;
     },
-    async createReminder(message: string, title?: string): Promise<JarvisPendingAlert | null> {
+    async createReminder(message: string, title?: string, at?: string): Promise<JarvisPendingAlert | null> {
       const body: Record<string, unknown> = { message };
       if (title) body.title = title;
+      if (at) body.at = at;
       const payload = asRecord(await request<unknown>('/jarvis/reminders', 'POST', body));
       return parsePendingAlert(asRecord(payload?.alert));
+    },
+    /** Queues a deadline or sponsor follow-up alert the Owner & user asked for explicitly. */
+    async createAlert(input: JarvisManualAlertInput): Promise<JarvisPendingAlert | null> {
+      const body: Record<string, unknown> = { kind: input.kind };
+      if (input.title) body.title = input.title;
+      if (input.message) body.message = input.message;
+      if (input.at) body.at = input.at;
+      const payload = asRecord(await request<unknown>('/jarvis/alerts', 'POST', body));
+      return parsePendingAlert(asRecord(payload?.alert));
+    },
+    async listRoutines(): Promise<JarvisRoutine[]> {
+      const payload = asRecord(await request<unknown>('/jarvis/routines', 'GET'));
+      const routines = Array.isArray(payload?.routines) ? payload.routines : [];
+      return routines.map(parseRoutine).filter((entry): entry is JarvisRoutine => entry !== null);
+    },
+    async createRoutine(input: { name: string; kind: JarvisRoutine['kind']; schedule?: string | null }): Promise<JarvisRoutine | null> {
+      const body: Record<string, unknown> = { name: input.name, kind: input.kind };
+      if (input.schedule) body.schedule = input.schedule;
+      const payload = asRecord(await request<unknown>('/jarvis/routines', 'POST', body));
+      return parseRoutine(asRecord(payload?.routine));
+    },
+    async updateRoutine(
+      routineId: string,
+      patch: { name?: string; kind?: JarvisRoutine['kind']; schedule?: string | null; active?: boolean },
+    ): Promise<JarvisRoutine | null> {
+      const payload = asRecord(await request<unknown>(`/jarvis/routines/${encodeURIComponent(routineId)}`, 'PATCH', { ...patch }));
+      return parseRoutine(asRecord(payload?.routine));
+    },
+    async removeRoutine(routineId: string): Promise<boolean> {
+      const payload = asRecord(await request<unknown>(`/jarvis/routines/${encodeURIComponent(routineId)}`, 'DELETE'));
+      return payload?.deleted === true;
     },
   };
 }
@@ -358,6 +434,22 @@ export function jarvisIsOn(mode: JarvisMode): boolean {
 
 export function jarvisIsQuiet(mode: JarvisMode): boolean {
   return mode === 'quiet';
+}
+
+const ROUTINE_KIND_LABELS: Record<JarvisRoutine['kind'], string> = {
+  briefing: 'Briefing',
+  alert: 'Alert',
+};
+
+export function jarvisRoutineKindLabel(kind: JarvisRoutine['kind']): string {
+  return ROUTINE_KIND_LABELS[kind];
+}
+
+/** True when the alert is queued for a future time and must not show as delivered yet. */
+export function jarvisAlertIsScheduled(alert: JarvisPendingAlert, nowMs: number = Date.now()): boolean {
+  if (!alert.notBefore) return false;
+  const parsed = Date.parse(alert.notBefore);
+  return Number.isFinite(parsed) && parsed > nowMs;
 }
 
 /** Power switch target: on → ambient (unless already running), off → off. */

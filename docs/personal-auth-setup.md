@@ -44,7 +44,15 @@ After reviewing the migration and confirming the intended Cloudflare database, a
 
 `pnpm exec wrangler d1 migrations apply badboy-agent-db --remote`
 
-Do not run this against an unintended database. Until the migration is applied, private D1 endpoints return a storage/database error and Developer Agent analysis cannot persist its task record. No remote migration is run automatically by CI.
+Do not run this against an unintended database. Until the migration is applied, private D1 endpoints return a storage/database error and Developer Agent analysis cannot persist its task record. Migrations auto-apply on merge to main via .github/workflows/auto-migrate-d1-on-main.yml. Destructive migrations (DROP/DELETE) are blocked and must be applied manually via Apply Production D1 Migrations. Rollback: Cloudflare D1 Time Travel (30 days).
+
+### Auto-migration safety
+
+- Branch protection on `main` with required PR review is required before relying on automatic D1 migrations.
+- `.github/workflows/auto-migrate-d1-on-main.yml` runs only when a push to `main` changes `migrations/**`; its destructive-SQL guard blocks `DROP TABLE`, `DROP COLUMN`, `ALTER TABLE ... DROP`, and `DELETE FROM` outside comments.
+- Every run performs a fresh local D1 dry-run before listing pending remote migrations, and applies them with Wrangler `4.162.0`. The manual **Deploy to Cloudflare Workers** workflow runs the same guarded migration job before deploying.
+- After applying, CI verifies that the `d1_migrations` row count matches `migrations/*.sql` and that the latest applied migration matches the latest migration file; any mismatch fails the run.
+- Destructive migrations must be applied manually via **Apply Production D1 Migrations**. Rollback uses Cloudflare D1 Time Travel (30 days).
 
 ## Security and rollout boundaries
 
@@ -52,5 +60,5 @@ Do not run this against an unintended database. Until the migration is applied, 
 - Rotate/revoke it by replacing the Worker secret, then sign in again on trusted devices.
 - Send it only over HTTPS. Do not put it in URL parameters.
 - Chat History and personal Memory remain on-device in their existing storage; owner login does not migrate or clear them.
-- Developer Agent D1 persistence routes are protected by the owner token and store only owner-scoped Developer Agent tasks, projects, and project notes. No D1 migration is applied remotely by CI.
+- Developer Agent D1 persistence routes are protected by the owner token and store only owner-scoped Developer Agent tasks, projects, and project notes. Additive D1 migrations auto-apply on merge to main; destructive migrations are blocked for manual application.
 - No production deployment, merge, or APK build is performed.
