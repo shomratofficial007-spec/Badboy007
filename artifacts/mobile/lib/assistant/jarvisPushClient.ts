@@ -6,11 +6,11 @@ import { requestOwnerJson } from './ownerJsonRequest';
 
 export async function registerJarvisPushToken(token: string, platform: string): Promise<boolean> {
   try {
-    await requestOwnerJson<{ registered: boolean }>('/api/jarvis/push-token', {
-      method: 'POST',
-      body: JSON.stringify({ token, platform }),
+    const response = await requestOwnerJson<{ registered?: boolean }>('/api/jarvis/push-token', 'POST', {
+      token,
+      platform,
     });
-    return true;
+    return response?.registered === true;
   } catch {
     return false;
   }

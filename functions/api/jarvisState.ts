@@ -12,7 +12,8 @@
  *   GET/POST/PATCH/DELETE /api/jarvis/commitments[/:id]
  *   GET/POST/PATCH/DELETE /api/jarvis/routines[/:id]
  *   POST    /api/jarvis/reminders    Reminder alert, optionally scheduled with `at`
- *   scheduled()                      Cron: briefing + proactive alert delivery
+ *   POST    /api/jarvis/push-token   Owner Expo push token registration
+ *   scheduled()                      Cron: morning briefing + proactive alert delivery
  *
  * Design rules kept from the rest of the Worker:
  *  - identity always comes from `authenticatePersonalOwner`, never from the body;
@@ -32,6 +33,14 @@ import {
 import { getInternalSkill } from "./internalSkills/registry.ts";
 import { ApprovalRequiredError } from "./internalSkills/errors.ts";
 import type { InternalSkillEnv, InternalSkillDatabase, InternalSkillId } from "./internalSkills/types.ts";
+import {
+  buildJarvisChatContextBlock as buildPhase2ChatContextBlock,
+  listJarvisRoutines as listPhase2JarvisRoutines,
+  listPushTokens,
+  queueDeadlineSoonAlerts,
+  tryExpoPush,
+  upsertPushToken,
+} from "./jarvisPhase2.ts";
 
 export const JARVIS_MODES = ["off", "ambient", "listening", "working", "alert", "quiet"] as const;
 export type JarvisMode = (typeof JARVIS_MODES)[number];
@@ -97,6 +106,18 @@ async function readJsonObject(request: Request): Promise<Record<string, unknown>
   } catch {
     return jsonResponse({ code: "INVALID_JSON", error: "Request body must be valid JSON." }, 400);
   }
+}
+
+/** True for SQLite/D1 "no such column" errors so Phase 2 can fall back safely. */
+function isMissingColumnError(error: unknown, column: string): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return new RegExp(`(no such column|unknown column)[^\\n]*\\b${column}\\b`, "i").test(message);
+}
+
+/** True when the Worker has not had the Phase 2 push-token migration applied. */
+function isMissingTableError(error: unknown, table: string): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /no such table/i.test(message) && message.toLowerCase().includes(table.toLowerCase());
 }
 
 /* ------------------------------------------------------------------ state */
@@ -391,6 +412,19 @@ export async function buildJarvisBriefing(db: D1Database, ownerId: string, now =
   };
 }
 
+/**
+ * Phase 2 chat-context entry point. Delegates to the shared Phase 2 helper so
+ * main chat and Developer mode get the same bounded context, while off/quiet
+ * returns null and adds no system message.
+ */
+export async function buildJarvisChatContextBlock(
+  db: D1Database,
+  ownerId: string,
+  now = new Date(),
+): Promise<string | null> {
+  return buildPhase2ChatContextBlock(db, ownerId, getJarvisState, buildJarvisBriefing, now);
+}
+
 export async function markJarvisDeliveriesRead(db: D1Database, ownerId: string, now = new Date()): Promise<number> {
   const result = await db
     .prepare("UPDATE jarvis_deliveries SET read_at = ? WHERE owner_id = ? AND read_at IS NULL")
@@ -481,25 +515,49 @@ export async function dismissPendingAlert(
 export async function insertPendingAlert(
   db: D1Database,
   ownerId: string,
-  kind: JarvisAlertKind,
+  kind: JarvisAlertKind | string,
   payload: Record<string, unknown>,
   now = new Date(),
-  options: { notBefore?: string | null } = {},
-): Promise<JarvisPendingAlert> {
+  options: { notBefore?: string | null; dedupeKey?: string | null } = {},
+): Promise<JarvisPendingAlert | null> {
   const alertId = crypto.randomUUID();
   const createdAt = now.toISOString();
   const notBefore =
     typeof options.notBefore === "string" && options.notBefore && Number.isFinite(Date.parse(options.notBefore))
       ? new Date(Date.parse(options.notBefore)).toISOString()
       : null;
-  await db
+  const dedupeKey =
+    typeof options.dedupeKey === "string" && options.dedupeKey.trim()
+      ? options.dedupeKey.trim().slice(0, 200)
+      : null;
+  const safePayload = payload ?? {};
+  const payloadJson = JSON.stringify(safePayload).slice(0, 8_000);
+  const alert: JarvisPendingAlert = { id: alertId, kind, payload: safePayload, createdAt, notBefore };
+
+  try {
+    const result = await db
+      .prepare(
+        `INSERT OR IGNORE INTO jarvis_pending_alerts
+           (alert_id, owner_id, kind, payload_json, created_at, not_before, dedupe_key)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(alertId, ownerId, kind, payloadJson, createdAt, notBefore, dedupeKey)
+      .run();
+    return (result.meta?.changes ?? 0) > 0 ? alert : null;
+  } catch (error) {
+    if (!isMissingColumnError(error, "dedupe_key")) throw error;
+    // Migration 0011 not applied yet: preserve the Phase 1 insert so alerts
+    // are never lost, while honestly giving up dedupe until the column exists.
+  }
+
+  const fallback = await db
     .prepare(
       `INSERT INTO jarvis_pending_alerts (alert_id, owner_id, kind, payload_json, created_at, not_before)
        VALUES (?, ?, ?, ?, ?, ?)`,
     )
-    .bind(alertId, ownerId, kind, JSON.stringify(payload ?? {}).slice(0, 8_000), createdAt, notBefore)
+    .bind(alertId, ownerId, kind, payloadJson, createdAt, notBefore)
     .run();
-  return { id: alertId, kind, payload: payload ?? {}, createdAt, notBefore };
+  return (fallback.meta?.changes ?? 0) > 0 ? alert : null;
 }
 
 /* --------------------------------------------------------- commitments */
@@ -514,6 +572,7 @@ export async function insertJarvisCommitment(
   ownerId: string,
   content: string,
   now = new Date(),
+  deadlineAt: string | null = null,
 ): Promise<string | null> {
   const storage = createAgentStorage(db);
   const projectId = await storage.upsertProject({
@@ -525,6 +584,24 @@ export async function insertJarvisCommitment(
   });
   const memoryId = crypto.randomUUID();
   const timestamp = now.toISOString();
+
+  if (deadlineAt) {
+    try {
+      const dated = await db
+        .prepare(
+          `INSERT INTO agent_project_memory
+             (memory_id, owner_id, project_id, category, content, source, privacy_level, confirmed, created_at, updated_at, deadline_at)
+           VALUES (?, ?, ?, 'commitment', ?, 'jarvis', 'private', 1, ?, ?, ?)`,
+        )
+        .bind(memoryId, ownerId, projectId, content, timestamp, timestamp, deadlineAt)
+        .run();
+      return (dated.meta?.changes ?? 0) === 1 ? memoryId : null;
+    } catch (error) {
+      if (!isMissingColumnError(error, "deadline_at")) throw error;
+      // Migration 0011 not applied yet: never lose the commitment itself.
+    }
+  }
+
   const result = await db
     .prepare(
       `INSERT INTO agent_project_memory
@@ -534,6 +611,15 @@ export async function insertJarvisCommitment(
     .bind(memoryId, ownerId, projectId, content, timestamp, timestamp)
     .run();
   return (result.meta?.changes ?? 0) === 1 ? memoryId : null;
+}
+
+/** Parses the optional ISO commitment deadline; invalid values are refused with 400. */
+function parseOptionalIsoDeadline(value: unknown): { ok: true; iso: string | null } | { ok: false } {
+  if (value === undefined) return { ok: true, iso: null };
+  if (typeof value !== "string") return { ok: false };
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed)) return { ok: false };
+  return { ok: true, iso: new Date(parsed).toISOString() };
 }
 
 export interface JarvisCommitment {
@@ -1123,10 +1209,6 @@ export interface JarvisScheduledResult {
   expiredAlertsRemoved: number;
 }
 
-function hourKey(now: Date): string {
-  return `${now.toISOString().slice(0, 13)}`;
-}
-
 async function insertDelivery(
   db: D1Database,
   input: {
@@ -1229,16 +1311,106 @@ async function insertFailedJobAlert(
   }
 }
 
+interface MorningBriefingConfig {
+  hour: number;
+  minute: number;
+  timezone: string;
+  deadlineHours: number;
+}
+
+function boundedInt(value: unknown, min: number, max: number, fallback: number): number {
+  return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max ? value : fallback;
+}
+
+/** Active briefing routine config_json, with the documented 08:00 Asia/Kolkata default. */
+async function resolveMorningBriefingConfig(db: D1Database, ownerId: string): Promise<MorningBriefingConfig> {
+  const fallback: MorningBriefingConfig = { hour: 8, minute: 0, timezone: "Asia/Kolkata", deadlineHours: 24 };
+  const routines = await listPhase2JarvisRoutines(db, ownerId);
+  const routine = routines.find((entry) => entry.active && (entry.kind === "briefing" || entry.kind === "morning_briefing"));
+  if (!routine) return fallback;
+  const timezone = typeof routine.config.timezone === "string" && routine.config.timezone.trim()
+    ? routine.config.timezone.trim()
+    : fallback.timezone;
+  return {
+    hour: boundedInt(routine.config.hour, 0, 23, fallback.hour),
+    minute: boundedInt(routine.config.minute, 0, 59, fallback.minute),
+    timezone,
+    deadlineHours: boundedInt(routine.config.deadlineHours, 1, 168, fallback.deadlineHours),
+  };
+}
+
+/** Local wall-clock date and minutes from an IANA timezone, without guessing. */
+function localClockParts(now: Date, timezone: string): { dateKey: string; minutesOfDay: number } | null {
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(now);
+    const part = (type: string) => parts.find((entry) => entry.type === type)?.value;
+    const year = part("year");
+    const month = part("month");
+    const day = part("day");
+    const hour = part("hour");
+    const minute = part("minute");
+    if (!year || !month || !day || !hour || !minute) return null;
+    const h = Number(hour) % 24;
+    const m = Number(minute);
+    if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+    return { dateKey: `${year}-${month}-${day}`, minutesOfDay: h * 60 + m };
+  } catch {
+    return null;
+  }
+}
+
+/** Half-open 30-minute window [hour:minute, hour:minute+30), including midnight wrap. */
+function isInsideBriefingWindow(clock: { minutesOfDay: number }, hour: number, minute: number): boolean {
+  const start = hour * 60 + minute;
+  const end = start + 30;
+  if (end <= 24 * 60) return clock.minutesOfDay >= start && clock.minutesOfDay < end;
+  return clock.minutesOfDay >= start || clock.minutesOfDay < end - 24 * 60;
+}
+
+/** Best-effort Expo delivery for a real queued alert. No-op unless EXPO_PUSH_ENABLED is set. */
+async function sendJarvisPushIfEnabled(
+  env: JarvisEnv,
+  ownerId: string,
+  title: string,
+  body: string,
+  data: Record<string, unknown>,
+): Promise<void> {
+  const db = env.AGENT_DB;
+  if (!db) return;
+  try {
+    const tokens = (await listPushTokens(db, ownerId)).map((row) => row.token);
+    if (tokens.length === 0) return;
+    await tryExpoPush(
+      env as JarvisEnv & { EXPO_PUSH_ENABLED?: string; EXPO_ACCESS_TOKEN?: string },
+      tokens,
+      title,
+      body,
+      data,
+    );
+  } catch {
+    // Push is best-effort: the pending alert remains for the app's local fallback.
+  }
+}
+
 /**
  * Cron entry point (`crons` in wrangler.json → `scheduled` in [[path]].ts).
  *
- * For every owner whose Jarvis mode is neither `off` nor `quiet` it stores one
- * briefing per hour (deduplicated by `source_ref`), queues one
- * `skill_job_failed` pending alert per failed terminal job (deduplicated by
- * alert id, so a job is never queued twice), then drops deliveries older than
- * the retention window. Briefings surface through GET /api/jarvis/briefing
- * (markRead via POST); failed-job alerts surface through
- * GET /api/jarvis/alerts/pending and are dismissed per alert.
+ * For every owner whose Jarvis mode is neither `off` nor `quiet` it queues one
+ * morning briefing delivery + pending alert inside the routine's 30-minute
+ * local window (deduplicated by local date), queues `deadline_soon` alerts
+ * from structured `deadline_at` columns only, queues one `skill_job_failed`
+ * pending alert per failed terminal job (deduplicated by alert id), optionally
+ * sends registered Expo push tokens when EXPO_PUSH_ENABLED is set, then drops
+ * deliveries older than the retention window. Alerts always remain in
+ * jarvis_pending_alerts for GET /api/jarvis/alerts/pending as the local fallback.
  */
 export async function runJarvisScheduled(env: JarvisEnv, now = new Date()): Promise<JarvisScheduledResult> {
   const db = env.AGENT_DB;
@@ -1268,21 +1440,68 @@ export async function runJarvisScheduled(env: JarvisEnv, now = new Date()): Prom
     result.ownersScanned += 1;
     if (!JARVIS_ACTIVE_MODES.includes(owner.mode)) continue; // off + quiet stay silent
 
-    const briefing = await buildJarvisBriefing(db, owner.owner_id, now);
-    const delivered = await insertDelivery(db, {
-      ownerId: owner.owner_id,
-      kind: "briefing",
-      title: `Jarvis briefing — ${owner.mode}`,
-      body: briefing.summary,
-      mode: owner.mode,
-      sourceRef: `briefing:${hourKey(now)}`,
+    const config = await resolveMorningBriefingConfig(db, owner.owner_id);
+    const clock = localClockParts(now, config.timezone);
+    if (clock && isInsideBriefingWindow(clock, config.hour, config.minute)) {
+      const briefing = await buildJarvisBriefing(db, owner.owner_id, now);
+      const title = `Jarvis briefing — ${owner.mode}`;
+      const delivered = await insertDelivery(db, {
+        ownerId: owner.owner_id,
+        kind: "briefing",
+        title,
+        body: briefing.summary,
+        mode: owner.mode,
+        sourceRef: `briefing:${clock.dateKey}`,
+        now,
+      });
+      if (delivered) result.briefingsDelivered += 1;
+      const alert = await insertPendingAlert(
+        db,
+        owner.owner_id,
+        "briefing",
+        {
+          title,
+          body: briefing.summary,
+          date: clock.dateKey,
+          at: now.toISOString(),
+          mode: owner.mode,
+        },
+        now,
+        { dedupeKey: `briefing-${clock.dateKey}` },
+      );
+      if (alert) {
+        await sendJarvisPushIfEnabled(env, owner.owner_id, title, briefing.summary, {
+          kind: "briefing",
+          alertId: alert.id,
+        });
+      }
+    }
+
+    const deadlineQueued = await queueDeadlineSoonAlerts(
+      db,
+      owner.owner_id,
+      insertPendingAlert,
       now,
-    });
-    if (delivered) result.briefingsDelivered += 1;
+      config.deadlineHours,
+    );
+    if (deadlineQueued > 0) {
+      await sendJarvisPushIfEnabled(
+        env,
+        owner.owner_id,
+        "Jarvis deadline soon",
+        "A confirmed project deadline is within the configured window.",
+        { kind: "deadline_soon" },
+      );
+    }
 
     for (const alert of await collectFailedTerminalAlerts(db, owner.owner_id, since)) {
       const queued = await insertFailedJobAlert(db, owner.owner_id, alert, now);
-      if (queued) result.alertsDelivered += 1;
+      if (queued) {
+        result.alertsDelivered += 1;
+        await sendJarvisPushIfEnabled(env, owner.owner_id, alert.title, alert.body, {
+          kind: "skill_job_failed",
+        });
+      }
     }
   }
 
@@ -1413,6 +1632,39 @@ export async function handleJarvisRequest(
 
   if (!db) return storageUnavailable();
 
+  // Owner Expo push token registration. Only stores what the phone sends;
+  // remote push is sent by sendJarvisPushIfEnabled only when EXPO_PUSH_ENABLED
+  // is configured, otherwise alerts stay in jarvis_pending_alerts.
+  if (pathname === "/api/jarvis/push-token") {
+    if (request.method !== "POST") return methodNotAllowed("POST");
+    const body = await readJsonObject(request);
+    if (body instanceof Response) return body;
+    const unsupported = Object.keys(body).filter((key) => key !== "token" && key !== "platform");
+    if (unsupported.length > 0) {
+      return jsonResponse({ code: "INVALID_PUSH_TOKEN", error: `Unsupported push-token fields: ${unsupported.join(", ")}.` }, 400);
+    }
+    const token = typeof body.token === "string" ? body.token.trim() : "";
+    if (!token || token.length > 512) {
+      return jsonResponse({ code: "INVALID_PUSH_TOKEN", error: "token must be a non-empty string (max 512 characters)." }, 400);
+    }
+    const platform =
+      typeof body.platform === "string" && body.platform.trim()
+        ? body.platform.trim().slice(0, 32)
+        : "unknown";
+    try {
+      await upsertPushToken(db, ownerId, token, platform);
+    } catch (error) {
+      if (isMissingTableError(error, "jarvis_push_tokens")) {
+        return jsonResponse(
+          { code: "PUSH_TOKEN_STORAGE_UNAVAILABLE", error: "Push token storage is not configured." },
+          503,
+        );
+      }
+      return jsonResponse({ code: "PUSH_TOKEN_NOT_SAVED", error: "The push token could not be saved." }, 500);
+    }
+    return jsonResponse({ registered: true });
+  }
+
   // A read delivers: the first GET returns the pending alerts and stamps
   // delivered_at, so a second GET is empty until something new arrives.
   if (pathname === "/api/jarvis/alerts/pending") {
@@ -1454,7 +1706,7 @@ export async function handleJarvisRequest(
     if (request.method === "POST") {
       const body = await readJsonObject(request);
       if (body instanceof Response) return body;
-      const unsupported = Object.keys(body).filter((key) => key !== "content");
+      const unsupported = Object.keys(body).filter((key) => !["content", "deadlineAt", "deadline"].includes(key));
       if (unsupported.length > 0) {
         return jsonResponse({ code: "INVALID_COMMITMENT", error: `Unsupported commitment fields: ${unsupported.join(", ")}.` }, 400);
       }
@@ -1462,12 +1714,31 @@ export async function handleJarvisRequest(
       if (!content) {
         return jsonResponse({ code: "INVALID_COMMITMENT", error: "content must be a non-empty string (max 4,000 characters)." }, 400);
       }
-      const memoryId = await insertJarvisCommitment(db, ownerId, content);
+      if (body.deadlineAt !== undefined && body.deadline !== undefined) {
+        return jsonResponse({ code: "INVALID_COMMITMENT", error: "Provide either deadlineAt or deadline, not both." }, 400);
+      }
+      const parsedDeadline = parseOptionalIsoDeadline(body.deadlineAt !== undefined ? body.deadlineAt : body.deadline);
+      if (!parsedDeadline.ok) {
+        return jsonResponse({ code: "INVALID_COMMITMENT", error: "deadlineAt must be a valid ISO timestamp when provided." }, 400);
+      }
+      const memoryId = await insertJarvisCommitment(db, ownerId, content, new Date(), parsedDeadline.iso);
       if (!memoryId) {
         return jsonResponse({ code: "COMMITMENT_NOT_SAVED", error: "The commitment could not be saved." }, 500);
       }
       const now = new Date().toISOString();
-      return jsonResponse({ commitment: { id: memoryId, content, source: "jarvis", createdAt: now, updatedAt: now } }, 201);
+      return jsonResponse(
+        {
+          commitment: {
+            id: memoryId,
+            content,
+            source: "jarvis",
+            createdAt: now,
+            updatedAt: now,
+            ...(parsedDeadline.iso ? { deadlineAt: parsedDeadline.iso } : {}),
+          },
+        },
+        201,
+      );
     }
     return methodNotAllowed("GET or POST");
   }
@@ -1534,6 +1805,9 @@ export async function handleJarvisRequest(
       new Date(),
       { notBefore },
     );
+    if (!alert) {
+      return jsonResponse({ code: "ALERT_CREATE_FAILED", error: "The reminder alert could not be created." }, 500);
+    }
     return jsonResponse({ alert }, 201);
   }
 
@@ -1584,6 +1858,9 @@ export async function handleJarvisRequest(
         now,
         { notBefore: deliverAt },
       );
+      if (!alert) {
+        return jsonResponse({ code: "ALERT_CREATE_FAILED", error: "The deadline alert could not be created." }, 500);
+      }
       return jsonResponse({ alert }, 201);
     }
     const alert = await insertPendingAlert(
@@ -1594,6 +1871,9 @@ export async function handleJarvisRequest(
       now,
       { notBefore: atIso },
     );
+    if (!alert) {
+      return jsonResponse({ code: "ALERT_CREATE_FAILED", error: "The follow-up alert could not be created." }, 500);
+    }
     return jsonResponse({ alert }, 201);
   }
 

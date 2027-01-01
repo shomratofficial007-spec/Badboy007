@@ -10,14 +10,32 @@ import { Platform } from 'react-native';
 
 const CHANNEL_ID = 'jarvis_alerts';
 
-type NotificationsModule = typeof import('expo-notifications');
+interface PermissionResponse {
+  granted: boolean;
+}
+
+interface ExpoPushTokenResponse {
+  data: string;
+}
+
+/** Minimal surface used from expo-notifications; the package stays optional. */
+interface NotificationsModule {
+  AndroidImportance: { HIGH: number | string };
+  setNotificationChannelAsync(id: string, config: Record<string, unknown>): Promise<unknown>;
+  setNotificationHandler(handler: { handleNotification: () => Promise<Record<string, unknown>> }): void;
+  getPermissionsAsync(): Promise<PermissionResponse>;
+  requestPermissionsAsync(): Promise<PermissionResponse>;
+  getExpoPushTokenAsync(): Promise<ExpoPushTokenResponse>;
+  scheduleNotificationAsync(input: { content: Record<string, unknown>; trigger: null }): Promise<unknown>;
+}
 
 let Notifications: NotificationsModule | null = null;
 
 async function loadNotifications(): Promise<NotificationsModule | null> {
   if (Notifications) return Notifications;
   try {
-    Notifications = await import('expo-notifications');
+    const specifier = 'expo-notifications';
+    Notifications = (await import(specifier)) as unknown as NotificationsModule;
     return Notifications;
   } catch {
     return null;
@@ -69,6 +87,8 @@ export async function getExpoPushTokenIfConfigured(): Promise<string | null> {
 export async function showLocalJarvisAlert(title: string, body: string, data?: Record<string, unknown>): Promise<void> {
   const mod = await loadNotifications();
   if (!mod) return;
+  const current = await mod.getPermissionsAsync();
+  if (!current.granted) return;
   await ensureJarvisNotificationChannel();
   await mod.scheduleNotificationAsync({
     content: {

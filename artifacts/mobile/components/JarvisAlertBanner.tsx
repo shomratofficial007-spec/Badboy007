@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AppState, Pressable, Text, View } from 'react-native';
 
 import { useOwnerAuth } from '@/context/OwnerAuthContext';
+import { showLocalJarvisAlert } from '@/lib/assistant/jarvisNotifications';
 import {
   jarvisAlertKindLabel,
   jarvisAlertText,
@@ -46,6 +47,14 @@ export default function JarvisAlertBanner() {
         const due = await jarvisClient.listPendingAlerts();
         if (cancelled) return;
         setAlert((current) => due[0] ?? current);
+        // Local fallback when remote Expo push is disabled: only shows when
+        // notification permission is already granted, never prompts here.
+        for (const item of due.slice(0, 3)) {
+          void showLocalJarvisAlert(jarvisAlertKindLabel(item.kind), jarvisAlertText(item), {
+            kind: item.kind,
+            alertId: item.id,
+          }).catch(() => undefined);
+        }
       } catch {
         // Offline, signed out, or Worker unreachable: the banner stays hidden
         // instead of showing an error over whatever screen is open.
