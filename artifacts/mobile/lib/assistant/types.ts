@@ -56,6 +56,14 @@ export interface AssistantSettings {
   screenContextAutoSend: boolean;
   autoSubmitVoice: boolean;
   voiceLanguage: string;
+  /** Phase 3: allow "Hey Badboy" to interrupt TTS playback (default ON). */
+  jarvisBargeIn?: boolean;
+  /** Phase 3: speak a short summary when a proactive alert is delivered (default OFF). */
+  jarvisSpeakAlerts?: boolean;
+  /** Phase 3: Jarvis voice language preference; `auto` keeps `voiceLanguage`. */
+  jarvisVoiceLanguage?: 'auto' | 'bn' | 'en' | 'hi';
+  /** Phase 3: keep the hands-free wake+listen loop active while mode=listening (default OFF). */
+  jarvisForegroundListening?: boolean;
   voiceIdentifier?: string | null;
   voiceIdentifiersByLanguage?: Record<string, string>;
   roadmap: {
@@ -100,6 +108,10 @@ export const DEFAULT_SETTINGS: AssistantSettings = {
   screenContextAutoSend: false,
   autoSubmitVoice: true,
   voiceLanguage: 'bn-BD',
+  jarvisBargeIn: true,
+  jarvisSpeakAlerts: false,
+  jarvisVoiceLanguage: 'auto',
+  jarvisForegroundListening: false,
   // Standard Badboy cloud voice for fresh installs (Owner decision,
   // 2026-12-14): the first female preset of the default language. Users can
   // change it any time in Settings; existing installs keep their saved choice.

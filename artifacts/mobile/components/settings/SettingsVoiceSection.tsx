@@ -94,6 +94,17 @@ export function SettingsVoiceSection({
           // and immediately re-disable wake word.
           void clearOfflineWakeWordUserStop().catch(() => false).finally(() => updateSettings({ wakeWordEnabled: true }));
         }} />
+        <SettingSwitch colors={colors} title="Barge-in" subtitle="TTS চলার সময় Hey Badboy বললে উত্তর থামিয়ে শুনবে। Recording/meeting চললে interrupt হবে না।" value={settings.jarvisBargeIn !== false} onValueChange={(value) => updateSettings({ jarvisBargeIn: value })} />
+        <SettingSwitch colors={colors} title="Speak alerts aloud" subtitle="নতুন proactive alert এলে (Jarvis ambient mode-এ) ছোট সারাংশ TTS দিয়ে বলবে। Quiet/off mode-এ বলবে না।" value={settings.jarvisSpeakAlerts === true} onValueChange={(value) => updateSettings({ jarvisSpeakAlerts: value })} />
+        <SettingSwitch colors={colors} title="Jarvis listening mode" subtitle="Mode=listening থাকলে wake+listen loop চালু রাখবে (bubble বা Settings থেকে বন্ধ করা যাবে)। Background সীমাবদ্ধতা Android battery/OS policy-র উপর নির্ভর করে।" value={settings.jarvisForegroundListening === true} onValueChange={(value) => updateSettings({ jarvisForegroundListening: value })} />
+        <Text style={[styles.label, { color: colors.foreground, marginTop: 10, marginBottom: 4 }]}>Jarvis ভয়েস ভাষা · Voice language</Text>
+        <Text style={[styles.smallNote, { color: colors.mutedForeground, marginTop: 0, marginBottom: 8 }]}>Auto হলে নিচের Language সেটিংই ব্যবহার হবে। Hindi-তে STT server transcription ব্যবহার করতে পারে এবং Hindi TTS voice ফোনে থাকা নাও থাকতে পারে।</Text>
+        <View style={styles.buttonWrap}>
+          {([['auto', 'Auto'], ['bn', 'বাংলা'], ['en', 'English'], ['hi', 'हिन्दी']] as const).map(([code, label]) => {
+            const selected = (settings.jarvisVoiceLanguage ?? 'auto') === code;
+            return <Pressable key={code} accessibilityRole="button" accessibilityState={{ selected }} accessibilityLabel={`Jarvis voice language: ${label}`} onPress={() => updateSettings({ jarvisVoiceLanguage: code })} style={[styles.secondaryButton, { backgroundColor: selected ? colors.primary : colors.secondary, paddingHorizontal: 12, marginTop: 0 }]}><Text style={{ color: selected ? colors.primaryForeground : colors.secondaryForeground, fontWeight: '700', fontSize: 12 }}>{label}</Text></Pressable>;
+          })}
+        </View>
         <View style={[styles.rule, { backgroundColor: colors.border }]} />
         <Text style={[styles.label, { color: colors.foreground, marginBottom: 8 }]}>ভাষা নির্বাচন · Language</Text>
         <TextInput value={languageSearch} onChangeText={onChangeLanguageSearch} placeholder="ভাষা খুঁজুন / Search language..." placeholderTextColor={colors.mutedForeground} style={[styles.input, { color: colors.foreground, borderColor: colors.input }]} accessibilityLabel="ভাষা খুঁজুন" />
