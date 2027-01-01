@@ -1,12 +1,36 @@
 #!/usr/bin/env python3
-"""One-shot: assemble Phase 2 files from artifacts/phase2 chunks."""
+"""Assemble Phase 2 target files from artifacts/phase2 chunks or packs."""
 from __future__ import annotations
 import base64, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PHASE = ROOT / "artifacts" / "phase2"
-manifest = (PHASE / "MANIFEST.txt").read_text().strip().splitlines()
+
+for pack in sorted(PHASE.glob("batch_*.pack")):
+    text = pack.read_text()
+    current_path = None
+    buf = []
+    for line in text.splitlines():
+        if line.startswith("FILE "):
+            current_path = line[5:].strip()
+            buf = []
+        elif line == "ENDFILE":
+            if current_path is None:
+                continue
+            dest = ROOT / current_path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text("".join(buf))
+            print("unpacked", current_path)
+            current_path = None
+            buf = []
+        else:
+            buf.append(line)
+
+manifest_path = PHASE / "MANIFEST.txt"
+if not manifest_path.exists():
+    sys.exit("missing MANIFEST.txt")
+manifest = manifest_path.read_text().strip().splitlines()
 written = []
 for line in manifest:
     if not line.strip() or "=" not in line:
@@ -23,13 +47,7 @@ for line in manifest:
     dest = ROOT / rel
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(data)
-    written.append(f"{rel} ({len(data)} bytes)")
+    written.append(rel)
     print("wrote", rel, len(data))
-
-for noise in ["docs/_probe37k.txt", "docs/_size_probe_30k.ts"]:
-    p = ROOT / noise
-    if p.exists():
-        p.unlink()
-        print("removed", noise)
 
 print("OK files:", len(written))
