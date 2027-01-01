@@ -36,6 +36,10 @@ class BadboyWakeWordModule : Module() {
     Function("setPlaybackActive") { active: Boolean ->
       BadboyWakeWordBridge.playbackGate.setPlaybackActive(active)
     }
+    // Phase 3 (additive): let the wake phrase interrupt TTS playback.
+    Function("setBargeInEnabled") { enabled: Boolean ->
+      BadboyWakeWordBridge.playbackGate.setBargeInEnabled(enabled)
+    }
     AsyncFunction("getCombinedStatus") {
       val context = appContext.reactContext ?: throw IllegalStateException("Android context unavailable")
       BadboyWakeWordBridge.combinedStatus(context)

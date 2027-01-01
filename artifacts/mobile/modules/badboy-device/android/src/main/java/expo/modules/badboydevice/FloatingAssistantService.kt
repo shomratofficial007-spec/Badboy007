@@ -176,6 +176,7 @@ class FloatingAssistantService : Service() {
 
     val stopButtonWidthPx = dp(VoiceWidgetLayoutPolicy.stopButtonWidthDp(widgetWidthDp))
     val closeButtonWidthPx = dp(VoiceWidgetLayoutPolicy.closeButtonWidthDp(widgetWidthDp))
+    val micButtonWidthPx = dp(VoiceWidgetLayoutPolicy.micButtonWidthDp(widgetWidthDp))
 
     val stopButton = TextView(this).apply {
       text = "■"
@@ -190,6 +191,19 @@ class FloatingAssistantService : Service() {
       }
     }
     bubbleView.addView(stopButton, LinearLayout.LayoutParams(stopButtonWidthPx, rowHeightPx))
+
+    // Phase 3 (additive): "Talk to Jarvis" mic button. It only opens the app
+    // with badboyai://jarvis?action=listen; the app stops any TTS playback
+    // and starts listening there (bubble tap-to-interrupt). Drag on the main
+    // bubble area and the stop/close buttons above are unchanged.
+    val micButton = TextView(this).apply {
+      text = "\uD83C\uDFA4"
+      textSize = 15f
+      gravity = Gravity.CENTER
+      contentDescription = "Talk to Jarvis: stop speech and start listening."
+      setOnClickListener { openAssistantListen() }
+    }
+    bubbleView.addView(micButton, LinearLayout.LayoutParams(micButtonWidthPx, rowHeightPx))
 
     val closeButton = TextView(this).apply {
       text = "×"
@@ -389,6 +403,21 @@ class FloatingAssistantService : Service() {
       uriBuilder.appendQueryParameter("screen_context_type", "single")
     }
     val intent = createAssistantIntent(uriBuilder.build()) ?: return
+    try {
+      startActivity(intent)
+    } catch (_: Exception) {
+      Toast.makeText(this, "Could not open Badboy AI.", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  /** Phase 3: bubble mic button — same intent path, with action=listen. */
+  private fun openAssistantListen() {
+    val uri = Uri.Builder()
+      .scheme("badboyai")
+      .authority("jarvis")
+      .appendQueryParameter("action", "listen")
+      .build()
+    val intent = createAssistantIntent(uri) ?: return
     try {
       startActivity(intent)
     } catch (_: Exception) {
