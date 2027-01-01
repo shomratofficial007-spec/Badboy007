@@ -194,4 +194,61 @@ describe('JarvisModeScreen', () => {
     await waitFor(() => expect(screen.getByText('network down')).toBeOnTheScreen());
     expect(screen.getByText('Jarvis · বন্ধ')).toBeOnTheScreen();
   });
+
+  it('lists proactive alerts from the queue and dismisses one', async () => {
+    const alerts = [
+      {
+        id: 'terminal_job-job-1',
+        kind: 'skill_job_failed',
+        payload: { title: 'Terminal command failed', body: '"pnpm build" exited with code 2.' },
+        createdAt: '2026-12-31T06:17:00.000Z',
+      },
+      {
+        id: 'r1',
+        kind: 'reminder',
+        payload: { title: 'Reminder', message: 'Call the sponsor' },
+        createdAt: '2026-12-31T06:00:00.000Z',
+      },
+    ];
+    respondWith({
+      'GET /jarvis/state': { mode: 'ambient', updatedAt: null },
+      'GET /jarvis/briefing': EMPTY_BRIEFING,
+      'GET /jarvis/alerts/pending': { alerts, deliveredNow: 2 },
+      'POST /jarvis/alerts/terminal_job-job-1/dismiss': { id: 'terminal_job-job-1', dismissed: true },
+    });
+
+    await render(<JarvisModeScreen />);
+    await waitFor(() => expect(screen.getByText('Proactive alerts')).toBeOnTheScreen());
+    expect(screen.getByText('2 pending')).toBeOnTheScreen();
+    expect(screen.getByText('Job failed')).toBeOnTheScreen();
+    expect(screen.getByText('Terminal command failed — "pnpm build" exited with code 2.')).toBeOnTheScreen();
+    expect(screen.getByText('Reminder — Call the sponsor')).toBeOnTheScreen();
+
+    await fireEvent.press(screen.getByLabelText('Dismiss alert terminal_job-job-1'));
+    await waitFor(() =>
+      expect(mockedRequest).toHaveBeenCalledWith('/jarvis/alerts/terminal_job-job-1/dismiss', 'POST'),
+    );
+    await waitFor(() => expect(screen.queryByLabelText('Dismiss alert terminal_job-job-1')).toBeNull());
+    expect(screen.getByText('1 pending')).toBeOnTheScreen();
+    expect(screen.getByText('Reminder — Call the sponsor')).toBeOnTheScreen();
+  });
+
+  it('renders structured deadlines with their source and never guesses one', async () => {
+    respondWith({
+      'GET /jarvis/state': { mode: 'ambient', updatedAt: null },
+      'GET /jarvis/briefing': {
+        ...EMPTY_BRIEFING,
+        pendingAlerts: 1,
+        upcomingDeadlines: [{ alertId: 'a9', title: 'Sponsor reply due', at: '2027-01-02T18:00:00.000Z' }],
+        deadlineSource: "jarvis_pending_alerts.kind='deadline_soon' payload.at (structured ISO timestamp only)",
+      },
+      'GET /jarvis/alerts/pending': { alerts: [], deliveredNow: 0 },
+    });
+
+    await render(<JarvisModeScreen />);
+    await waitFor(() => expect(screen.getByText('Upcoming deadlines')).toBeOnTheScreen());
+    expect(screen.getByText('Sponsor reply due — 2027-01-02 18:00 UTC')).toBeOnTheScreen();
+    expect(screen.getByText(/Source: jarvis_pending_alerts/)).toBeOnTheScreen();
+    expect(screen.queryByLabelText(/^Dismiss alert/)).toBeNull();
+  });
 });

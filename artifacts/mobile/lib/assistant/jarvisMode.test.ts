@@ -3,6 +3,8 @@ import test from 'node:test';
 
 import {
   createJarvisClient,
+  jarvisAlertKindLabel,
+  jarvisAlertText,
   jarvisAnswerChip,
   jarvisBriefingItems,
   jarvisFallsBackToChat,
@@ -31,6 +33,12 @@ const BRIEFING = {
   activeRoutines: 0,
   enabledInternalSkills: 3,
   githubConnected: true,
+  pendingAlerts: 2,
+  upcomingDeadlines: [
+    { alertId: 'a9', title: 'Sponsor reply due', at: '2027-01-02T18:00:00.000Z' },
+    { alertId: 'a-broken', title: 'Not a date', at: 'someday' },
+  ],
+  deadlineSource: "jarvis_pending_alerts.kind='deadline_soon' payload.at (structured ISO timestamp only)",
   unreadDeliveries: [
     { id: 'd1', kind: 'briefing', title: 'Jarvis briefing — ambient', body: 'All quiet.', mode: 'ambient', createdAt: '2026-12-31T06:17:00.000Z' },
     { id: 'd2', kind: 'alert', title: 'Terminal command failed', body: '“pnpm build” exited with code 2.', mode: 'ambient', createdAt: '2026-12-31T07:00:00.000Z' },
@@ -43,7 +51,7 @@ type Call = { path: string; method: string; body?: Record<string, unknown> };
 
 function fakeRequester(payloads: Record<string, unknown>) {
   const calls: Call[] = [];
-  const request = async <T>(path: string, method: 'GET' | 'POST' | 'DELETE', body?: Record<string, unknown>): Promise<T> => {
+  const request = async <T>(path: string, method: 'GET' | 'POST' | 'PATCH' | 'DELETE', body?: Record<string, unknown>): Promise<T> => {
     calls.push({ path, method, ...(body ? { body } : {}) });
     return payloads[`${method} ${path}`] as T;
   };
@@ -67,12 +75,19 @@ test('parseJarvisBriefing keeps real data and safe defaults for damaged payloads
   assert.equal(parsed.unreadDeliveries.length, 2);
   assert.equal(parsed.unreadDeliveries[1].kind, 'alert');
   assert.deepEqual(parsed.commitments, ['Ship on Friday']);
+  assert.equal(parsed.pendingAlerts, 2);
+  assert.equal(parsed.upcomingDeadlines.length, 1, 'a deadline without a parseable date is dropped, never guessed');
+  assert.equal(parsed.upcomingDeadlines[0].title, 'Sponsor reply due');
+  assert.match(parsed.deadlineSource, /jarvis_pending_alerts/);
 
   const empty = parseJarvisBriefing(undefined);
   assert.equal(empty.mode, 'off');
   assert.equal(empty.enabled, false);
   assert.equal(empty.memoryCount, null, 'an unknown count must stay unknown, never 0');
+  assert.equal(empty.pendingAlerts, null, 'an unknown alert count must stay unknown, never 0');
   assert.deepEqual(empty.unreadDeliveries, []);
+  assert.deepEqual(empty.upcomingDeadlines, []);
+  assert.equal(empty.deadlineSource, '');
   assert.deepEqual(empty.commitments, []);
   assert.deepEqual(empty.nextActions, []);
 
@@ -80,10 +95,14 @@ test('parseJarvisBriefing keeps real data and safe defaults for damaged payloads
     mode: 'quiet',
     unreadDeliveries: [{ id: 7 }, 'nope', { id: 'd9', kind: 'alert', title: 't', body: 'b', mode: 'quiet', createdAt: '' }],
     commitments: [1, 'real'],
+    upcomingDeadlines: [{ alertId: 'a1', title: 'ok', at: '2027-01-05T09:00:00.000Z' }, { at: 42 }, null],
+    pendingAlerts: 'three',
   });
   assert.equal(damaged.mode, 'quiet');
   assert.equal(damaged.unreadDeliveries.length, 1, 'damaged deliveries are dropped, not rendered');
   assert.deepEqual(damaged.commitments, ['real']);
+  assert.equal(damaged.upcomingDeadlines.length, 1);
+  assert.equal(damaged.pendingAlerts, null, 'a non-numeric count must stay unknown');
 });
 
 test('parseJarvisAnswer keeps only known statuses and never invents a reply', () => {
@@ -127,6 +146,59 @@ test('createJarvisClient hits the three Jarvis endpoints with the verified owner
 test('createJarvisClient survives a damaged markRead response', async () => {
   const { request } = fakeRequester({ 'POST /jarvis/briefing': { markedRead: 'two' } });
   assert.equal(await createJarvisClient(request).markBriefingsRead(), 0);
+});
+
+test('createJarvisClient covers the alert, commitment and reminder endpoints', async () => {
+  const alert = {
+    id: 'terminal_job-job-1',
+    kind: 'skill_job_failed',
+    payload: { title: 'Terminal command failed', body: '"pnpm build" exited with code 2.' },
+    createdAt: '2026-12-31T06:17:00.000Z',
+  };
+  const commitment = {
+    id: 'm1',
+    content: 'Ship on Friday',
+    source: 'jarvis',
+    createdAt: '2026-12-31T06:00:00.000Z',
+    updatedAt: '2026-12-31T06:00:00.000Z',
+  };
+  const { calls, request } = fakeRequester({
+    'GET /jarvis/alerts/pending': { alerts: [alert, { id: 'x', kind: 'not_a_kind', payload: {} }], deliveredNow: 1 },
+    'POST /jarvis/alerts/terminal_job-job-1/dismiss': { id: 'terminal_job-job-1', dismissed: true },
+    'GET /jarvis/commitments': { commitments: [commitment, { id: 'broken' }] },
+    'POST /jarvis/commitments': { commitment },
+    'PATCH /jarvis/commitments/m1': { commitment: { ...commitment, content: 'Ship on Thursday' } },
+    'DELETE /jarvis/commitments/m1': { id: 'm1', deleted: true },
+    'POST /jarvis/reminders': {
+      alert: { id: 'r1', kind: 'reminder', payload: { title: 'Reminder', message: 'Call the sponsor' }, createdAt: '2026-12-31T06:30:00.000Z' },
+    },
+  });
+  const client = createJarvisClient(request);
+
+  const pending = await client.listPendingAlerts();
+  assert.equal(pending.length, 1, 'an unknown alert kind is dropped, never rendered');
+  assert.equal(pending[0].kind, 'skill_job_failed');
+  assert.equal(await client.dismissAlert('terminal_job-job-1'), true);
+  assert.equal((await client.listCommitments()).length, 1, 'a commitment without content is dropped');
+  assert.equal((await client.createCommitment('Ship on Friday'))?.id, 'm1');
+  assert.equal((await client.updateCommitment('m1', 'Ship on Thursday'))?.content, 'Ship on Thursday');
+  assert.equal(await client.removeCommitment('m1'), true);
+  assert.equal((await client.createReminder('Call the sponsor', 'Reminder'))?.kind, 'reminder');
+
+  assert.deepEqual(
+    calls.map((call) => `${call.method} ${call.path}`),
+    [
+      'GET /jarvis/alerts/pending',
+      'POST /jarvis/alerts/terminal_job-job-1/dismiss',
+      'GET /jarvis/commitments',
+      'POST /jarvis/commitments',
+      'PATCH /jarvis/commitments/m1',
+      'DELETE /jarvis/commitments/m1',
+      'POST /jarvis/reminders',
+    ],
+  );
+  assert.deepEqual(calls[3]?.body, { content: 'Ship on Friday' });
+  assert.deepEqual(calls[6]?.body, { message: 'Call the sponsor', title: 'Reminder' });
 });
 
 /* ----------------------------------------------------------- view model */
@@ -201,4 +273,31 @@ test('the send guard mirrors the Worker message limits', () => {
   assert.equal(jarvisSendGuard('x'.repeat(2_001)).includes('too long'), true);
   assert.equal(jarvisSendGuard('  hello   jarvis  '), null);
   assert.equal(jarvisSendGuard('hello jarvis'), null);
+});
+
+test('alert labels and text describe the queued payload without inventing anything', () => {
+  assert.equal(jarvisAlertKindLabel('skill_job_failed'), 'Job failed');
+  assert.equal(jarvisAlertKindLabel('deadline_soon'), 'Deadline soon');
+  assert.equal(jarvisAlertKindLabel('sponsor_reply_pending'), 'Sponsor reply');
+  assert.equal(jarvisAlertKindLabel('briefing'), 'Briefing');
+  assert.equal(jarvisAlertKindLabel('reminder'), 'Reminder');
+
+  assert.equal(
+    jarvisAlertText({
+      id: 'terminal_job-job-1',
+      kind: 'skill_job_failed',
+      payload: { title: 'Terminal command failed', body: '"pnpm build" exited with code 2.' },
+      createdAt: '2026-12-31T06:17:00.000Z',
+    }),
+    'Terminal command failed — "pnpm build" exited with code 2.',
+  );
+  assert.equal(
+    jarvisAlertText({ id: 'r1', kind: 'reminder', payload: { message: 'Call the sponsor' }, createdAt: '' }),
+    'Reminder — Call the sponsor',
+  );
+  assert.equal(
+    jarvisAlertText({ id: 'a1', kind: 'deadline_soon', payload: {}, createdAt: '' }),
+    'Deadline soon',
+    'an empty payload falls back to the kind label, never a made-up sentence',
+  );
 });

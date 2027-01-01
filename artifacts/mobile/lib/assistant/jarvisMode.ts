@@ -5,8 +5,14 @@
  * declarative and the logic is unit-testable without React Native:
  *
  *  - mode state        GET/POST /jarvis/state        (off/ambient/listening/working/alert/quiet)
- *  - briefing          GET/POST /jarvis/briefing     (summary, unread deliveries, commitments)
+ *  - briefing          GET/POST /jarvis/briefing     (summary, unread deliveries, commitments,
+ *                                                     pending alerts, structured deadlines)
  *  - orchestrated ask  POST /jarvis/answer           (single server-side router)
+ *  - proactive alerts  GET /jarvis/alerts/pending    (read = delivery)
+ *                      POST /jarvis/alerts/:id/dismiss
+ *  - commitments       GET/POST /jarvis/commitments  (confirmed=1)
+ *                      PATCH/DELETE /jarvis/commitments/:id
+ *  - reminders         POST /jarvis/reminders        (kind='reminder' pending alert)
  *
  * The answer router lives on the Worker: a `no_route` answer means "this is
  * ordinary chat", and the caller falls back to the existing chat pipeline —
@@ -54,6 +60,34 @@ export interface JarvisDelivery {
   createdAt: string;
 }
 
+/** Kinds the Worker allows in `jarvis_pending_alerts`. */
+export type JarvisAlertKind = 'briefing' | 'deadline_soon' | 'sponsor_reply_pending' | 'skill_job_failed' | 'reminder';
+
+const ALERT_KINDS: readonly JarvisAlertKind[] = ['briefing', 'deadline_soon', 'sponsor_reply_pending', 'skill_job_failed', 'reminder'];
+
+/** One row of the proactive alert queue (read = delivered, then dismissible). */
+export interface JarvisPendingAlert {
+  id: string;
+  kind: JarvisAlertKind;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+/** A structured deadline taken from a `deadline_soon` alert — never from chat text. */
+export interface JarvisDeadline {
+  alertId: string;
+  title: string;
+  at: string;
+}
+
+export interface JarvisCommitment {
+  id: string;
+  content: string;
+  source: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface JarvisBriefing {
   generatedAt: string;
   mode: JarvisMode;
@@ -63,12 +97,15 @@ export interface JarvisBriefing {
   activeRoutines: number | null;
   enabledInternalSkills: number | null;
   githubConnected: boolean;
+  pendingAlerts: number | null;
+  upcomingDeadlines: JarvisDeadline[];
+  deadlineSource: string;
   unreadDeliveries: JarvisDelivery[];
   commitments: string[];
   nextActions: string[];
 }
 
-type Requester = <T>(path: string, method: 'GET' | 'POST' | 'DELETE', body?: Record<string, unknown>) => Promise<T>;
+type Requester = <T>(path: string, method: 'GET' | 'POST' | 'PATCH' | 'DELETE', body?: Record<string, unknown>) => Promise<T>;
 
 const ANSWER_STATUSES: readonly JarvisAnswerStatus[] = [
   'no_route', 'input_required', 'needs_approval', 'unconfigured', 'completed', 'remembered', 'error',
@@ -116,6 +153,7 @@ function parseDelivery(value: unknown): JarvisDelivery | null {
 export function parseJarvisBriefing(value: unknown): JarvisBriefing {
   const record = asRecord(value);
   const deliveries = Array.isArray(record?.unreadDeliveries) ? record.unreadDeliveries : [];
+  const deadlines = Array.isArray(record?.upcomingDeadlines) ? record.upcomingDeadlines : [];
   return {
     generatedAt: typeof record?.generatedAt === 'string' ? record.generatedAt : '',
     mode: record && isJarvisMode(record.mode) ? record.mode : 'off',
@@ -125,9 +163,49 @@ export function parseJarvisBriefing(value: unknown): JarvisBriefing {
     activeRoutines: asCount(record?.activeRoutines),
     enabledInternalSkills: asCount(record?.enabledInternalSkills),
     githubConnected: record?.githubConnected === true,
+    pendingAlerts: asCount(record?.pendingAlerts),
+    upcomingDeadlines: deadlines.map(parseDeadline).filter((entry): entry is JarvisDeadline => entry !== null),
+    deadlineSource: typeof record?.deadlineSource === 'string' ? record.deadlineSource : '',
     unreadDeliveries: deliveries.map(parseDelivery).filter((entry): entry is JarvisDelivery => entry !== null),
     commitments: asStringArray(record?.commitments),
     nextActions: asStringArray(record?.nextActions),
+  };
+}
+
+function isAlertKind(value: unknown): value is JarvisAlertKind {
+  return typeof value === 'string' && (ALERT_KINDS as readonly string[]).includes(value);
+}
+
+function parsePendingAlert(value: unknown): JarvisPendingAlert | null {
+  const record = asRecord(value);
+  if (!record || typeof record.id !== 'string' || !isAlertKind(record.kind)) return null;
+  return {
+    id: record.id,
+    kind: record.kind,
+    payload: asRecord(record.payload) ?? {},
+    createdAt: typeof record.createdAt === 'string' ? record.createdAt : '',
+  };
+}
+
+function parseDeadline(value: unknown): JarvisDeadline | null {
+  const record = asRecord(value);
+  if (!record || typeof record.at !== 'string' || !Number.isFinite(Date.parse(record.at))) return null;
+  return {
+    alertId: typeof record.alertId === 'string' ? record.alertId : '',
+    title: typeof record.title === 'string' ? record.title : 'Upcoming deadline',
+    at: record.at,
+  };
+}
+
+function parseCommitment(value: unknown): JarvisCommitment | null {
+  const record = asRecord(value);
+  if (!record || typeof record.id !== 'string' || typeof record.content !== 'string') return null;
+  return {
+    id: record.id,
+    content: record.content,
+    source: typeof record.source === 'string' ? record.source : 'jarvis',
+    createdAt: typeof record.createdAt === 'string' ? record.createdAt : '',
+    updatedAt: typeof record.updatedAt === 'string' ? record.updatedAt : '',
   };
 }
 
@@ -167,6 +245,41 @@ export function createJarvisClient(request: Requester = requestOwnerJson as unkn
     },
     async ask(message: string): Promise<JarvisAnswer> {
       return parseJarvisAnswer(await request<unknown>('/jarvis/answer', 'POST', { message }));
+    },
+    /** Read = delivery: the first call stamps `delivered_at` on every row it returns. */
+    async listPendingAlerts(): Promise<JarvisPendingAlert[]> {
+      const payload = asRecord(await request<unknown>('/jarvis/alerts/pending', 'GET'));
+      const alerts = Array.isArray(payload?.alerts) ? payload.alerts : [];
+      return alerts.map(parsePendingAlert).filter((entry): entry is JarvisPendingAlert => entry !== null);
+    },
+    async dismissAlert(alertId: string): Promise<boolean> {
+      const payload = asRecord(await request<unknown>(`/jarvis/alerts/${encodeURIComponent(alertId)}/dismiss`, 'POST'));
+      return payload?.dismissed === true;
+    },
+    async listCommitments(): Promise<JarvisCommitment[]> {
+      const payload = asRecord(await request<unknown>('/jarvis/commitments', 'GET'));
+      const commitments = Array.isArray(payload?.commitments) ? payload.commitments : [];
+      return commitments.map(parseCommitment).filter((entry): entry is JarvisCommitment => entry !== null);
+    },
+    async createCommitment(content: string): Promise<JarvisCommitment | null> {
+      const payload = asRecord(await request<unknown>('/jarvis/commitments', 'POST', { content }));
+      return parseCommitment(asRecord(payload?.commitment));
+    },
+    async updateCommitment(commitmentId: string, content: string): Promise<JarvisCommitment | null> {
+      const payload = asRecord(
+        await request<unknown>(`/jarvis/commitments/${encodeURIComponent(commitmentId)}`, 'PATCH', { content }),
+      );
+      return parseCommitment(asRecord(payload?.commitment));
+    },
+    async removeCommitment(commitmentId: string): Promise<boolean> {
+      const payload = asRecord(await request<unknown>(`/jarvis/commitments/${encodeURIComponent(commitmentId)}`, 'DELETE'));
+      return payload?.deleted === true;
+    },
+    async createReminder(message: string, title?: string): Promise<JarvisPendingAlert | null> {
+      const body: Record<string, unknown> = { message };
+      if (title) body.title = title;
+      const payload = asRecord(await request<unknown>('/jarvis/reminders', 'POST', body));
+      return parsePendingAlert(asRecord(payload?.alert));
     },
   };
 }
@@ -211,6 +324,32 @@ export function jarvisModeHint(mode: JarvisMode): string {
 
 export function jarvisPhaseLabel(phase: JarvisPhase): string {
   return PHASE_LABELS[phase];
+}
+
+const ALERT_KIND_LABELS: Record<JarvisAlertKind, string> = {
+  briefing: 'Briefing',
+  deadline_soon: 'Deadline soon',
+  sponsor_reply_pending: 'Sponsor reply',
+  skill_job_failed: 'Job failed',
+  reminder: 'Reminder',
+};
+
+export function jarvisAlertKindLabel(kind: JarvisAlertKind): string {
+  return ALERT_KIND_LABELS[kind];
+}
+
+/** One readable line for a queued alert, built only from its stored payload. */
+export function jarvisAlertText(alert: JarvisPendingAlert): string {
+  const payload = alert.payload;
+  const title =
+    typeof payload.title === 'string' && payload.title.trim() ? payload.title.trim() : ALERT_KIND_LABELS[alert.kind];
+  const detail =
+    typeof payload.body === 'string' && payload.body.trim()
+      ? payload.body.trim()
+      : typeof payload.message === 'string' && payload.message.trim()
+        ? payload.message.trim()
+        : '';
+  return detail ? `${title} — ${detail}` : title;
 }
 
 export function jarvisIsOn(mode: JarvisMode): boolean {

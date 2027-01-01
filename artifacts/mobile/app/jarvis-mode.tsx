@@ -5,6 +5,8 @@ import { ActivityIndicator, Pressable, ScrollView, Switch, Text, TextInput, View
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import {
+  jarvisAlertKindLabel,
+  jarvisAlertText,
   jarvisAnswerChip,
   jarvisBriefingItems,
   jarvisClient,
@@ -21,6 +23,7 @@ import {
   type JarvisBriefing,
   type JarvisChip,
   type JarvisMode,
+  type JarvisPendingAlert,
   type JarvisPhase,
   type JarvisState,
 } from '@/lib/assistant/jarvisMode';
@@ -56,6 +59,14 @@ function countLabel(value: number | null | undefined): string {
 }
 
 /**
+ * Deadline rendering without `Intl`: Hermes on older Android builds may lack
+ * full ICU data, so the ISO timestamp is sliced deterministically instead.
+ */
+function formatDeadline(iso: string): string {
+  return `${iso.slice(0, 16).replace('T', ' ')} UTC`;
+}
+
+/**
  * Jarvis all-in-one control panel (Phase 1).
  *
  * Mode switches write /jarvis/state, the ask box runs the single server-side
@@ -75,6 +86,9 @@ export default function JarvisModeScreen() {
   const [sending, setSending] = useState(false);
   const [savingMode, setSavingMode] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [alerts, setAlerts] = useState<JarvisPendingAlert[]>([]);
+  const [alertsError, setAlertsError] = useState<string | null>(null);
+  const [dismissing, setDismissing] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -86,6 +100,13 @@ export default function JarvisModeScreen() {
       setError(errorText(cause, 'Jarvis state could not be loaded.'));
     } finally {
       setLoading(false);
+    }
+    // The proactive queue is supplementary: a failure here never blanks the panel.
+    try {
+      setAlerts(await jarvisClient.listPendingAlerts());
+      setAlertsError(null);
+    } catch (cause) {
+      setAlertsError(errorText(cause, 'Proactive alerts could not be loaded.'));
     }
   }, []);
 
@@ -146,6 +167,19 @@ export default function JarvisModeScreen() {
       setError(null);
     } catch (cause) {
       setError(errorText(cause, 'Briefings could not be marked as read.'));
+    }
+  }, []);
+
+  const onDismissAlert = useCallback(async (alertId: string) => {
+    setDismissing(alertId);
+    try {
+      await jarvisClient.dismissAlert(alertId);
+      setAlerts((current) => current.filter((entry) => entry.id !== alertId));
+      setAlertsError(null);
+    } catch (cause) {
+      setAlertsError(errorText(cause, 'That alert could not be dismissed.'));
+    } finally {
+      setDismissing(null);
     }
   }, []);
 
@@ -356,6 +390,23 @@ export default function JarvisModeScreen() {
             </Text>
           </View>
 
+          {briefing && briefing.upcomingDeadlines.length > 0 ? (
+            <View style={{ marginTop: 10, gap: 6 }}>
+              <Text style={{ color: COLORS.warn, fontSize: 13, fontWeight: '700' }}>Upcoming deadlines</Text>
+              {briefing.upcomingDeadlines.map((deadline) => (
+                <View
+                  key={`${deadline.alertId}-${deadline.at}`}
+                  style={{ borderLeftWidth: 3, borderLeftColor: COLORS.warn, paddingLeft: 8 }}
+                >
+                  <Text style={{ color: COLORS.fg, fontSize: 13 }}>
+                    {`${deadline.title} — ${formatDeadline(deadline.at)}`}
+                  </Text>
+                </View>
+              ))}
+              <Text style={{ color: COLORS.muted, fontSize: 11 }}>{`Source: ${briefing.deadlineSource}`}</Text>
+            </View>
+          ) : null}
+
           {items.length > 0 ? (
             <View style={{ marginTop: 10, gap: 6 }}>
               {items.map((item) => (
@@ -393,6 +444,50 @@ export default function JarvisModeScreen() {
             </Pressable>
           ) : null}
         </View>
+
+        {/* Proactive alerts --------------------------------------------- */}
+        {alertsError || alerts.length > 0 ? (
+          <View style={{ backgroundColor: COLORS.card, borderColor: COLORS.border, borderWidth: 1, borderRadius: 14, padding: 14 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Feather name="bell" size={16} color={COLORS.warn} />
+              <Text style={{ color: COLORS.fg, fontSize: 15, fontWeight: '700', flex: 1 }}>Proactive alerts</Text>
+              <Text style={{ color: COLORS.muted, fontSize: 12 }}>{`${alerts.length} pending`}</Text>
+            </View>
+
+            {alertsError ? (
+              <Text accessibilityRole="alert" style={{ color: COLORS.danger, fontSize: 12, marginTop: 8 }}>
+                {alertsError}
+              </Text>
+            ) : null}
+
+            {alerts.map((alert) => (
+              <View key={alert.id} style={{ marginTop: 10, borderLeftWidth: 3, borderLeftColor: COLORS.warn, paddingLeft: 8 }}>
+                <Text style={{ color: COLORS.warn, fontSize: 12, fontWeight: '700' }}>
+                  {jarvisAlertKindLabel(alert.kind)}
+                </Text>
+                <Text style={{ color: COLORS.fg, fontSize: 13 }}>{jarvisAlertText(alert)}</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Dismiss alert ${alert.id}`}
+                  disabled={dismissing === alert.id}
+                  onPress={() => void onDismissAlert(alert.id)}
+                  style={{
+                    alignSelf: 'flex-start',
+                    marginTop: 6,
+                    borderWidth: 1,
+                    borderColor: COLORS.border,
+                    borderRadius: 8,
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                    opacity: dismissing === alert.id ? 0.6 : 1,
+                  }}
+                >
+                  <Text style={{ color: COLORS.muted, fontSize: 12, fontWeight: '700' }}>Dismiss</Text>
+                </Pressable>
+              </View>
+            ))}
+          </View>
+        ) : null}
       </ScrollView>
     </SafeAreaView>
   );
