@@ -155,7 +155,7 @@ Whenever Owner information or permission is needed, explain the details clearly 
 
 Before claiming completion or committing work, perform and report verified validation across:
 
-1. D1 Migration: Add sequential SQL migration files (e.g., "migrations/XXXX_description.sql"), apply locally, verify schema changes, preserve existing data, and check migration safety.
+1. D1 Migration: Add sequential SQL migration files (e.g., "migrations/XXXX_description.sql"), apply locally, verify schema changes, preserve existing data, and check migration safety. New migrations: additive only; destructive → manual workflow.
 2. Worker Runtime: Test Worker startup, API routing, authentication, D1 binding, streaming, error handling, and timeout limits.
 3. Android APK: Build and install the APK, and verify Owner Login, Chat, Voice, Bengali transcription, Jarvis, background audio, and Secure Storage.
 4. Automated Checks & CI: Run relevant tests, typecheck, and build locally; report every CI check separately and never treat running, pending, or skipped checks as passed. **Identity Prompt Sync must be green.**
