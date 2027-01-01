@@ -1,0 +1,328 @@
+name: Auto-apply D1 migrations on main
+
+# Runs automatically only when a push to main changes migrations/**.
+# Additive migrations are applied to production D1 after:
+#   1. a destructive-statement guard (DROP/DELETE are blocked),
+#   2. a fresh local database dry-run,
+#   3. a pending-migration listing.
+# Destructive migrations must be applied manually via the
+# "Apply Production D1 Migrations" workflow.
+#
+# This workflow is also called as a reusable workflow by
+# deploy-cloudflare.yml so deployment runs only after migrations succeed.
+# It intentionally does not use the protected `production` environment so
+# automatic migration can run on merge using repository-level Cloudflare
+# secrets; the deploy job remains gated by the `production` environment.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "migrations/**"
+  workflow_call:
+    secrets:
+      CLOUDFLARE_API_TOKEN:
+        required: true
+      CLOUDFLARE_ACCOUNT_ID:
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: d1-migrations
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    name: Auto-apply D1 migrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10.8.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+
+      - name: Detect changed migration files
+        id: detect
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          : > changed-migrations.txt
+          if [ "$EVENT_NAME" != "push" ]; then
+            echo "Event is ${EVENT_NAME} (not a push); skipping automatic D1 migration."
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "${BEFORE_SHA:-}" ] || [ "${BEFORE_SHA}" = "0000000000000000000000000000000000000000" ]; then
+            if git rev-parse --verify HEAD^ >/dev/null 2>&1; then
+              BEFORE_SHA=$(git rev-parse HEAD^)
+            else
+              BEFORE_SHA=""
+            fi
+          fi
+          if [ -n "${BEFORE_SHA:-}" ]; then
+            git diff --no-renames --name-only "$BEFORE_SHA" "$AFTER_SHA" -- migrations/ > raw-changed.txt
+            grep -E '^migrations/[^/]+\.sql$' raw-changed.txt | sort -u > changed-migrations.txt || true
+          else
+            git ls-files 'migrations/*.sql' | sort -u > changed-migrations.txt
+          fi
+          if [ -s changed-migrations.txt ]; then
+            echo "Changed migration files:"
+            cat changed-migrations.txt
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No changed migration files in this push; skipping automatic D1 migration."
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Destructive migration guard
+        if: steps.detect.outputs.has_changes == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require('node:fs');
+          const files = fs
+            .readFileSync('changed-migrations.txt', 'utf8')
+            .split('\n')
+            .map((line) => line.trim())
+            .filter(Boolean);
+          const patterns = [
+            ['DROP TABLE', /\bDROP\s+TABLE\b/i],
+            ['DROP COLUMN', /\bDROP\s+COLUMN\b/i],
+            ['ALTER TABLE ... DROP', /\bALTER\s+TABLE\b[^;]*\bDROP\b/i],
+            ['DELETE FROM', /\bDELETE\s+FROM\b/i],
+          ];
+          let blocked = false;
+          for (const file of files) {
+            if (!fs.existsSync(file)) {
+              console.log(
+                `::error file=${file}::Destructive migration detected — auto-apply blocked. Owner must run Apply Production D1 Migrations manually.`
+              );
+              console.log(`Changed migration file is missing or deleted: ${file}`);
+              blocked = true;
+              continue;
+            }
+            const raw = fs.readFileSync(file, 'utf8');
+            const sql = raw
+              .replace(/\/\*[\s\S]*?\*\//g, ' ')
+              .replace(/--[^\n]*/g, ' ');
+            for (const [label, pattern] of patterns) {
+              const match = sql.match(pattern);
+              if (match) {
+                console.log(
+                  `::error file=${file}::Destructive migration detected — auto-apply blocked. Owner must run Apply Production D1 Migrations manually.`
+                );
+                console.log(
+                  `Matched ${label}: ${match[0].replace(/\s+/g, ' ').trim()}`
+                );
+                blocked = true;
+              }
+            }
+          }
+          if (blocked) {
+            process.exit(1);
+          }
+          console.log(
+            `Destructive migration guard passed for: ${files.join(', ') || '(no files)'}`
+          );
+          NODE
+
+      - name: Verify Cloudflare credentials
+        if: steps.detect.outputs.has_changes == 'true'
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::Missing CLOUDFLARE_API_TOKEN secret"; exit 1; }
+          test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "::error::Missing CLOUDFLARE_ACCOUNT_ID secret"; exit 1; }
+
+      - name: Local dry-run on a fresh D1 database
+        if: steps.detect.outputs.has_changes == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf .wrangler/state
+          pnpm dlx wrangler@4.162.0 d1 migrations apply badboy-agent-db --local --config wrangler.json
+
+      - name: List pending production D1 migrations
+        id: list
+        if: steps.detect.outputs.has_changes == 'true'
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if output=$(pnpm dlx wrangler@4.162.0 d1 migrations list badboy-agent-db --remote --config wrangler.json 2>&1); then
+              printf '%s\n' "$output" | tee pending-migrations.log
+              break
+            else
+              status=$?
+            fi
+            printf '%s\n' "$output"
+            if grep -qi 'do not have permission' <<<"$output"; then
+              echo "::error::D1 migration list failed: permission denied. Check CLOUDFLARE_API_TOKEN (D1 Edit) and CLOUDFLARE_ACCOUNT_ID. Not retrying."
+              exit "$status"
+            fi
+            if ! grep -q '\[code: 7500\]' <<<"$output"; then
+              echo "::error::D1 migration list failed with a non-retryable error."
+              exit "$status"
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              echo "::error::D1 returned transient internal error 7500 after 5 list attempts."
+              exit 1
+            fi
+            delay=$((5 * (2 ** (attempt - 1))))
+            echo "D1 internal error 7500; retrying in ${delay}s (attempt $((attempt + 1))/5)."
+            sleep "$delay"
+          done
+          pending_count=0
+          while IFS= read -r file; do
+            base=$(basename "$file")
+            if grep -Fq "$base" pending-migrations.log; then
+              pending_count=$((pending_count + 1))
+            fi
+          done < <(find migrations -maxdepth 1 -type f -name '*.sql' | sort)
+          echo "Pending migrations to apply: ${pending_count}"
+          echo "pending_count=${pending_count}" >> "$GITHUB_OUTPUT"
+
+      - name: Apply production D1 migrations
+        if: steps.detect.outputs.has_changes == 'true'
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if output=$(pnpm dlx wrangler@4.162.0 d1 migrations apply badboy-agent-db --remote --config wrangler.json 2>&1); then
+              printf '%s\n' "$output" | tee apply-migrations.log
+              exit 0
+            else
+              status=$?
+            fi
+            printf '%s\n' "$output"
+            if grep -qi 'do not have permission' <<<"$output"; then
+              echo "::error::D1 migration apply failed: permission denied. Check CLOUDFLARE_API_TOKEN (D1 Edit) and CLOUDFLARE_ACCOUNT_ID. Not retrying."
+              exit "$status"
+            fi
+            if ! grep -q '\[code: 7500\]' <<<"$output"; then
+              echo "::error::D1 migration apply failed with a non-retryable error."
+              exit "$status"
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              echo "::error::D1 returned transient internal error 7500 after 5 apply attempts."
+              exit 1
+            fi
+            delay=$((5 * (2 ** (attempt - 1))))
+            echo "D1 internal error 7500; retrying in ${delay}s (attempt $((attempt + 1))/5)."
+            sleep "$delay"
+          done
+
+      - name: Verify production D1 migration state
+        id: verify
+        if: steps.detect.outputs.has_changes == 'true'
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          query_remote() {
+            local sql="$1" outfile="$2" attempt delay status
+            for attempt in 1 2 3 4 5; do
+              set +e
+              pnpm dlx wrangler@4.162.0 d1 execute badboy-agent-db --remote --config wrangler.json --command "$sql" --json >"$outfile" 2>"$outfile.err"
+              status=$?
+              set -e
+              if [ "$status" -eq 0 ]; then
+                return 0
+              fi
+              cat "$outfile.err" >&2 || true
+              cat "$outfile" >&2 || true
+              if grep -qi 'do not have permission' "$outfile.err" "$outfile"; then
+                echo "::error::D1 verification query failed: permission denied. Check CLOUDFLARE_API_TOKEN (D1 Edit) and CLOUDFLARE_ACCOUNT_ID."
+                return 1
+              fi
+              if ! grep -q '\[code: 7500\]' "$outfile.err" "$outfile"; then
+                echo "::error::D1 verification query failed with a non-retryable error."
+                return 1
+              fi
+              if [ "$attempt" -eq 5 ]; then
+                echo "::error::D1 returned transient internal error 7500 after 5 verification attempts."
+                return 1
+              fi
+              delay=$((5 * (2 ** (attempt - 1))))
+              echo "D1 internal error 7500; retrying in ${delay}s (attempt $((attempt + 1))/5)."
+              sleep "$delay"
+            done
+          }
+          query_remote "SELECT COUNT(*) AS c FROM d1_migrations;" count.json
+          query_remote "SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1;" latest.json
+          applied_count=$(jq -er 'def rows: if type == "array" then (.[0].results // []) else (.results // []) end; rows[0].c' count.json)
+          latest_applied=$(jq -er 'def rows: if type == "array" then (.[0].results // []) else (.results // []) end; rows[0].name // ""' latest.json)
+          file_count=$(find migrations -maxdepth 1 -type f -name '*.sql' | wc -l | tr -d ' ')
+          latest_file=$(basename "$(find migrations -maxdepth 1 -type f -name '*.sql' | sort | tail -n 1)")
+          echo "d1_migrations count: ${applied_count}"
+          echo "migrations/*.sql count: ${file_count}"
+          echo "latest applied migration: ${latest_applied}"
+          echo "latest migration file: ${latest_file}"
+          if [ "$applied_count" -ne "$file_count" ]; then
+            echo "::error::D1 migration verification FAILED: d1_migrations has ${applied_count} row(s) but migrations/ has ${file_count} .sql file(s)."
+            exit 1
+          fi
+          if [ "$latest_applied" != "$latest_file" ]; then
+            echo "::error::D1 migration verification FAILED: latest applied migration '${latest_applied}' != latest migration file '${latest_file}'."
+            exit 1
+          fi
+          echo "D1 migration verification PASSED: ${applied_count}/${file_count} migrations applied; latest=${latest_file}"
+          echo "applied_count=${applied_count}" >> "$GITHUB_OUTPUT"
+          echo "file_count=${file_count}" >> "$GITHUB_OUTPUT"
+          echo "latest_migration=${latest_file}" >> "$GITHUB_OUTPUT"
+
+      - name: Write migration summary
+        if: always()
+        shell: bash
+        env:
+          HAS_CHANGES: ${{ steps.detect.outputs.has_changes }}
+          APPLIED_THIS_RUN: ${{ steps.list.outputs.pending_count }}
+          TOTAL_APPLIED: ${{ steps.verify.outputs.applied_count }}
+          LATEST_MIGRATION: ${{ steps.verify.outputs.latest_migration }}
+        run: |
+          {
+            echo "## D1 auto-migration summary"
+            echo ""
+            if [ "${HAS_CHANGES:-false}" != "true" ]; then
+              echo "- No migration changes in this run; nothing applied."
+            else
+              echo "- Migrations applied this run: ${APPLIED_THIS_RUN:-unknown}"
+              echo "- Total rows in d1_migrations: ${TOTAL_APPLIED:-unknown}"
+              echo "- Latest migration: ${LATEST_MIGRATION:-unknown}"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${HAS_CHANGES:-false}" != "true" ]; then
+            echo "D1 auto-migration: no migration changes; nothing applied."
+          else
+            echo "D1 auto-migration applied count: ${APPLIED_THIS_RUN:-unknown}"
+            echo "D1 auto-migration latest migration: ${LATEST_MIGRATION:-unknown}"
+            echo "d1_migrations total count: ${TOTAL_APPLIED:-unknown}"
+          fi
