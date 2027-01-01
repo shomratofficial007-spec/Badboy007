@@ -981,13 +981,53 @@ async function collectFailedTerminalAlerts(
 }
 
 /**
+ * Queues a `skill_job_failed` proactive alert for a failed terminal job.
+ *
+ * The alert id is derived from the terminal job id and the insert uses
+ * `INSERT OR IGNORE`, so the queue is idempotent: however often the cron runs,
+ * one failure produces exactly one alert. GET /api/jarvis/alerts/pending
+ * delivers it and the Owner & user dismisses it from the Jarvis screen; the
+ * alert id stays within the `[A-Za-z0-9_-]` route-id charset so the dismiss
+ * endpoint can address it.
+ */
+async function insertFailedJobAlert(
+  db: D1Database,
+  ownerId: string,
+  alert: { jobId: string; title: string; body: string },
+  now: Date,
+): Promise<boolean> {
+  const safeJobId = alert.jobId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
+  if (!safeJobId) return false;
+  try {
+    const inserted = await db
+      .prepare(
+        `INSERT OR IGNORE INTO jarvis_pending_alerts (alert_id, owner_id, kind, payload_json, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        `terminal_job-${safeJobId}`,
+        ownerId,
+        "skill_job_failed",
+        JSON.stringify({ jobId: alert.jobId, title: alert.title, body: alert.body }).slice(0, 8_000),
+        now.toISOString(),
+      )
+      .run();
+    return (inserted.meta?.changes ?? 0) > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Cron entry point (`crons` in wrangler.json → `scheduled` in [[path]].ts).
  *
  * For every owner whose Jarvis mode is neither `off` nor `quiet` it stores one
- * briefing per hour and one alert per failed terminal job (deduplicated by
- * `source_ref`), then drops deliveries older than the retention window. The
- * mobile bubble surfaces them through GET /api/jarvis/briefing and marks them
- * read through POST /api/jarvis/briefing.
+ * briefing per hour (deduplicated by `source_ref`), queues one
+ * `skill_job_failed` pending alert per failed terminal job (deduplicated by
+ * alert id, so a job is never queued twice), then drops deliveries older than
+ * the retention window. Briefings surface through GET /api/jarvis/briefing
+ * (markRead via POST); failed-job alerts surface through
+ * GET /api/jarvis/alerts/pending and are dismissed per alert.
  */
 export async function runJarvisScheduled(env: JarvisEnv, now = new Date()): Promise<JarvisScheduledResult> {
   const db = env.AGENT_DB;
@@ -1029,16 +1069,8 @@ export async function runJarvisScheduled(env: JarvisEnv, now = new Date()): Prom
     if (delivered) result.briefingsDelivered += 1;
 
     for (const alert of await collectFailedTerminalAlerts(db, owner.owner_id, since)) {
-      const alertDelivered = await insertDelivery(db, {
-        ownerId: owner.owner_id,
-        kind: "alert",
-        title: alert.title,
-        body: alert.body,
-        mode: owner.mode,
-        sourceRef: `terminal_job:${alert.jobId}`,
-        now,
-      });
-      if (alertDelivered) result.alertsDelivered += 1;
+      const queued = await insertFailedJobAlert(db, owner.owner_id, alert, now);
+      if (queued) result.alertsDelivered += 1;
     }
   }
 

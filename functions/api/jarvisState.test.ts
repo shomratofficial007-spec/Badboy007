@@ -136,9 +136,12 @@ class JarvisD1 implements D1Database {
       this.owners = [{ owner_id: String(values[0]), mode: String(values[1]) }];
       return 1;
     }
-    if (/INSERT INTO jarvis_pending_alerts/.test(sql)) {
+    if (/INSERT (?:OR IGNORE )?INTO jarvis_pending_alerts/.test(sql)) {
+      const alertId = String(values[0]);
+      // PRIMARY KEY alert_id: a repeated insert is ignored, never duplicated.
+      if (this.pendingAlerts.some((row) => row.alert_id === alertId)) return 0;
       this.pendingAlerts.push({
-        alert_id: values[0],
+        alert_id: alertId,
         owner_id: values[1],
         kind: values[2],
         payload_json: values[3],
@@ -574,7 +577,7 @@ test("runJarvisScheduled delivers one briefing per hour per active owner", async
   assert.equal(db.deliveries.every((row) => row.owner_id === OWNER), true);
 });
 
-test("runJarvisScheduled raises one deduplicated alert per failed terminal job", async () => {
+test("runJarvisScheduled queues one deduplicated skill_job_failed alert per failed terminal job", async () => {
   const db = new JarvisD1();
   db.owners = [{ owner_id: OWNER, mode: "alert" }];
   db.failedJobs = [
@@ -588,12 +591,29 @@ test("runJarvisScheduled raises one deduplicated alert per failed terminal job",
   assert.equal(first.briefingsDelivered, 1);
 
   const second = await runJarvisScheduled(envWith(db), now);
-  assert.equal(second.alertsDelivered, 0, "an already alerted job must not alert twice");
+  assert.equal(second.alertsDelivered, 0, "an already queued job must not queue twice");
 
-  const alerts = db.deliveries.filter((row) => row.kind === "alert");
-  assert.equal(alerts.length, 2);
-  assert.equal(alerts.some((row) => String(row.source_ref) === "terminal_job:job-1"), true);
-  assert.match(String(alerts[0].body), /exited with code/);
+  const alerts = db.pendingAlerts.filter((row) => row.kind === "skill_job_failed");
+  assert.equal(alerts.length, 2, "failed jobs belong in jarvis_pending_alerts");
+  assert.equal(alerts.some((row) => row.alert_id === "terminal_job-job-1"), true);
+  assert.equal(alerts.every((row) => row.owner_id === OWNER), true);
+  assert.equal(alerts.every((row) => !row.delivered_at && !row.dismissed_at), true, "cron never delivers implicitly");
+  assert.match(String(alerts[0].payload_json), /exited with code/);
+  assert.equal(
+    db.deliveries.filter((row) => row.kind === "alert").length,
+    0,
+    "the failed-job alert lives in the pending queue, not the briefing log",
+  );
+
+  // The queue id matches the dismiss route-id charset, so the alert is addressable.
+  assert.match(String(alerts[0].alert_id), /^[A-Za-z0-9_-]+$/);
+  const dismissed = await handleJarvisRequest(
+    jsonRequest(`/api/jarvis/alerts/${encodeURIComponent(String(alerts[0].alert_id))}/dismiss`, {}),
+    `/api/jarvis/alerts/${encodeURIComponent(String(alerts[0].alert_id))}/dismiss`,
+    envWith(db),
+    OWNER,
+  );
+  assert.equal(dismissed?.status, 200);
 });
 
 test("runJarvisScheduled prunes deliveries older than the retention window", async () => {
