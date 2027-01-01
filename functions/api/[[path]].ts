@@ -22,6 +22,7 @@ import { handleTerminalJobRequest } from "./terminalJobs.ts";
 import { handleGithubOAuthRequest } from "./githubOAuth.ts";
 import { handleCapabilityRequest } from "./capabilitiesWithCatalog.ts";
 import { handleInternalSkillBridgeRequest, type InternalSkillHttpEnv } from "./internalSkills/http.ts";
+import { handleJarvisRequest, runJarvisScheduled, type JarvisEnv } from "./jarvisState.ts";
 import { buildGeminiTranscriptionInstruction, buildTranscriptionPrompt } from "./transcriptionPrompt.ts";
 import { GROQ_CHAT_FALLBACK_MODELS, GROQ_CHAT_ROUTER } from "./chatModels.ts";
 import { formatTemporalContextForPrompt } from "./temporalContext.ts";
@@ -1237,6 +1238,13 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
     );
   }
 
+  // Jarvis all-in-one (Phase 1): owner-scoped mode state, briefing and the
+  // single orchestrated answer router. Runs only after the owner token check.
+  if (pathname === "/api/jarvis" || pathname.startsWith("/api/jarvis/")) {
+    const jarvisResponse = await handleJarvisRequest(request, pathname, env as unknown as JarvisEnv, verifiedOwnerId ?? "", fetch);
+    if (jarvisResponse) return jarvisResponse;
+  }
+
   if (pathname.startsWith("/api/github/oauth/")) {
     return handleGithubOAuthRequest(request, pathname, env, verifiedOwnerId ?? "");
   }
@@ -1593,5 +1601,15 @@ export default {
       return assets.fetch(request);
     }
     return new Response("Not Found", { status: 404 });
+  },
+
+  // Jarvis proactive briefings and alerts. Triggered by `crons` in
+  // wrangler.json; owners in `off` or `quiet` mode are never delivered to.
+  async scheduled(
+    _event: ScheduledController,
+    env: Env,
+    ctx: { waitUntil: (promise: Promise<unknown>) => void },
+  ): Promise<void> {
+    ctx.waitUntil(runJarvisScheduled(env as unknown as JarvisEnv));
   },
 };
