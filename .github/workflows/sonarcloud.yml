@@ -91,10 +91,13 @@ jobs:
           functions/api/capabilities.test.ts
           functions/api/capabilityCatalog.test.ts
           functions/api/internalSkills.test.ts
+          functions/api/jarvisState.test.ts
           &&
           node --experimental-strip-types scripts/chat-provider-coverage.test.ts
           &&
           pnpm --filter @workspace/mobile test
+          &&
+          pnpm --filter @workspace/mobile exec jest --config jest.config.js --runInBand
           '
 
       - name: Verify LCOV contains real execution coverage for protected Worker routes

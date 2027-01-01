@@ -17,6 +17,9 @@
   "compatibility_flags": [
     "nodejs_compat"
   ],
+  "crons": [
+    "17 */6 * * *"
+  ],
   "ai": {
     "binding": "AI"
   },
