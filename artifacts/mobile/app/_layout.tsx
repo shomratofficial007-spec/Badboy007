@@ -91,6 +91,7 @@ function RootLayoutNav() {
       <Stack screenOptions={{ headerShown: false, headerBackTitle: 'Back' }}>
         <Stack.Screen name="owner-login" options={{ headerShown: false, title: 'Owner Login' }} />
         <Stack.Screen name="jarvis" options={{ headerShown: false }} />
+        <Stack.Screen name="jarvis-mode" options={{ headerShown: false, title: 'Jarvis Mode' }} />
         <Stack.Screen name="voice" options={{ headerShown: false, title: 'Badboy Voice' }} />
         <Stack.Screen name="developer-chat" options={{ headerShown: false, title: 'Developer Chat' }} />
         <Stack.Screen name="(tabs)" options={{ headerShown: false, title: 'Badboy AI' }} />

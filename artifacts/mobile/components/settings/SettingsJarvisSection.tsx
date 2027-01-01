@@ -23,6 +23,8 @@ type Props = {
   recordSettingsSection: (key: string) => (event: any) => void;
   onStartBubble: () => void;
   onStopBubble: () => void;
+  /** Optional Phase 1 entry point to the Jarvis Mode panel (additive). */
+  onOpenJarvisMode?: () => void;
   onConfigureScreenAwareness: () => void;
   onGrantOverlayPermission: () => void;
   onScreenContextAutoSendChange: (value: boolean) => void;
@@ -48,6 +50,7 @@ export function SettingsJarvisSection({
   recordSettingsSection,
   onStartBubble,
   onStopBubble,
+  onOpenJarvisMode,
   onConfigureScreenAwareness,
   onGrantOverlayPermission,
   onScreenContextAutoSendChange,
@@ -86,6 +89,16 @@ export function SettingsJarvisSection({
           <Feather name="x-circle" size={14} color={colors.secondaryForeground} /><Text style={{ color: colors.secondaryForeground, fontWeight: '700' }}>Stop Bubble</Text>
         </Pressable>
       </View>
+      {onOpenJarvisMode ? (
+        <>
+          <Pressable accessibilityRole="button" accessibilityLabel="Open Jarvis Mode" onPress={onOpenJarvisMode} style={[styles.secondaryButton, { backgroundColor: colors.secondary, marginTop: 8 }]}>
+            <Feather name="zap" size={14} color={colors.secondaryForeground} /><Text style={{ color: colors.secondaryForeground, fontWeight: '700' }}>Open Jarvis Mode</Text>
+          </Pressable>
+          <Text style={[styles.smallNote, { color: colors.mutedForeground }]}>
+            Jarvis Mode: on/off ও quiet toggle, ambient/listening/working/result/error phase, orchestrated answer router, briefing ও commitments।
+          </Text>
+        </>
+      ) : null}
       <View style={[styles.rule, { backgroundColor: colors.border }]} />
       <Text style={[styles.label, { color: colors.foreground }]}>Screen Awareness · {screenAwarenessEnabled ? 'Enabled' : 'Not enabled'}</Text>
       <Text style={[styles.smallNote, { color: colors.mutedForeground }]}>এই permission শুধু দৃশ্যমান UI text পড়তে ব্যবহৃত হয়। Password ও editable field বাদ দেওয়া হয়; email/phone pattern mask হয়। কোনো click, typing, screenshot বা video recording নেই। Monitoring শুধু তুমি Start করলে, set করা সময় শেষ হলেই auto বন্ধ। Android Accessibility settings-এ গিয়ে “Badboy Screen Reader” নিজে enable করতে হবে।</Text>
