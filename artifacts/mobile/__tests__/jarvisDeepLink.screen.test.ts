@@ -43,6 +43,14 @@ test('jarvis preserves single provenance when forwarding screen context', async 
   });
 });
 
+test('jarvis bubble mic deep link forwards action=listen to chat', async () => {
+  routeParams = { action: 'listen' };
+  assert.deepEqual(await renderJarvis(), {
+    pathname: '/(tabs)',
+    params: { action: 'listen' },
+  });
+});
+
 test('jarvis forwards invalid provenance absent so the consumer fails loud', async () => {
   routeParams = { screen_context: 'some text', screen_context_type: 'bogus' };
   assert.deepEqual(await renderJarvis(), {

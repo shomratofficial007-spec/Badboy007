@@ -1,5 +1,6 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import React from 'react';
+import { AppState } from 'react-native';
 
 import JarvisAlertBanner from '@/components/JarvisAlertBanner';
 import { requestOwnerJson } from '@/lib/assistant/ownerJsonRequest';
@@ -49,6 +50,9 @@ describe('JarvisAlertBanner', () => {
   beforeEach(() => {
     mockPush.mockClear();
     mockedRequest.mockClear();
+    (AppState.addEventListener as unknown as jest.Mock).mockImplementation(() => ({
+      remove: jest.fn(),
+    }));
   });
 
   it('shows a due proactive alert over the current screen and dismisses it on the Worker', async () => {
@@ -79,6 +83,37 @@ describe('JarvisAlertBanner', () => {
 
     await fireEvent.press(screen.getByLabelText('Open Jarvis alerts'));
     expect(mockPush).toHaveBeenCalledWith('/jarvis-mode');
+  });
+
+  it('fetches pending alerts again when the app returns to the foreground (resume fetch)', async () => {
+    let pendingCalls = 0;
+    respondWith({
+      'GET /jarvis/state': { mode: 'ambient', updatedAt: null },
+      'GET /jarvis/alerts/pending': () => {
+        pendingCalls += 1;
+        return pendingCalls === 1
+          ? { alerts: [], deliveredNow: 0, scheduled: 0 }
+          : { alerts: [DUE_ALERT], deliveredNow: 1, scheduled: 0 };
+      },
+    });
+    const listeners: Array<(state: string) => void> = [];
+    (AppState.addEventListener as unknown as jest.Mock).mockImplementationOnce(((
+      _event: string,
+      handler: (state: string) => void,
+    ) => {
+      listeners.push(handler);
+      return { remove: jest.fn() };
+    }) as never);
+
+    await render(<JarvisAlertBanner />);
+    await waitFor(() => expect(pendingCalls).toBe(1));
+    expect(screen.queryByLabelText('Open Jarvis alerts')).toBeNull();
+
+    await act(async () => {
+      listeners.forEach((listener) => listener('active'));
+    });
+    await waitFor(() => expect(screen.getByText('Sponsor reply due')).toBeOnTheScreen());
+    expect(pendingCalls).toBeGreaterThanOrEqual(2);
   });
 
   it('stays silent and never consumes the queue while Jarvis is off or quiet', async () => {

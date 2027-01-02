@@ -4,9 +4,23 @@ import React from 'react';
 import JarvisModeScreen from '@/app/jarvis-mode';
 import { requestOwnerJson } from '@/lib/assistant/ownerJsonRequest';
 
+let mockRouteParams: Record<string, string | string[]> = {};
+const mockSpeak = jest.fn(() => true);
+let mockAssistantSettings: Record<string, unknown> = {};
+
+jest.mock('@/context/AssistantContext', () => ({
+  useAssistant: () => ({ settings: mockAssistantSettings }),
+}));
+jest.mock('@/lib/assistant/voice', () => ({
+  dictateOnce: jest.fn(() => () => {}),
+  getVoiceErrorMessage: jest.fn(() => ''),
+  speak: (...args: unknown[]) => mockSpeak(...args),
+  stopSpeaking: jest.fn(),
+}));
 jest.mock('@expo/vector-icons', () => ({ Feather: () => null }));
 jest.mock('expo-router', () => ({
   useRouter: () => ({ canGoBack: () => true, back: jest.fn(), replace: jest.fn() }),
+  useLocalSearchParams: () => mockRouteParams,
 }));
 jest.mock('react-native-safe-area-context', () => {
   const { View } = jest.requireActual('react-native');
@@ -60,6 +74,94 @@ function callsTo(path: string, method: string): Array<Record<string, unknown>> {
 }
 
 describe('JarvisModeScreen', () => {
+  beforeEach(() => {
+    mockRouteParams = {};
+    mockSpeak.mockClear();
+    mockAssistantSettings = {
+      voiceProcessingConsent: false,
+      voiceInputEnabled: true,
+      voiceOutputEnabled: true,
+      jarvisSpeakAlerts: false,
+      jarvisVoiceLanguage: 'auto',
+      voiceLanguage: 'bn-BD',
+      voiceIdentifier: 'edge:bn-BD-NabanitaNeural',
+    };
+  });
+
+  it('opens the notification-tapped alert in context from the alertId param', async () => {
+    mockRouteParams = { alertId: 'a1' };
+    respondWith({
+      'GET /jarvis/state': { mode: 'ambient', updatedAt: null },
+      'GET /jarvis/briefing': EMPTY_BRIEFING,
+      'GET /jarvis/alerts/pending': {
+        alerts: [{
+          id: 'a1',
+          kind: 'reminder',
+          payload: { title: 'পানি খাও', body: 'এক গ্লাস পানি' },
+          createdAt: '2026-12-31T10:00:00.000Z',
+          notBefore: null,
+        }],
+        deliveredNow: 1,
+      },
+    });
+
+    await render(<JarvisModeScreen />);
+    await waitFor(() => expect(screen.getByLabelText('Focused Jarvis alert')).toBeOnTheScreen());
+    expect(screen.getByText(/Notification alert · Reminder/)).toBeOnTheScreen();
+  });
+
+  it('speaks newly delivered alerts once only in ambient mode with speakAlerts on', async () => {
+    mockAssistantSettings = {
+      ...mockAssistantSettings,
+      jarvisSpeakAlerts: true,
+    };
+    const due = {
+      id: 'a1',
+      kind: 'reminder',
+      payload: { title: 'পানি খাও', body: 'এক গ্লাস পানি' },
+      createdAt: '2026-12-31T10:00:00.000Z',
+      notBefore: null,
+    };
+    respondWith({
+      'GET /jarvis/state': { mode: 'ambient', updatedAt: null },
+      'GET /jarvis/briefing': EMPTY_BRIEFING,
+      'GET /jarvis/alerts/pending': { alerts: [due], deliveredNow: 1 },
+    });
+
+    await render(<JarvisModeScreen />);
+    await waitFor(() => expect(mockSpeak).toHaveBeenCalledTimes(1));
+    expect(mockSpeak.mock.calls[0][0]).toContain('পানি খাও');
+    // Refreshing returns the same delivered alert id: it must not be spoken twice.
+    await fireEvent.press(screen.getByLabelText('Refresh Jarvis briefing'));
+    await waitFor(() => expect(mockedRequest).toHaveBeenCalledWith('/jarvis/alerts/pending', 'GET'));
+    expect(mockSpeak).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not speak alerts when the mode is quiet', async () => {
+    mockAssistantSettings = {
+      ...mockAssistantSettings,
+      jarvisSpeakAlerts: true,
+    };
+    respondWith({
+      'GET /jarvis/state': { mode: 'quiet', updatedAt: null },
+      'GET /jarvis/briefing': { ...EMPTY_BRIEFING, mode: 'quiet' },
+      'GET /jarvis/alerts/pending': {
+        alerts: [{
+          id: 'a1',
+          kind: 'reminder',
+          payload: { title: 'পানি খাও' },
+          createdAt: '2026-12-31T10:00:00.000Z',
+          notBefore: null,
+        }],
+        deliveredNow: 1,
+      },
+    });
+
+    await render(<JarvisModeScreen />);
+    await waitFor(() => expect(mockedRequest).toHaveBeenCalledWith('/jarvis/alerts/pending', 'GET'));
+    expect(mockSpeak).not.toHaveBeenCalled();
+  });
+
   it('loads the mode and briefing and marks unread briefings as read', async () => {
     const briefing = {
       ...EMPTY_BRIEFING,

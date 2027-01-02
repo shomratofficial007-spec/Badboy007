@@ -236,6 +236,8 @@ jest.mock('@/lib/assistant/wakeWord', () => ({
   getOfflineWakeWordStatus: jest.fn(async () => ({ listening: false })),
   startOfflineWakeWord: jest.fn(async () => ({ state: 'listening' })),
   stopOfflineWakeWord: jest.fn(async () => {}),
+  setWakeWordBargeInEnabled: jest.fn(),
+  setWakeWordPlaybackActive: jest.fn(),
   subscribeToWakeWord: jest.fn((listener: () => void) => {
     mockWakeWordHandler = listener;
     return { remove: jest.fn() };
@@ -402,6 +404,76 @@ describe('ChatScreen UI', () => {
       } as never);
       mockAudioRecorder.isRecording = false;
       mockAudioRecorder.uri = null;
+    }
+  }, 15_000);
+
+  it('bubble deep link action=listen stops playback and starts listening', async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = 'android';
+    try {
+      mockRouteParams = { action: 'listen' };
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(true);
+      jest.mocked(shouldContinueVoiceSession).mockReturnValue(true);
+      jest.mocked(shouldUseNativeAndroidDictation).mockReturnValue(false);
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockResolvedValue({ granted: true } as never);
+      jest.mocked(stopSpeaking).mockClear();
+      mockRouter.replace.mockClear();
+      mockAudioRecorder.record.mockClear();
+
+      await render(
+        <AssistantMockProvider
+          initialSettings={{
+            voiceProcessingConsent: true,
+            voiceInputEnabled: true,
+            voiceOutputEnabled: true,
+          }}
+        >
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+
+      await waitFor(() => expect(stopSpeaking).toHaveBeenCalled());
+      await waitFor(() =>
+        expect(screen.getByLabelText('লাইভ ভয়েস কথোপকথন বন্ধ করুন')).toBeOnTheScreen(),
+      );
+      expect(mockAudioRecorder.record).toHaveBeenCalled();
+      expect(mockRouter.replace).toHaveBeenCalledWith('/(tabs)');
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(false);
+      jest.mocked(shouldContinueVoiceSession).mockReturnValue(false);
+      jest.mocked(shouldUseNativeAndroidDictation).mockReturnValue(false);
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockResolvedValue({ granted: false } as never);
+      mockAudioRecorder.isRecording = false;
+      mockAudioRecorder.uri = null;
+    }
+  }, 15_000);
+
+  it('typed chat in main chat tries the Jarvis router first and shows its reply', async () => {
+    const { jarvisClient } = require('@/lib/assistant/jarvisMode') as typeof import('@/lib/assistant/jarvisMode');
+    const askSpy = jest.spyOn(jarvisClient, 'ask').mockResolvedValue({
+      status: 'completed',
+      reply: 'রাউটার উত্তর',
+      skillId: 'web_information',
+      skillName: 'Web & Information Gathering',
+    });
+    try {
+      await render(
+        <AssistantMockProvider
+          initialSettings={{ voiceProcessingConsent: false, voiceInputEnabled: true, onlineAI: true }}
+        >
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+      const input = screen.getByPlaceholderText(/Message Badboy|Badboy/);
+      await fireEvent.changeText(input, 'search the web for news');
+      // The composer send button uses the send label.
+      const send = screen.getAllByLabelText(/Send|পাঠান/)[0];
+      await fireEvent.press(send);
+      await waitFor(() => expect(screen.getByText('রাউটার উত্তর')).toBeOnTheScreen());
+      expect(askSpy).toHaveBeenCalledWith('search the web for news');
+    } finally {
+      askSpy.mockRestore();
     }
   }, 15_000);
 
