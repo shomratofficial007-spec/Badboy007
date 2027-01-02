@@ -34,14 +34,17 @@ import {
 } from '@/lib/assistant/jarvisMode';
 import { registerJarvisPushAfterPermission } from '@/lib/assistant/jarvisPushRegistration';
 import { useAssistant } from '@/context/AssistantContext';
-import { dictateOnce, getVoiceErrorMessage, speak, stopSpeaking } from '@/lib/assistant/voice';
+import { dictateOnce, getVoiceErrorMessage, stopSpeaking } from '@/lib/assistant/voice';
 import {
-  decideProactiveSpeech,
+  deliverJarvisPendingAlerts,
+  fetchPendingJarvisAlerts,
+  setJarvisUserSpeaking,
+} from '@/lib/assistant/jarvisAlertDelivery';
+import {
   findFocusedJarvisAlert,
   parseAlertIdParam,
   resolveJarvisVoiceLocale,
   submitVoiceTranscriptUnified,
-  summarizeAlertsForSpeech,
 } from '@/lib/assistant/jarvisVoicePhase3';
 
 const COLORS = {
@@ -112,7 +115,6 @@ export default function JarvisModeScreen() {
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const stopDictationRef = useRef<(() => void) | null>(null);
-  const spokenAlertIdsRef = useRef<Set<string>>(new Set());
   const alertModeRef = useRef<JarvisMode>('off');
   const [talking, setTalking] = useState(false);
   const [state, setState] = useState<JarvisState>({ mode: 'off', updatedAt: null });
@@ -166,29 +168,16 @@ export default function JarvisModeScreen() {
     }
     // Supplementary sections: a failure here never blanks the panel.
     try {
-      const delivered = await jarvisClient.listPendingAlerts();
+      // Shared single-flight fetch + delivery module: the in-app banner and
+      // this screen coordinate dedupe, alert-id tracking and speech gating.
+      const delivered = await fetchPendingJarvisAlerts();
       setAlerts(delivered);
       setAlertsError(null);
-      // Phase 3 proactive speech: speak each newly delivered alert once,
-      // only in ambient mode with the setting on (quiet/off/recording skip
-      // via decideProactiveSpeech). Mode comes from the server state above.
-      const current = settingsRef.current;
-      if (current.voiceOutputEnabled && delivered.length > 0) {
-        const fresh = delivered.filter((alert) => !spokenAlertIdsRef.current.has(alert.id));
-        const decision = decideProactiveSpeech({
-          mode: alertModeRef.current,
-          speakAlertsEnabled: current.jarvisSpeakAlerts === true,
-          userSpeaking: false,
-        });
-        if (decision.speak && fresh.length > 0) {
-          fresh.forEach((alert) => spokenAlertIdsRef.current.add(alert.id));
-          const text = summarizeAlertsForSpeech(fresh);
-          if (text) {
-            const locale = resolveJarvisVoiceLocale(current.jarvisVoiceLanguage, current.voiceLanguage).ttsLocale;
-            speak(text, locale, {}, current.voiceIdentifier ?? undefined);
-          }
-        }
-      }
+      deliverJarvisPendingAlerts({
+        alerts: delivered,
+        mode: alertModeRef.current,
+        settings: settingsRef.current,
+      });
     } catch (cause) {
       setAlertsError(errorText(cause, 'Proactive alerts could not be loaded.'));
     }
@@ -341,7 +330,13 @@ export default function JarvisModeScreen() {
     });
   }, [talking, router]);
 
+  useEffect(() => {
+    // Proactive alert speech skips while the user is dictating here.
+    setJarvisUserSpeaking('jarvis-mode', talking);
+  }, [talking]);
+
   useEffect(() => () => {
+    setJarvisUserSpeaking('jarvis-mode', false);
     stopDictationRef.current?.();
     stopDictationRef.current = null;
   }, []);

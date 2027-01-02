@@ -6,10 +6,12 @@ import {
   decideBargeIn,
   decideProactiveSpeech,
   findFocusedJarvisAlert,
+  hasRealSpeechOnset,
   jarvisListenDeepLink,
   parseAlertIdParam,
   parseJarvisBubbleAction,
   parseJarvisVoiceLanguagePreference,
+  parsePronunciationDictionaryJson,
   resolveJarvisVoiceLocale,
   shouldKeepForegroundListeningLoop,
   submitVoiceTranscriptUnified,
@@ -169,6 +171,10 @@ test('ambient + setting on speaks; quiet/off/setting-off/busy skip', () => {
     decideProactiveSpeech({ mode: 'ambient', speakAlertsEnabled: true, userSpeaking: true }),
     { speak: false, reason: 'busy' },
   );
+  // Spec gate: every mode except off/quiet may speak when not busy.
+  for (const mode of ['listening', 'working', 'alert'] as const) {
+    assert.equal(decideProactiveSpeech({ mode, speakAlertsEnabled: true }).speak, true, mode);
+  }
 });
 
 test('alert speech summary is one short capped line', () => {
@@ -179,6 +185,37 @@ test('alert speech summary is one short capped line', () => {
 });
 
 /* ------------------------------------------ foreground listening loop */
+
+test('real speech onset requires measured mic/VAD/native signal — never hardcoded true', () => {
+  assert.equal(hasRealSpeechOnset({ nowMs: 10_000 }), false);
+  assert.equal(
+    hasRealSpeechOnset({ nowMs: 10_000, wakeEventOnset: false, wakeEnergyDb: -70 }),
+    false,
+  );
+  assert.equal(hasRealSpeechOnset({ nowMs: 10_000, wakeEventOnset: true }), true);
+  assert.equal(hasRealSpeechOnset({ nowMs: 10_000, wakeEnergyDb: -40 }), true);
+  assert.equal(hasRealSpeechOnset({ nowMs: 10_000, speechDetected: true }), true);
+  assert.equal(hasRealSpeechOnset({ nowMs: 10_000, meteringActive: true }), true);
+  assert.equal(
+    hasRealSpeechOnset({ nowMs: 10_000, lastVoiceActivityAtMs: 9_500 }),
+    true,
+  );
+  assert.equal(
+    hasRealSpeechOnset({ nowMs: 10_000, lastVoiceActivityAtMs: 1_000 }),
+    false,
+  );
+});
+
+test('pronunciation dictionary JSON parser accepts string maps and rejects malformed input', () => {
+  assert.deepEqual(parsePronunciationDictionaryJson(''), { ok: true, dictionary: {} });
+  assert.deepEqual(
+    parsePronunciationDictionaryJson('{"Badboy":"ব্যাডবয়","hello":"হ্যালো"}'),
+    { ok: true, dictionary: { Badboy: 'ব্যাডবয়', hello: 'হ্যালো' } },
+  );
+  assert.equal(parsePronunciationDictionaryJson('{bad').ok, false);
+  assert.equal(parsePronunciationDictionaryJson('["Badboy"]').ok, false);
+  assert.equal(parsePronunciationDictionaryJson('{"Badboy": 5}').ok, false);
+});
 
 test('foreground loop only while listening mode and the setting is on', () => {
   assert.equal(shouldKeepForegroundListeningLoop({ foregroundListeningEnabled: true, mode: 'listening' }), true);

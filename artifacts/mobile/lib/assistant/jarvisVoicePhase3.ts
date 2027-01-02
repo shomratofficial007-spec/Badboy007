@@ -26,6 +26,49 @@ import {
 
 export const BARGE_IN_MIN_CONFIDENCE = 0.6;
 export const BARGE_IN_COOLDOWN_MS = 1500;
+export const SPEECH_ONSET_MIN_ENERGY_DB = -50;
+export const SPEECH_ONSET_RECENT_ACTIVITY_MS = 1500;
+
+export interface SpeechOnsetInput {
+  /** Native detector's measured onset flag (from mic energy/voice-band gates). */
+  wakeEventOnset?: boolean | null;
+  /** Native measured energy (dB) for this detection. */
+  wakeEnergyDb?: number | null;
+  /** JS VAD confirmed speech during the active capture. */
+  speechDetected?: boolean;
+  /** Timestamp of the last JS-confirmed voice activity frame. */
+  lastVoiceActivityAtMs?: number | null;
+  /** Whether the current recorder meter sample is above the VAD threshold. */
+  meteringActive?: boolean;
+  nowMs: number;
+}
+
+/**
+ * Real speech onset from actual mic/pipeline state (native energy gate, JS
+ * VAD window, recorder metering) — never a hardcoded `true`. Without any
+ * measured signal, barge-in must stay suppressed by `decideBargeIn`.
+ */
+export function hasRealSpeechOnset(input: SpeechOnsetInput): boolean {
+  if (input.speechDetected === true) return true;
+  if (input.meteringActive === true) return true;
+  if (
+    typeof input.lastVoiceActivityAtMs === 'number' &&
+    Number.isFinite(input.lastVoiceActivityAtMs) &&
+    input.lastVoiceActivityAtMs > 0 &&
+    input.nowMs - input.lastVoiceActivityAtMs <= SPEECH_ONSET_RECENT_ACTIVITY_MS
+  ) {
+    return true;
+  }
+  if (input.wakeEventOnset === true) return true;
+  if (
+    typeof input.wakeEnergyDb === 'number' &&
+    Number.isFinite(input.wakeEnergyDb) &&
+    input.wakeEnergyDb >= SPEECH_ONSET_MIN_ENERGY_DB
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export interface BargeInInput {
   /** User setting; undefined means the Phase 3 default (ON). */
@@ -135,6 +178,9 @@ export const JARVIS_CODE_SWITCH_INSTRUCTION =
 /** Owner-editable pronunciation map: spoken/typed word → preferred written form for TTS display dictation. */
 export type PronunciationDictionary = Record<string, string>;
 
+export const PRONUNCIATION_DICTIONARY_MAX_ENTRIES = 100;
+export const PRONUNCIATION_DICTIONARY_MAX_CHARS = 120;
+
 export function applyPronunciationDictionary(text: string, dictionary: PronunciationDictionary): string {
   let result = text;
   for (const [from, to] of Object.entries(dictionary)) {
@@ -143,6 +189,43 @@ export function applyPronunciationDictionary(text: string, dictionary: Pronuncia
     result = result.split(key).join(to.trim());
   }
   return result;
+}
+
+export type PronunciationDictionaryParseResult =
+  | { ok: true; dictionary: PronunciationDictionary }
+  | { ok: false; error: string };
+
+/**
+ * Parse the Settings text box's minimal JSON map (`{"Badboy":"ব্যাডবয়"}`).
+ * Only string → string entries survive; blanks are skipped and values are
+ * bounded so a pasted document cannot bloat persisted settings.
+ */
+export function parsePronunciationDictionaryJson(raw: string): PronunciationDictionaryParseResult {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, dictionary: {} };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return { ok: false, error: 'উচ্চারণ অভিধান বৈধ JSON হতে হবে, যেমন {"Badboy":"ব্যাডবয়"}।' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: 'উচ্চারণ অভিধান একটি JSON object ({ "শব্দ": "উচ্চারণ" }) হতে হবে।' };
+  }
+  const dictionary: PronunciationDictionary = {};
+  let count = 0;
+  for (const [rawKey, rawValue] of Object.entries(parsed as Record<string, unknown>)) {
+    if (count >= PRONUNCIATION_DICTIONARY_MAX_ENTRIES) break;
+    if (typeof rawValue !== 'string') {
+      return { ok: false, error: 'প্রতিটি উচ্চারণ মান অবশ্যই string হতে হবে।' };
+    }
+    const key = rawKey.trim().slice(0, PRONUNCIATION_DICTIONARY_MAX_CHARS);
+    const value = rawValue.trim().slice(0, PRONUNCIATION_DICTIONARY_MAX_CHARS);
+    if (!key || !value) continue;
+    dictionary[key] = value;
+    count += 1;
+  }
+  return { ok: true, dictionary };
 }
 
 /* ------------------------------------------------- proactive speech gate */
@@ -161,15 +244,14 @@ export type ProactiveSpeechDecision =
   | { speak: false; reason: 'setting-off' | 'mode-off' | 'quiet' | 'busy' };
 
 /**
- * Speak a delivered alert only in ambient mode with the setting on, and
- * never over the user's own speech or a recording/meeting. Quiet and off
- * modes never speak.
+ * Speak a delivered alert in every non-quiet/non-off Jarvis mode when the
+ * setting is on, and never over the user's own speech or a recording/
+ * meeting. Quiet and off modes never speak.
  */
 export function decideProactiveSpeech(input: ProactiveSpeechInput): ProactiveSpeechDecision {
   if (!input.speakAlertsEnabled) return { speak: false, reason: 'setting-off' };
   if (input.mode === 'off') return { speak: false, reason: 'mode-off' };
   if (input.mode === 'quiet') return { speak: false, reason: 'quiet' };
-  if (input.mode !== 'ambient') return { speak: false, reason: 'mode-off' };
   if (input.recordingOrMeeting || input.userSpeaking) return { speak: false, reason: 'busy' };
   return { speak: true, reason: 'ambient-alert' };
 }

@@ -3,7 +3,12 @@ import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { AppState, Pressable, Text, View } from 'react-native';
 
+import { useAssistant } from '@/context/AssistantContext';
 import { useOwnerAuth } from '@/context/OwnerAuthContext';
+import {
+  deliverJarvisPendingAlerts,
+  fetchPendingJarvisAlerts,
+} from '@/lib/assistant/jarvisAlertDelivery';
 import { clearJarvisLocalNotification, showLocalJarvisAlert } from '@/lib/assistant/jarvisNotifications';
 import {
   jarvisAlertKindLabel,
@@ -29,6 +34,7 @@ const POLL_MS = 60_000;
  */
 export default function JarvisAlertBanner() {
   const { ready, authenticated } = useOwnerAuth();
+  const { settings } = useAssistant();
   const router = useRouter();
   const [alert, setAlert] = useState<JarvisPendingAlert | null>(null);
 
@@ -44,9 +50,18 @@ export default function JarvisAlertBanner() {
           setAlert(null);
           return;
         }
-        const due = await jarvisClient.listPendingAlerts();
+        const due = await fetchPendingJarvisAlerts();
         if (cancelled) return;
         setAlert((current) => due[0] ?? current);
+        // Shared proactive speech gate: dedupes by alert id, respects the
+        // quiet/off/recording/user-speaking guards and the resolved Jarvis
+        // voice locale. The Jarvis Mode screen uses the same module, so an
+        // alert delivered while both screens are mounted is spoken once.
+        deliverJarvisPendingAlerts({
+          alerts: due,
+          mode: state.mode,
+          settings,
+        });
         // Local notification fallback only when the app is not in the
         // foreground; active sessions use the in-app banner instead.
         // Deduplicated by alert id and never prompts for permission here.
@@ -77,7 +92,17 @@ export default function JarvisAlertBanner() {
       subscription.remove();
       clearInterval(timer);
     };
-  }, [ready, authenticated]);
+  }, [
+    ready,
+    authenticated,
+    settings.voiceOutputEnabled,
+    settings.jarvisSpeakAlerts,
+    settings.jarvisVoiceLanguage,
+    settings.voiceLanguage,
+    settings.voiceIdentifier,
+    settings.jarvisRecordingMode,
+    settings.pronunciationDictionary,
+  ]);
 
   const onDismiss = useCallback(() => {
     if (!alert) return;

@@ -267,13 +267,40 @@ export function parseJarvisAnswer(value: unknown): JarvisAnswer {
 
 /* ---------------------------------------------------------------- client */
 
+type JarvisStateListener = (state: JarvisState) => void;
+const jarvisStateListeners = new Set<JarvisStateListener>();
+
+/** Subscribe to owner-fetched / mode-changed Jarvis state (in-process). */
+export function subscribeJarvisState(listener: JarvisStateListener): { remove(): void } {
+  jarvisStateListeners.add(listener);
+  return {
+    remove: () => {
+      jarvisStateListeners.delete(listener);
+    },
+  };
+}
+
+function publishJarvisState(state: JarvisState): void {
+  for (const listener of [...jarvisStateListeners]) {
+    try {
+      listener(state);
+    } catch {
+      // A listener must never break state fetching or mode switching.
+    }
+  }
+}
+
 export function createJarvisClient(request: Requester = requestOwnerJson as unknown as Requester) {
   return {
     async getState(): Promise<JarvisState> {
-      return parseJarvisState(await request<unknown>('/jarvis/state', 'GET'));
+      const state = parseJarvisState(await request<unknown>('/jarvis/state', 'GET'));
+      publishJarvisState(state);
+      return state;
     },
     async setMode(mode: JarvisMode): Promise<JarvisState> {
-      return parseJarvisState(await request<unknown>('/jarvis/state', 'POST', { mode }));
+      const state = parseJarvisState(await request<unknown>('/jarvis/state', 'POST', { mode }));
+      publishJarvisState(state);
+      return state;
     },
     async getBriefing(): Promise<JarvisBriefing> {
       return parseJarvisBriefing(await request<unknown>('/jarvis/briefing', 'GET'));
