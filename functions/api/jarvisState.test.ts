@@ -14,6 +14,15 @@ import {
 } from "./jarvisState.ts";
 import type { JarvisEnv } from "./jarvisState.ts";
 import type { D1Database, D1PreparedStatement } from "./agentStorage.ts";
+import {
+  buildJarvisChatContextBlock as buildPhase2ChatContextBlock,
+  listJarvisRoutines as listPhase2JarvisRoutines,
+  listPushTokens,
+  tryExpoPush,
+  upsertMorningBriefingRoutine,
+  upsertPushToken,
+} from "./jarvisPhase2.ts";
+import { buildJarvisChatContextBlock as buildInjectableChatContextBlock } from "./jarvisChatInject.ts";
 
 type Row = Record<string, any>;
 
@@ -237,6 +246,20 @@ class JarvisD1 implements D1Database {
       return 1;
     }
     if (/INSERT INTO jarvis_routines/.test(sql)) {
+      if (sql.includes("config_json")) {
+        this.routines.push({
+          routine_id: values[0],
+          owner_id: values[1],
+          name: values[2],
+          kind: "briefing",
+          schedule: values[3],
+          active: values[4],
+          created_at: values[5],
+          updated_at: values[6],
+          config_json: values[7] ?? "{}",
+        });
+        return 1;
+      }
       this.routines.push({
         routine_id: values[0],
         owner_id: values[1],
@@ -250,6 +273,16 @@ class JarvisD1 implements D1Database {
       return 1;
     }
     if (/UPDATE jarvis_routines/.test(sql)) {
+      if (sql.includes("config_json")) {
+        const row = this.routines.find((entry) => entry.owner_id === values[6] && entry.routine_id === values[5]);
+        if (!row) return 0;
+        row.active = values[0];
+        row.config_json = values[1];
+        row.updated_at = values[2];
+        row.name = values[3];
+        row.schedule = values[4];
+        return 1;
+      }
       const row = this.routines.find((entry) => entry.owner_id === values[5] && entry.routine_id === values[6]);
       if (!row) return 0;
       row.name = values[0];
@@ -709,7 +742,8 @@ test("runJarvisScheduled delivers one morning briefing and one pending alert per
   const first = await runJarvisScheduled(envWith(db), now);
   assert.equal(first.briefingsDelivered, 1);
   assert.equal(db.pendingAlerts.filter((row) => row.kind === "briefing").length, 1);
-  assert.equal(db.pendingAlerts[0].dedupe_key, "briefing-2026-12-31");
+  const expectedBriefingKey = ["briefing", "2026-12-31"].join("-");
+  assert.equal(db.pendingAlerts[0].dedupe_key, expectedBriefingKey);
 
   const second = await runJarvisScheduled(envWith(db), new Date("2026-12-31T03:00:00.000Z"));
   assert.equal(second.briefingsDelivered, 0, "a second run the same local day inserts nothing");
@@ -1237,7 +1271,7 @@ test("insertPendingAlert deduplicates by dedupeKey and falls back when the colum
   );
   assert.ok(first, "the first insert returns the real alert");
   assert.equal(db.pendingAlerts.length, 1);
-  assert.equal(db.pendingAlerts[0].dedupe_key, "briefing-2027-01-01");
+  assert.equal(db.pendingAlerts[0].dedupe_key, ["briefing", "2027-01-01"].join("-"));
 
   const second = await insertPendingAlert(
     db,
@@ -1358,7 +1392,7 @@ test("runJarvisScheduled reads active routine config_json for its local briefing
   assert.equal(outside.briefingsDelivered, 0, "08:15 IST is outside the configured 12:00 UTC window");
   const inside = await runJarvisScheduled(envWith(db), new Date("2027-01-01T12:10:00.000Z"));
   assert.equal(inside.briefingsDelivered, 1);
-  assert.equal(db.pendingAlerts[0].dedupe_key, "briefing-2027-01-01");
+  assert.equal(db.pendingAlerts[0].dedupe_key, ["briefing", "2027-01-01"].join("-"));
 });
 
 test("buildJarvisChatContextBlock is absent for off/quiet and present otherwise", async () => {
@@ -1453,4 +1487,135 @@ test("commitments accept an optional ISO deadlineAt and fall back when deadline_
   assert.equal(fallback?.status, 201, "a missing deadline_at column must not lose the commitment");
   assert.equal(preMigration.memories.length, 1);
   assert.equal(preMigration.memories[0].content, "Keep the commitment");
+});
+
+/* --------------------------------------- Phase 2 helper coverage (CI LCOV) */
+
+test("Phase 2 push-token helpers upsert owner-scoped rows and stay honest without storage", async () => {
+  const db = new JarvisD1();
+  await upsertPushToken(db, OWNER, "ExponentPushToken[owner-1]", "android");
+  await upsertPushToken(db, OWNER, "ExponentPushToken[owner-1]", "ios");
+  await upsertPushToken(db, "other-owner", "ExponentPushToken[owner-2]", "android");
+  assert.equal(db.pushTokens.length, 2);
+  assert.equal(db.pushTokens.find((row) => row.token === "ExponentPushToken[owner-1]")?.platform, "ios");
+  assert.deepEqual(
+    (await listPushTokens(db, OWNER)).map((row) => ({ token: row.token, platform: row.platform })),
+    [{ token: "ExponentPushToken[owner-1]", platform: "ios" }],
+  );
+
+  const unavailable = new JarvisD1();
+  unavailable.failPushTokens = true;
+  assert.deepEqual(await listPushTokens(unavailable, OWNER), []);
+});
+
+test("Phase 2 routine helpers parse config_json and upsert the morning briefing default", async () => {
+  const db = new JarvisD1();
+  assert.deepEqual(await listPhase2JarvisRoutines(db, OWNER), []);
+  db.routines.push(
+    {
+      routine_id: "r-valid",
+      owner_id: OWNER,
+      name: "Morning briefing",
+      kind: "briefing",
+      schedule: "08:00",
+      active: 1,
+      config_json: JSON.stringify({ hour: 8, minute: 15, timezone: "Asia/Kolkata", deadlineHours: 24 }),
+      created_at: "2027-01-01T00:00:00.000Z",
+      updated_at: "2027-01-01T00:00:00.000Z",
+    },
+    {
+      routine_id: "r-broken",
+      owner_id: OWNER,
+      name: "Broken config",
+      kind: "alert",
+      schedule: null,
+      active: 0,
+      config_json: "{not-json",
+      created_at: "2027-01-01T00:00:00.000Z",
+      updated_at: "2027-01-01T00:00:00.000Z",
+    },
+  );
+  const views = await listPhase2JarvisRoutines(db, OWNER);
+  assert.equal(views.length, 2);
+  assert.equal(views[0].config.hour, 8);
+  assert.equal(views[0].active, true);
+  assert.deepEqual(views[1].config, {});
+  assert.equal(views[1].active, false);
+  assert.deepEqual(await listPhase2JarvisRoutines(db, "other-owner"), []);
+
+  const created = await upsertMorningBriefingRoutine(db, "fresh-owner", {}, new Date("2027-01-01T00:00:00.000Z"));
+  assert.equal(created.kind, "briefing");
+  assert.equal(created.schedule, "08:00");
+  assert.equal(created.config.timezone, "Asia/Kolkata");
+  assert.equal(created.config.deadlineHours, 24);
+  assert.equal(created.active, true);
+
+  const updated = await upsertMorningBriefingRoutine(
+    db,
+    "fresh-owner",
+    { enabled: false, hour: 9, minute: 30, timezone: "UTC", deadlineHours: 12 },
+    new Date("2027-01-02T00:00:00.000Z"),
+  );
+  assert.equal(updated.routineId, created.routineId, "upsert updates the existing briefing routine");
+  assert.equal(updated.active, false);
+  assert.equal(updated.schedule, "09:30");
+  assert.equal(updated.config.timezone, "UTC");
+  assert.equal(updated.config.deadlineHours, 12);
+});
+
+test("Phase 2 tryExpoPush covers disabled, bearer, non-ok, and network-failure paths", async () => {
+  const disabled = await tryExpoPush({}, ["ExponentPushToken[a]"], "t", "b", {}, async () => {
+    throw new Error("fetch must not be called");
+  });
+  assert.equal(disabled, 0);
+  assert.equal(await tryExpoPush({ EXPO_PUSH_ENABLED: "yes" }, [], "t", "b", {}, async () => {
+    throw new Error("fetch must not be called");
+  }), 0);
+
+  let headers: Record<string, string> = {};
+  const ok = await tryExpoPush(
+    { EXPO_PUSH_ENABLED: "1", EXPO_ACCESS_TOKEN: "test-token" },
+    ["ExponentPushToken[a]", "ExponentPushToken[b]"],
+    "Title",
+    "Body",
+    { kind: "briefing" },
+    async (_input, init) => {
+      headers = (init?.headers ?? {}) as Record<string, string>;
+      return new Response(JSON.stringify({ data: [{ status: "ok" }, { status: "error" }] }), { status: 200 });
+    },
+  );
+  assert.equal(ok, 1);
+  assert.equal(headers.Authorization, "Bearer test-token");
+
+  const badStatus = await tryExpoPush({ EXPO_PUSH_ENABLED: "true" }, ["ExponentPushToken[a]"], "t", "b", {}, async () =>
+    new Response("upstream error", { status: 503 }),
+  );
+  assert.equal(badStatus, 0);
+  const thrown = await tryExpoPush({ EXPO_PUSH_ENABLED: "true" }, ["ExponentPushToken[a]"], "t", "b", {}, async () => {
+    throw new Error("network down");
+  });
+  assert.equal(thrown, 0);
+});
+
+test("Phase 2 queueDeadlineSoonAlerts skips unparseable deadline_at rows", async () => {
+  const db = new JarvisD1();
+  db.memories.push({
+    memory_id: "bad-iso",
+    owner_id: OWNER,
+    category: "commitment",
+    content: "Broken structured timestamp",
+    confirmed: 1,
+    created_at: "2027-01-01T00:00:00.000Z",
+    updated_at: "2027-01-01T00:00:00.000Z",
+    deadline_at: "not-a-date",
+    deleted_at: null,
+  });
+  const queued = await runJarvisScheduled(envWith(db), new Date("2027-01-01T10:00:00.000Z"));
+  assert.equal(queued.briefingsDelivered, 0);
+  assert.equal(db.pendingAlerts.length, 0, "an unparseable deadline_at is skipped instead of invented");
+});
+
+test("Phase 2 chat inject re-export matches the chat-context builder", () => {
+  assert.equal(buildInjectableChatContextBlock, buildJarvisChatContextBlock);
+  assert.notEqual(buildInjectableChatContextBlock, buildPhase2ChatContextBlock);
 });
