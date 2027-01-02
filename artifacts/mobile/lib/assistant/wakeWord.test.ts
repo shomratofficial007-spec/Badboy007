@@ -29,6 +29,7 @@ let isOfflineWakeWordSupported: typeof import('./wakeWord').isOfflineWakeWordSup
 let startOfflineWakeWord: typeof import('./wakeWord').startOfflineWakeWord;
 let stopOfflineWakeWord: typeof import('./wakeWord').stopOfflineWakeWord;
 let setWakeWordPlaybackActive: typeof import('./wakeWord').setWakeWordPlaybackActive;
+let setWakeWordBargeInEnabled: typeof import('./wakeWord').setWakeWordBargeInEnabled;
 let subscribeToWakeWord: typeof import('./wakeWord').subscribeToWakeWord;
 let getPlatformOS: typeof import('./wakeWord').getPlatformOS;
 let requestWakeWordMicrophonePermission: typeof import('./wakeWord').requestWakeWordMicrophonePermission;
@@ -59,6 +60,7 @@ before(async () => {
   startOfflineWakeWord = wakeWord.startOfflineWakeWord;
   stopOfflineWakeWord = wakeWord.stopOfflineWakeWord;
   setWakeWordPlaybackActive = wakeWord.setWakeWordPlaybackActive;
+  setWakeWordBargeInEnabled = wakeWord.setWakeWordBargeInEnabled;
   subscribeToWakeWord = wakeWord.subscribeToWakeWord;
   getPlatformOS = wakeWord.getPlatformOS;
   requestWakeWordMicrophonePermission = wakeWord.requestWakeWordMicrophonePermission;
@@ -80,6 +82,7 @@ function harness(platformOS = 'android', available = true, microphoneGranted = t
     stop: async () => { calls.push({ method: 'stop' }); return stopped; },
     clearUserStoppedWake: async () => { calls.push({ method: 'clearUserStoppedWake' }); return listening; },
     setPlaybackActive: (active: boolean) => { calls.push({ method: 'setPlaybackActive', value: active }); },
+    setBargeInEnabled: (enabled: boolean) => { calls.push({ method: 'setBargeInEnabled', value: enabled }); },
   };
   const bridge = createWakeWordBridge({
     platformOS: () => platformOS,
@@ -361,4 +364,58 @@ test('playback activity is a safe no-op when the native wake module is unavailab
 test('production playback suppression export stays safe when the native module is absent', () => {
   assert.doesNotThrow(() => setWakeWordPlaybackActive(true));
   assert.doesNotThrow(() => setWakeWordPlaybackActive(false));
+});
+
+test('barge-in setting is forwarded to the native wake detector when supported', () => {
+  const { bridge, calls } = harness();
+  bridge.setWakeWordBargeInEnabled(true);
+  bridge.setWakeWordBargeInEnabled(false);
+  assert.deepEqual(
+    calls.filter((call) => call.method === 'setBargeInEnabled').map((call) => call.value),
+    [true, false],
+  );
+});
+
+test('barge-in setting is a safe no-op when the native wake module is unavailable, unsupported, legacy or fails', () => {
+  const ios = harness('ios');
+  ios.bridge.setWakeWordBargeInEnabled(true);
+  assert.equal(ios.calls.some((call) => call.method === 'setBargeInEnabled'), false);
+
+  const missing = harness('android', false);
+  assert.doesNotThrow(() => missing.bridge.setWakeWordBargeInEnabled(true));
+  assert.equal(missing.calls.some((call) => call.method === 'setBargeInEnabled'), false);
+
+  const unsupported = harness('android', true, true, true, false);
+  assert.doesNotThrow(() => unsupported.bridge.setWakeWordBargeInEnabled(true));
+  assert.equal(unsupported.calls.some((call) => call.method === 'setBargeInEnabled'), false);
+
+  const throwing = createWakeWordBridge({
+    platformOS: () => 'android',
+    loadNativeModule: () => ({
+      isSupported: () => true,
+      getStatus: async () => listening,
+      start: async () => listening,
+      stop: async () => stopped,
+      setBargeInEnabled: () => { throw new Error('native failure'); },
+    }),
+    createEmitter: () => ({ addListener: () => ({ remove: () => {} }) }),
+  });
+  assert.doesNotThrow(() => throwing.setWakeWordBargeInEnabled(true));
+
+  const legacy = createWakeWordBridge({
+    platformOS: () => 'android',
+    loadNativeModule: () => ({
+      isSupported: () => true,
+      getStatus: async () => listening,
+      start: async () => listening,
+      stop: async () => stopped,
+    }),
+    createEmitter: () => ({ addListener: () => ({ remove: () => {} }) }),
+  });
+  assert.doesNotThrow(() => legacy.setWakeWordBargeInEnabled(true));
+});
+
+test('production barge-in export stays safe when the native module is absent', () => {
+  assert.doesNotThrow(() => setWakeWordBargeInEnabled(true));
+  assert.doesNotThrow(() => setWakeWordBargeInEnabled(false));
 });
