@@ -2311,3 +2311,66 @@ test("agentic capability_run forwards Worker env and fetch so configured interna
     globalThis.fetch = originalFetch;
   }
 });
+
+function jarvisContextDb(mode: string): any {
+  const statement: any = {
+    bind(..._values: unknown[]) { return statement; },
+    async first<T>() {
+      return (/SELECT mode, updated_at FROM jarvis_state/.test(statement.sql)
+        ? { mode, updated_at: "2027-01-02T00:00:00.000Z" }
+        : null) as T | null;
+    },
+    async all() { return { success: true, results: [] }; },
+    async run() { return { success: true, meta: { changes: 0 } }; },
+  };
+  return {
+    prepare(sql: string) {
+      statement.sql = sql;
+      return statement;
+    },
+  };
+}
+
+test("Jarvis chat context is injected in both main chat and Developer mode and skipped for off/quiet", async () => {
+  const original = globalThis.fetch;
+  const captured: Array<Array<{ role: string; content: unknown }>> = [];
+  globalThis.fetch = (async (_input, init) => {
+    captured.push(JSON.parse(String(init?.body)).messages);
+    return finalStream();
+  }) as typeof fetch;
+  try {
+    for (const developerMode of [false, true]) {
+      captured.length = 0;
+      const active = await handleAgenticAssistantRequest(
+        agentRequest({ message: "হ্যালো", mode: "single", developerMode }),
+        { GROQ_API_KEY: "groq-key", AGENT_DB: jarvisContextDb("ambient") } as never,
+        "owner-a",
+      );
+      assert.equal(active.status, 200);
+      await active.text();
+      const activeMessages = captured[0] ?? [];
+      assert.ok(
+        activeMessages.some((item) => item.role === "system" && String(item.content).includes("[Jarvis context] Mode: ambient.")),
+        `${developerMode ? "Developer mode" : "Main chat"} must receive Jarvis context`,
+      );
+
+      for (const silentMode of ["off", "quiet"]) {
+        captured.length = 0;
+        const silent = await handleAgenticAssistantRequest(
+          agentRequest({ message: "হ্যালো", mode: "single", developerMode }),
+          { GROQ_API_KEY: "groq-key", AGENT_DB: jarvisContextDb(silentMode) } as never,
+          "owner-a",
+        );
+        assert.equal(silent.status, 200);
+        await silent.text();
+        assert.equal(
+          (captured[0] ?? []).some((item) => item.role === "system" && String(item.content).includes("[Jarvis context]")),
+          false,
+          `${developerMode ? "Developer mode" : "Main chat"} must skip Jarvis context in ${silentMode}`,
+        );
+      }
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
+});

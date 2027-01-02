@@ -31,6 +31,12 @@ Owner Token দিয়ে লগইন করলে Badboy তোমাকে **�
 - বাবল থেকে কথোপকথন বন্ধ বা লুকানো যায়
 - Overlay পারমিশন দিতে হয়
 
+### ৩.১ Jarvis প্র্যাকটিভ অ্যালার্ট (Phase 2)
+- Jarvis বন্ধ বা Quiet না থাকলে Worker নির্ধারিত সময়ে সকালের briefing, নির্দিষ্ট `deadline_at` সময়ের আগের deadline, স্পষ্টভাবে চিহ্নিত sponsor follow-up এবং ব্যর্থ জবের অ্যালার্ট জমা করে
+- অ্যাপ খুললে/ফোরগ্রাউন্ডে এলে `JarvisAlertBanner` অ্যালার্ট দেখায়; অনুমতি আগে থেকেই থাকলে একই alert id-এর জন্য একবার local notification দেখায়; বন্ধ করলে Worker-এ dismiss হয়
+- Settings > Jarvis Assistant থেকে সকালের briefing সময়/সময়সীমা ও deadline threshold (১২/২৪/৪৮/৭২ ঘণ্টা) বদলানো যায়
+- রিমোট Push চালু হতে হলে Owner-কে EAS projectId, FCM/APNs, Worker-এ `EXPO_PUSH_ENABLED=true` (ঐচ্ছিক `EXPO_ACCESS_TOKEN`) সেট করতে হবে; সেট না থাকলে শুধু ইন-অ্যাপ/local fallback কাজ করে। বিস্তারিত: [`JARVIS-PHASE2-DEVICE-PUSH-BN.md`](./JARVIS-PHASE2-DEVICE-PUSH-BN.md)
+
 ### ৪. কথা বলা (TTS)
 - Badboy তার উত্তর জোরে পড়ে শোনাতে পারে
 - Settings > Voice & Device থেকে ভয়েস বেছে নিতে পারো

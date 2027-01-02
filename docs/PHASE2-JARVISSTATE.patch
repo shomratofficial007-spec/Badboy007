@@ -1,0 +1,35 @@
+# Phase 2 jarvisState.ts — apply then push
+
+Agent sandbox cannot git-push (no PAT). Owner machine:
+
+```bash
+git fetch origin
+git checkout feat/jarvis-phase2-proactive-push
+git pull
+
+# Option A — if you have the agent workspace /tmp/bb3 commit:
+# copy functions/api/jarvisState.ts from that tree, commit, push
+
+# Option B — ask agent to paste the 14KB unified diff in chat, then:
+# git apply /path/to/PHASE2-JARVISSTATE.patch && git add functions/api/jarvisState.ts
+# git commit -m "feat(jarvis): phase2 jarvisState wiring" && git push
+
+# Option C — agenticAssistant inject (after jarvisState exports buildJarvisChatContextBlock):
+# apply docs/PHASE2-AGENTIC-PATCH.diff similarly
+```
+
+## What the patch adds to jarvisState.ts
+1. `import { upsertPushToken } from "./jarvisPhase2.ts"`
+2. `insertPendingAlert` + `dedupeKey` (null on conflict)
+3. `runJarvisScheduled`: morning briefing (timezone), `deadline_soon` from `deadline_at` only, skill_job_failed
+4. `buildJarvisChatContextBlock`
+5. `POST /api/jarvis/push-token`
+6. `parseOptionalIsoDeadline` + commitment `deadlineAt`
+7. null-checks on alert create callers
+
+## Already on remote branch
+- migrations/0011_jarvis_phase2_push.sql (0010 duplicate removed)
+- functions/api/jarvisPhase2.ts + tests
+- jarvisNotifications.ts, jarvisChatInject.ts
+- wrangler cron */15
+- docs/PHASE2-AGENTIC-PATCH.diff

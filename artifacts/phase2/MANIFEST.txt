@@ -1,0 +1,3 @@
+functions/api/jarvisState.ts=17
+functions/api/agenticAssistant.ts=25
+artifacts/mobile/lib/assistant/jarvisMode.ts=6

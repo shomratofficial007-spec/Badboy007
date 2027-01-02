@@ -1,7 +1,7 @@
 import { Feather } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Platform, Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import {
@@ -32,6 +32,7 @@ import {
   type JarvisRoutine,
   type JarvisState,
 } from '@/lib/assistant/jarvisMode';
+import { registerJarvisPushAfterPermission } from '@/lib/assistant/jarvisPushRegistration';
 
 const COLORS = {
   bg: '#071426',
@@ -165,6 +166,16 @@ export default function JarvisModeScreen() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  const pushRegistrationStarted = useRef(false);
+  useEffect(() => {
+    if (pushRegistrationStarted.current) return;
+    if (state.mode === 'off' || state.mode === 'quiet') return;
+    pushRegistrationStarted.current = true;
+    // Only after Jarvis is on: permission is requested once, and failure
+    // leaves the local pending-alert fallback untouched.
+    void registerJarvisPushAfterPermission(Platform.OS).catch(() => undefined);
+  }, [state.mode]);
 
   const applyMode = useCallback(async (next: JarvisMode) => {
     setSavingMode(true);

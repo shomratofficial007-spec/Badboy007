@@ -59,6 +59,13 @@ import {
   buildMonitoringContextTextDetailed,
   type ScreenMonitoringStatus,
 } from '@/lib/assistant/screenMonitoringCore';
+import {
+  getCachedJarvisRoutines,
+  loadJarvisRoutineSettings,
+  saveDeadlineThresholdRoutine,
+  saveMorningBriefingRoutine,
+} from '@/lib/assistant/jarvisRoutinesClient';
+import type { JarvisBriefingSettings } from '@/components/settings/SettingsJarvisSection';
 
 import {
   bindTelegramOwnerChat,
@@ -147,6 +154,9 @@ export default function SettingsScreen() {
       setScreenAwarenessEnabled(isScreenAwarenessEnabled());
       setOverlayPermissionGranted(canDrawFloatingAssistant());
       setMonitoringStatus(getScreenMonitoringStatus());
+      if (authenticated) {
+        void loadJarvisRoutineSettings().then(() => setMonitoringStatus(getScreenMonitoringStatus()));
+      }
     };
     refreshJarvisPermissions();
     const subscription = AppState.addEventListener('change', (state) => {
@@ -1026,7 +1036,28 @@ export default function SettingsScreen() {
     setSettingsSearchQuery('');
   }, [requestedSection]);
 
+  // No new React hooks here: settings.screen.test.ts tracks fixed hook indices
+  // across child components. Routine state lives in a module-level cache.
+  const jarvisRoutineSettings = getCachedJarvisRoutines();
   const activeSettingsCategoryDetails = SETTINGS_CATEGORIES.find((item) => item.id === activeSettingsCategory);
+
+  const handleSaveBriefingRoutine = async (input: JarvisBriefingSettings) => {
+    try {
+      await saveMorningBriefingRoutine(input);
+      setMonitoringStatus(getScreenMonitoringStatus());
+    } catch {
+      Alert.alert('Jarvis routine', 'Briefing routine could not be saved.');
+    }
+  };
+
+  const handleSaveDeadlineThreshold = async (hours: number) => {
+    try {
+      await saveDeadlineThresholdRoutine(hours);
+      setMonitoringStatus(getScreenMonitoringStatus());
+    } catch {
+      Alert.alert('Jarvis routine', 'Deadline threshold could not be saved.');
+    }
+  };
 
   return (
     <ScrollView
@@ -1204,6 +1235,11 @@ export default function SettingsScreen() {
           onStartBubble={() => { void handleStartBubble(); }}
           onStopBubble={() => { void handleStopBubble(); }}
           onOpenJarvisMode={() => { router.push('/jarvis-mode' as never); }}
+          jarvisRoutines={jarvisRoutineSettings}
+          routinesBusy={false}
+          routinesError={null}
+          onSaveBriefingRoutine={(input) => { void handleSaveBriefingRoutine(input); }}
+          onSaveDeadlineThreshold={(hours) => { void handleSaveDeadlineThreshold(hours); }}
           onConfigureScreenAwareness={() => { void handleConfigureScreenAwareness(); }}
           onGrantOverlayPermission={() => { void handleGrantOverlayPermission(); }}
           onScreenContextAutoSendChange={(value) => { void updateSettings({ screenContextAutoSend: value }); }}

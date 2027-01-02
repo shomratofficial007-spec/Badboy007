@@ -14,6 +14,7 @@ import { canDrawFloatingAssistant, ensureFloatingAssistant, stopFloatingAssistan
 import { startInternalSkillJobPolling } from '@/lib/assistant/internalSkills/jobPoller';
 import InternalBrowserHost from '@/components/InternalBrowserHost';
 import JarvisAlertBanner from '@/components/JarvisAlertBanner';
+import JarvisNotificationTapHandler from '@/components/JarvisNotificationTapHandler';
 import { Stack } from 'expo-router';
 
 const domain = configuredApiDomain();
@@ -89,6 +90,7 @@ function RootLayoutNav() {
   // their own redirects after session restoration.
   return (
     <>
+      <JarvisNotificationTapHandler />
       {authenticated ? <JarvisAlertBanner /> : null}
       <Stack screenOptions={{ headerShown: false, headerBackTitle: 'Back' }}>
         <Stack.Screen name="owner-login" options={{ headerShown: false, title: 'Owner Login' }} />

@@ -31,6 +31,10 @@ Security invariants remain:
 - Chat never auto-runs write, MCP, or side-effecting internal tools; those stay in the Capabilities screen flow
 - No OpenAI/GPT providers or models anywhere
 
+## Jarvis Phase 2 notification & routine infrastructure
+
+Jarvis proactive alerts use the same owner-scoped Worker/D1 rules as capabilities (no external MCP server): `jarvis_push_tokens` stores Expo tokens, `jarvis_pending_alerts.dedupe_key` prevents duplicate alerts, and `jarvis_routines.config_json` holds the morning briefing window and `deadline_threshold.hours`. Scripts and docs for real-device push are in [`JARVIS-PHASE2-DEVICE-PUSH-BN.md`](./JARVIS-PHASE2-DEVICE-PUSH-BN.md). Remote push requires Owner EAS/FCM/APNs and `EXPO_PUSH_ENABLED=true`; otherwise the pending-queue fallback is the real behavior and `delivered_at` is set only by in-app fetch.
+
 ## The 12 first-party internal skills
 
 | id | Name (BN) | Preferred source | Allowed sources | Risk | Approval | Execution | Configuration |
