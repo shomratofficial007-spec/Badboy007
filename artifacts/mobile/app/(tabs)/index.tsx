@@ -1918,8 +1918,10 @@ export default function ChatScreen() {
   // explicit bubble/composer stop until the mode or setting changes.
   const foregroundLoopEnabled =
     appActive &&
-    settings.jarvisForegroundListening === true &&
-    jarvisMode === 'listening';
+    shouldKeepForegroundListeningLoop({
+      foregroundListeningEnabled: settings.jarvisForegroundListening === true,
+      mode: jarvisMode,
+    });
   const foregroundLoopWanted =
     foregroundLoopEnabled &&
     Platform.OS !== 'web' &&
