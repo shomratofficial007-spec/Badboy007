@@ -114,6 +114,22 @@ All routes require verified Owner authentication. Responses never include secret
 | `artifacts/mobile/lib/assistant/internalSkills.test.ts` | Device-side internal skill unit tests |
 | `artifacts/mobile/__tests__/capabilities.screen.rntl.test.tsx` | Capabilities screen tests including internal skill discovery/toggle/approval flows |
 
+## Jarvis Phase 3 (voice-first, no new skill or migration)
+
+Phase 3 adds voice-first behavior on top of the existing 12 internal skills and Universal Capability Layer; it does **not** add a skill, endpoint, MCP server, or D1 migration.
+
+| Path | Role |
+|------|------|
+| `artifacts/mobile/lib/assistant/jarvisVoicePhase3.ts` | Pure helpers: barge-in gate (`decideBargeIn`), Jarvis voice locale (`resolveJarvisVoiceLocale`), proactive speech gate (`decideProactiveSpeech`), foreground-listening gate, bubble `action=listen` parsing, unified typed/voice submission helper, focused-alert lookup, pronunciation dictionary |
+| `artifacts/mobile/app/(tabs)/index.tsx`, `app/developer-chat.tsx` | Unified typed/voice flow: both chats call `jarvisClient.ask` first; `no_route`/failure falls back to the existing chat pipeline. Approval gates are unchanged — `needs_approval` replies are only displayed, never auto-approved |
+| `artifacts/mobile/app/jarvis-mode.tsx` | Focused alert from notification `alertId`, deduplicated proactive alert speech only in ambient mode when enabled |
+| `artifacts/mobile/app/jarvis.tsx`, `(tabs)/index.tsx` | Bubble deep link `badboyai://jarvis?action=listen` forwards to chat, stops playback and starts listening |
+| `artifacts/mobile/modules/badboy-wakeword/.../WakeWordPlaybackGate.kt`, `BadboyWakeWordModule.kt` | Additive native barge-in enabled flag; existing wake-word playback gate behavior preserved |
+| `artifacts/mobile/modules/badboy-device/.../FloatingAssistantService.kt`, `VoiceWidgetLayoutPolicy.kt` | Additive bubble mic button that sends the listen deep link; drag/tap/long-press behavior preserved |
+| `functions/functions.test.ts` | Regression test: Jarvis routine endpoints fail closed with 401 without owner credentials |
+
+Honest limit: automatic recording/meeting detection from the OS is not implemented on mobile; barge-in and proactive speech respect only explicit app capture/session state passed by callers. No production D1 migration was added.
+
 ## Change policy
 
 - Adding/changing a category → update `capabilityCatalog.ts`, `functions/api/internalSkills/registry.ts`, tests, `functions/api/autoSkills.ts`, mobile `autoSkills.ts`, both docs and regenerate `functions/api/featureKnowledge.generated.ts` in the same PR.
