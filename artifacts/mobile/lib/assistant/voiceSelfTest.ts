@@ -4,6 +4,7 @@ import {
   speak,
   stopSpeaking,
 } from './voice';
+import { applyPronunciationDictionary, type PronunciationDictionary } from './jarvisVoicePhase3';
 
 export type VoiceSelfTestStatus = 'idle' | 'running' | 'ok' | 'failed';
 
@@ -38,6 +39,7 @@ export function runVoiceSelfTest(options: {
   voiceLanguage: string;
   voiceIdentifier?: string | null;
   voiceOutputEnabled: boolean;
+  pronunciationDictionary?: PronunciationDictionary;
   onStatus: (status: VoiceSelfTestStatus, message: string) => void;
 }): void {
   if (!options.voiceOutputEnabled) {
@@ -56,7 +58,7 @@ export function runVoiceSelfTest(options: {
     /* ignore */
   }
   const started = speak(
-    sample.text,
+    applyPronunciationDictionary(sample.text, options.pronunciationDictionary ?? {}),
     sample.language,
     {
       onDone: () => options.onStatus('ok', 'টেস্ট সফল — কণ্ঠ শোনা গেছে।'),

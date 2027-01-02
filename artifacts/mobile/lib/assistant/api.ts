@@ -13,6 +13,7 @@ import { apiUrl, requestOwnerJson } from "./ownerJsonRequest";
 import { DEFAULT_AGENT_PLUGIN_IDS, type AgentPluginId } from "./pluginCatalog";
 import { buildDeviceClock, formatDeviceClockForPrompt } from "./liveClock";
 import { buildLanguageInstruction } from "./languagePolicy";
+import { JARVIS_CODE_SWITCH_INSTRUCTION } from "./jarvisVoicePhase3";
 async function ownerAuthorizationHeader(): Promise<string> {
   const token = await getOwnerToken();
   if (!token) {
@@ -510,7 +511,7 @@ function buildChainMessages(
   return [
     {
       role: 'system',
-      content: settings.personality + '\n\n' + temporalContext + '\n\n' + buildLanguageInstruction(settings.voiceLanguage)
+      content: settings.personality + '\n\n' + temporalContext + '\n\n' + JARVIS_CODE_SWITCH_INSTRUCTION + '\n\n' + buildLanguageInstruction(settings.voiceLanguage)
         + (settings.developerMode ? '\nDeveloper mode is enabled. Preserve existing behavior and explain code changes clearly.' : '')
         + '\n\n' + buildMobileAutoSkillsPrompt({ developerMode: settings.developerMode })
         + (memoryContext ? '\n\nRelevant project memory:\n' + memoryContext.slice(0, 5000) : '')

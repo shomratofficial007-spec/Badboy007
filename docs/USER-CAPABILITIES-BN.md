@@ -37,6 +37,17 @@ Owner Token দিয়ে লগইন করলে Badboy তোমাকে **�
 - Settings > Jarvis Assistant থেকে সকালের briefing সময়/সময়সীমা ও deadline threshold (১২/২৪/৪৮/৭২ ঘণ্টা) বদলানো যায়
 - রিমোট Push চালু হতে হলে Owner-কে EAS projectId, FCM/APNs, Worker-এ `EXPO_PUSH_ENABLED=true` (ঐচ্ছিক `EXPO_ACCESS_TOKEN`) সেট করতে হবে; সেট না থাকলে শুধু ইন-অ্যাপ/local fallback কাজ করে। বিস্তারিত: [`JARVIS-PHASE2-DEVICE-PUSH-BN.md`](./JARVIS-PHASE2-DEVICE-PUSH-BN.md)
 
+### ৩.২ Jarvis ভয়েস-ফার্স্ট (Phase 3)
+- **Barge-in**: Jarvis উত্তর বলার সময় "Hey Badboy" বললে playback থামিয়ে শুনতে শুরু করে (ডিফল্টে চালু)। Echo/self-trigger কমাতে প্রকৃত মাইক্রোফোন speech onset (native energy/voice-band ও JS VAD/metering), confidence ও cooldown যাচাই হয়; Settings-এ **Recording / Meeting Mode** চালু থাকলে বাধা দেয় না (এটি তুমি নিজে চালু/বন্ধ করো — OS call/meeting auto-detection এই অ্যাপে নেই)
+- **বাবল মাইক**: ফ্লোটিং বাবলের মাইক বাটনে চাপলে `badboyai://jarvis?action=listen` deep link দিয়ে playback থেমে ভয়েস শোনা শুরু হয়
+- **Jarvis ভয়েস ভাষা**: Settings > Voice & Device-এ `auto` (আগের chat voice language অনুসরণ করে), বাংলা, English বা हिन्दी বেছে নেওয়া যায়। हिन्दी STT/TTS ডিভাইস/প্রদানকারীর সমর্থনের উপর নির্ভরশীল — না থাকলে সার্ভার transcription পথ ব্যবহার হয়
+- **Speak Alerts**: চালু থাকলে শুধু `ambient` মোডে নতুন অ্যালার্ট জোরে পড়ে (ডিফল্টে বন্ধ)। অ্যালার্ট delivery-র একটিমাত্র shared পথ (banner + Jarvis Mode একই fetch/dedupe) থেকে পড়ে, তাই একই alert id দুইবার পড়ে না; তুমি কথা বলছো/ডিক্টেট করছো অথবা Recording/Meeting Mode চালু থাকলে চুপ থাকে। অন্য কোনো উত্তর তখন চলছে থাকলে সারাংশটি queue-তে থেকে playback শেষ হলে পড়ে — চলমান উত্তর কাটে না
+- **Foreground Listening**: অ্যাপ foreground-এ থাকা অবস্থায় Jarvis `listening` মোড + এই setting চালু থাকলে Chat screen-এর hands-free live voice লুপ চালু থাকে; mode/setting বদলালে, অ্যাপ background-এ গেলে বা তুমি stop করলে থেমে যায় (ডিফল্টে বন্ধ; Android battery/doze সীমাবদ্ধতা প্রযোজ্য)
+- **উচ্চারণ অভিধান**: Settings > Voice & Device-এ ছোট JSON map (যেমন `{"Badboy":"ব্যাডবয়"}`) দিলে TTS বলার আগে সেই লেখা বদলে যায়
+- **একীভূত রাউটিং**: Main Chat ও Developer Mode — দুটোতেই টাইপ করা লেখা ও ভয়েস transcript আগে Jarvis answer router-এ যায়; `no_route` বা router ব্যর্থ হলে আগের সাধারণ chat পথে চলে। Side-effecting/অনুমোদন-প্রয়োজনীয় skill কখনো নিজে থেকে চলে না — Owner & user অনুমোদন লাগে
+- **Notification tap**: Jarvis অ্যালার্ট notification-এ চাপলে Jarvis Mode-এ সেই নির্দিষ্ট অ্যালার্ট ফোকাস হয়ে খোলে
+- **সৎ সীমাবদ্ধতা**: Android-এ OS-level automatic recording/meeting শনাক্তকরণ এখনো নেই — Recording/Meeting Mode settings থেকে তুমি নিজে চালু করো। ইউজার কথা বলছেন কিনা সেটা অ্যাপের আসল voice session/dictation অবস্থা থেকে জানা হয়
+
 ### ৪. কথা বলা (TTS)
 - Badboy তার উত্তর জোরে পড়ে শোনাতে পারে
 - Settings > Voice & Device থেকে ভয়েস বেছে নিতে পারো
@@ -92,6 +103,7 @@ Owner Token দিয়ে লগইন করলে Badboy তোমাকে **�
 - Auto-speak
 - Wake Word (Hey Badboy)
 - Floating Assistant
+- Jarvis Barge-in, Speak Alerts, Foreground Listening ও Jarvis ভয়েস ভাষা
 
 ---
 

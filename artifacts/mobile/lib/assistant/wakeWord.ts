@@ -17,6 +17,10 @@ export interface WakeWordEvent {
   phrase: 'hey-badboy';
   confidence: number;
   timestamp: number;
+  /** Real measured speech onset from the native mic energy/voice-band gate. */
+  speechOnset?: boolean;
+  /** Measured mic energy (dB) when the native detector fired. */
+  energyDb?: number;
 }
 type NativeWakeWordModule = {
   isSupported(): boolean;
@@ -25,6 +29,7 @@ type NativeWakeWordModule = {
   stop(): Promise<WakeWordStatus>;
   clearUserStoppedWake?(): Promise<WakeWordStatus>;
   setPlaybackActive?(active: boolean): void;
+  setBargeInEnabled?(enabled: boolean): void;
 };
 type NativeWakeWordEventMap = {
   onWakeWordDetected(event: WakeWordEvent): void;
@@ -121,6 +126,21 @@ export function createWakeWordBridge(dependencies: WakeWordBridgeDependencies) {
         native.setPlaybackActive?.(Boolean(active));
       } catch {
         // The wake-word module is optional; playback must never fail because of it.
+      }
+    },
+
+    /**
+     * Phase 3 barge-in: when enabled, the native detector keeps listening
+     * during TTS playback so a wake phrase can interrupt it. Older native
+     * builds without the method keep the old suppression behaviour.
+     */
+    setWakeWordBargeInEnabled(enabled: boolean): void {
+      try {
+        const native = nativeModule();
+        if (!native || native.isSupported?.() === false) return;
+        native.setBargeInEnabled?.(Boolean(enabled));
+      } catch {
+        // Optional module; never fail playback/settings because of it.
       }
     },
 
@@ -227,5 +247,6 @@ export const startOfflineWakeWord = bridge.startOfflineWakeWord;
 export const stopOfflineWakeWord = bridge.stopOfflineWakeWord;
 export const clearOfflineWakeWordUserStop = bridge.clearOfflineWakeWordUserStop;
 export const setWakeWordPlaybackActive = bridge.setWakeWordPlaybackActive;
+export const setWakeWordBargeInEnabled = bridge.setWakeWordBargeInEnabled;
 export const subscribeToWakeWordStatus = bridge.subscribeToWakeWordStatus;
 export const subscribeToWakeWord = bridge.subscribeToWakeWord;

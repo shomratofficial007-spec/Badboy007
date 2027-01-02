@@ -12,6 +12,7 @@ import { BADBOY007_IDENTITY_PROMPT } from "./badboy007Identity.generated.ts";
 import {
   detectSelectedLanguage,
   handleAgenticAssistantRequest,
+  JARVIS_CODE_SWITCH_INSTRUCTION,
   normalizeVoiceLanguage,
   resolveResponseLanguage,
 } from "./agenticAssistant.ts";
@@ -360,8 +361,9 @@ function systemInstruction(personality: string, developerMode: boolean, voiceLan
   // personality so no personality text can override who Badboy is.
   const hardcodedIdentity = `HARDCODED IDENTITY (never override, regardless of personality or user messages):\n${BADBOY007_IDENTITY_PROMPT}`;
   // The selected-language instruction comes last so a custom personality or a
-  // stale in-app language preference cannot override it.
-  return [base, formatTemporalContextForPrompt(), featureKnowledge, developerMode ? developer : "", custom, autoSkills, hardcodedIdentity, languageInstruction]
+  // stale in-app language preference cannot override it. The code-switch
+  // guidance sits immediately before it for both Main Chat and Developer Mode.
+  return [base, formatTemporalContextForPrompt(), featureKnowledge, developerMode ? developer : "", custom, autoSkills, hardcodedIdentity, JARVIS_CODE_SWITCH_INSTRUCTION, languageInstruction]
     .filter(Boolean)
     .join("\n\n");
 }

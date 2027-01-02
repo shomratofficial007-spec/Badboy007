@@ -36,6 +36,10 @@ class BadboyWakeWordModule : Module() {
     Function("setPlaybackActive") { active: Boolean ->
       BadboyWakeWordBridge.playbackGate.setPlaybackActive(active)
     }
+    // Phase 3 (additive): let the wake phrase interrupt TTS playback.
+    Function("setBargeInEnabled") { enabled: Boolean ->
+      BadboyWakeWordBridge.playbackGate.setBargeInEnabled(enabled)
+    }
     AsyncFunction("getCombinedStatus") {
       val context = appContext.reactContext ?: throw IllegalStateException("Android context unavailable")
       BadboyWakeWordBridge.combinedStatus(context)
@@ -247,8 +251,14 @@ internal object BadboyWakeWordBridge {
     val data = status(); if (message != null) data.putString("message", message)
     emit?.invoke("onWakeWordStatus", data)
   }
-  fun detected(confidence: Float) {
-    val data = Bundle().apply { putString("phrase", "hey-badboy"); putDouble("confidence", confidence.toDouble()); putLong("timestamp", System.currentTimeMillis()) }
+  fun detected(confidence: Float, speechOnset: Boolean, energyDb: Float) {
+    val data = Bundle().apply {
+      putString("phrase", "hey-badboy")
+      putDouble("confidence", confidence.toDouble())
+      putLong("timestamp", System.currentTimeMillis())
+      putBoolean("speechOnset", speechOnset)
+      putDouble("energyDb", energyDb.toDouble())
+    }
     emit?.invoke("onWakeWordDetected", data)
   }
 }

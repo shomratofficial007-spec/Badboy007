@@ -33,6 +33,8 @@ import {
 } from '@/lib/assistant/api';
 import { getResponsiveScale, shouldUseCompactLayout } from '@/lib/assistant/responsiveLayout';
 import { dictateOnce, getVoiceErrorMessage, speak, stopSpeaking } from '@/lib/assistant/voice';
+import { applyPronunciationDictionary, resolveJarvisVoiceLocale } from '@/lib/assistant/jarvisVoicePhase3';
+import { jarvisClient, jarvisFallsBackToChat } from '@/lib/assistant/jarvisMode';
 import { listDeveloperProjects } from '@/lib/assistant/developerData';
 import {
   createDeveloperThread,
@@ -366,6 +368,32 @@ export default function DeveloperChatScreen() {
       updatedAt: new Date().toISOString(),
     };
     setActiveThread(working);
+    // Phase 3 router unification (same rule as main chat): typed text and
+    // voice transcripts (voice only fills the draft, then this same send)
+    // try the Jarvis answer router first; `no_route`/failure falls through
+    // to the existing Developer pipeline. Approval-gated skills only ever
+    // surface their `needs_approval` reply here — no auto-approval.
+    if (!attachmentsToSend.length && text) {
+      try {
+        const routed = await jarvisClient.ask(text);
+        if (!jarvisFallsBackToChat(routed.status)) {
+          const routedThread: DeveloperThread = {
+            ...working,
+            messages: working.messages.map((message) => (
+              message.id === answer.id
+                ? { ...message, content: routed.reply || 'Jarvis কোনো উত্তর দিতে পারেনি।' }
+                : message
+            )),
+            updatedAt: new Date().toISOString(),
+          };
+          setActiveThread(routedThread);
+          setBusy(false);
+          return;
+        }
+      } catch {
+        // Router unavailable: existing Developer pipeline below is the fallback.
+      }
+    }
     const delivered = await deliverReply(working, baseThread.messages, userMessage.content, attachmentsToSend);
     if (!delivered && attachmentsToSend.length) {
       // Restore the attachments so the user can retry without re-picking.
@@ -422,7 +450,14 @@ export default function DeveloperChatScreen() {
       setSpeakingMessageId(null);
       return true;
     };
-    const started = speak(message.content, settings.voiceLanguage ?? 'bn-BD', {
+    // Phase 3: Developer mode TTS uses the same resolved Jarvis voice locale
+    // and owner pronunciation dictionary as Main Chat.
+    const spokenText = applyPronunciationDictionary(message.content, settings.pronunciationDictionary ?? {});
+    const ttsLocale = resolveJarvisVoiceLocale(
+      settings.jarvisVoiceLanguage,
+      settings.voiceLanguage ?? 'bn-BD',
+    ).ttsLocale;
+    const started = speak(spokenText, ttsLocale, {
       onDone: release,
       onStopped: release,
       onError: () => {
@@ -432,7 +467,14 @@ export default function DeveloperChatScreen() {
       },
     }, settings.voiceIdentifier);
     if (!started) release();
-  }, [settings.voiceIdentifier, settings.voiceLanguage, settings.voiceOutputEnabled, speakingMessageId]);
+  }, [
+    settings.jarvisVoiceLanguage,
+    settings.pronunciationDictionary,
+    settings.voiceIdentifier,
+    settings.voiceLanguage,
+    settings.voiceOutputEnabled,
+    speakingMessageId,
+  ]);
 
   const pickAttachment = useCallback(async () => {
     if (attachmentBusy || pendingAttachments.length >= 4) return;
@@ -521,7 +563,8 @@ export default function DeveloperChatScreen() {
     setError(null);
     setDictating(true);
     stopDictationRef.current = dictateOnce({
-      lang: settings.voiceLanguage ?? 'bn-BD',
+      // Phase 3: same resolved Jarvis locale as main chat (auto = voiceLanguage).
+      lang: resolveJarvisVoiceLocale(settings.jarvisVoiceLanguage, settings.voiceLanguage ?? 'bn-BD').sttLocale,
       continuous: false,
       onTranscript: (transcript, isFinal) => {
         const clean = transcript.trim().slice(0, 4000);
@@ -541,7 +584,7 @@ export default function DeveloperChatScreen() {
         setError(getVoiceErrorMessage(errorType));
       },
     });
-  }, [dictating, settings.voiceInputEnabled, settings.voiceLanguage, settings.voiceProcessingConsent]);
+  }, [dictating, settings.jarvisVoiceLanguage, settings.voiceInputEnabled, settings.voiceLanguage, settings.voiceProcessingConsent]);
 
   const fallbackCapability: TerminalCapability = capability ?? {
     supported: false,

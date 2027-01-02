@@ -1,10 +1,23 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import React from 'react';
+import { AppState } from 'react-native';
 
 import JarvisAlertBanner from '@/components/JarvisAlertBanner';
+import { resetJarvisAlertDeliveryState } from '@/lib/assistant/jarvisAlertDelivery';
 import { requestOwnerJson } from '@/lib/assistant/ownerJsonRequest';
 
 const mockPush = jest.fn();
+const mockSpeak = jest.fn((..._args: unknown[]) => true);
+let mockAssistantSettings: Record<string, unknown> = {};
+
+jest.mock('@/context/AssistantContext', () => ({
+  useAssistant: () => ({ settings: mockAssistantSettings }),
+}));
+jest.mock('@/lib/assistant/voice', () => ({
+  speak: (...args: unknown[]) => mockSpeak(...args),
+  stopSpeaking: jest.fn(),
+  isSpeechActive: jest.fn(() => false),
+}));
 
 jest.mock('@expo/vector-icons', () => ({ Feather: () => null }));
 jest.mock('expo-router', () => ({
@@ -47,8 +60,22 @@ const DUE_ALERT = {
 
 describe('JarvisAlertBanner', () => {
   beforeEach(() => {
+    resetJarvisAlertDeliveryState();
     mockPush.mockClear();
+    mockSpeak.mockClear();
     mockedRequest.mockClear();
+    mockAssistantSettings = {
+      voiceOutputEnabled: true,
+      jarvisSpeakAlerts: true,
+      jarvisVoiceLanguage: 'auto',
+      voiceLanguage: 'bn-BD',
+      voiceIdentifier: 'edge:bn-BD-NabanitaNeural',
+      jarvisRecordingMode: false,
+      pronunciationDictionary: {},
+    };
+    (AppState.addEventListener as unknown as jest.Mock).mockImplementation(() => ({
+      remove: jest.fn(),
+    }));
   });
 
   it('shows a due proactive alert over the current screen and dismisses it on the Worker', async () => {
@@ -81,6 +108,37 @@ describe('JarvisAlertBanner', () => {
     expect(mockPush).toHaveBeenCalledWith('/jarvis-mode');
   });
 
+  it('fetches pending alerts again when the app returns to the foreground (resume fetch)', async () => {
+    let pendingCalls = 0;
+    respondWith({
+      'GET /jarvis/state': { mode: 'ambient', updatedAt: null },
+      'GET /jarvis/alerts/pending': () => {
+        pendingCalls += 1;
+        return pendingCalls === 1
+          ? { alerts: [], deliveredNow: 0, scheduled: 0 }
+          : { alerts: [DUE_ALERT], deliveredNow: 1, scheduled: 0 };
+      },
+    });
+    const listeners: Array<(state: string) => void> = [];
+    (AppState.addEventListener as unknown as jest.Mock).mockImplementationOnce(((
+      _event: string,
+      handler: (state: string) => void,
+    ) => {
+      listeners.push(handler);
+      return { remove: jest.fn() };
+    }) as never);
+
+    await render(<JarvisAlertBanner />);
+    await waitFor(() => expect(pendingCalls).toBe(1));
+    expect(screen.queryByLabelText('Open Jarvis alerts')).toBeNull();
+
+    await act(async () => {
+      listeners.forEach((listener) => listener('active'));
+    });
+    await waitFor(() => expect(screen.getByText('Sponsor reply due')).toBeOnTheScreen());
+    expect(pendingCalls).toBeGreaterThanOrEqual(2);
+  });
+
   it('stays silent and never consumes the queue while Jarvis is off or quiet', async () => {
     for (const mode of ['off', 'quiet']) {
       mockedRequest.mockClear();
@@ -96,6 +154,40 @@ describe('JarvisAlertBanner', () => {
       expect(screen.queryByText('Sponsor reply due')).toBeNull();
       expect(callsTo('/jarvis/alerts/pending', 'GET')).toBe(0);
     }
+  });
+
+  it('speaks the first delivered alert with the shared delivery gate and skips when recording/busy', async () => {
+    respondWith({
+      'GET /jarvis/state': { mode: 'ambient', updatedAt: null },
+      'GET /jarvis/alerts/pending': { alerts: [DUE_ALERT], deliveredNow: 1, scheduled: 0 },
+    });
+    const first = await render(<JarvisAlertBanner />);
+    await waitFor(() => expect(mockSpeak).toHaveBeenCalledTimes(1));
+    expect(mockSpeak.mock.calls[0][0]).toContain('Sponsor reply due');
+    expect(mockSpeak.mock.calls[0][1]).toBe('bn-BD');
+    await first.unmount();
+
+    // Same alert id on a fresh mount is deduped by the shared module state.
+    const second = await render(<JarvisAlertBanner />);
+    await waitFor(() => expect(screen.getByText('Sponsor reply due')).toBeOnTheScreen());
+    expect(mockSpeak).toHaveBeenCalledTimes(1);
+    await second.unmount();
+
+    mockAssistantSettings = { ...mockAssistantSettings, jarvisRecordingMode: true };
+    mockedRequest.mockClear();
+    respondWith({
+      'GET /jarvis/state': { mode: 'ambient', updatedAt: null },
+      'GET /jarvis/alerts/pending': {
+        alerts: [{ ...DUE_ALERT, id: 'a2' }],
+        deliveredNow: 1,
+        scheduled: 0,
+      },
+    });
+    const third = await render(<JarvisAlertBanner />);
+    await waitFor(() => expect(mockedRequest).toHaveBeenCalledWith('/jarvis/alerts/pending', 'GET'));
+    expect(screen.getByText('Sponsor reply due')).toBeOnTheScreen();
+    expect(mockSpeak).toHaveBeenCalledTimes(1);
+    await third.unmount();
   });
 
   it('renders nothing when the queue is empty or the Worker is unreachable', async () => {

@@ -213,6 +213,75 @@ describe('SettingsVoiceSection', () => {
     expect(rendered.getByText('বাংলা Badboy voice আছে (mock)।')).toBeOnTheScreen();
     await fireEvent.press(rendered.getByLabelText('Test Voice'));
     expect(runVoiceSelfTest).toHaveBeenCalled();
+    expect(runVoiceSelfTest.mock.calls[0][0]).toMatchObject({ pronunciationDictionary: {} });
     expect(rendered.getByText('টেস্ট সফল — কণ্ঠ শোনা গেছে।')).toBeOnTheScreen();
+  });
+
+  it('persists recording mode and the pronunciation dictionary JSON', async () => {
+    const { speak } = require('@/lib/assistant/voice');
+    const { props, view } = renderSection({
+      settings: { ...settings, jarvisRecordingMode: false, pronunciationDictionary: {} },
+    });
+    const rendered = await view;
+
+    await fireEvent(rendered.getByLabelText('Recording / Meeting Mode'), 'valueChange', true);
+    expect(props.updateSettings).toHaveBeenCalledWith({ jarvisRecordingMode: true });
+
+    const input = rendered.getByLabelText('Pronunciation dictionary JSON');
+    await fireEvent.changeText(input, '{not json');
+    props.updateSettings.mockClear();
+    await fireEvent.press(rendered.getByLabelText('Save pronunciation dictionary'));
+    expect(props.updateSettings).not.toHaveBeenCalled();
+    expect(rendered.getByText(/বৈধ JSON/)).toBeOnTheScreen();
+
+    await fireEvent.changeText(input, '{"Badboy":"ব্যাডবয়"}');
+    await fireEvent.press(rendered.getByLabelText('Save pronunciation dictionary'));
+    expect(props.updateSettings).toHaveBeenCalledWith({
+      pronunciationDictionary: { Badboy: 'ব্যাডবয়' },
+    });
+  });
+
+  it('persists Phase 3 toggles and Jarvis voice-language picker', async () => {
+    const { props, view } = renderSection({
+      settings: {
+        ...settings,
+        jarvisBargeIn: true,
+        jarvisSpeakAlerts: false,
+        jarvisForegroundListening: false,
+        jarvisVoiceLanguage: 'auto',
+      },
+    });
+    const rendered = await view;
+
+    await fireEvent(rendered.getByLabelText('Barge-in'), 'valueChange', false);
+    expect(props.updateSettings).toHaveBeenCalledWith({ jarvisBargeIn: false });
+
+    await fireEvent(rendered.getByLabelText('Speak alerts aloud'), 'valueChange', true);
+    expect(props.updateSettings).toHaveBeenCalledWith({ jarvisSpeakAlerts: true });
+
+    await fireEvent(rendered.getByLabelText('Jarvis listening mode'), 'valueChange', true);
+    expect(props.updateSettings).toHaveBeenCalledWith({ jarvisForegroundListening: true });
+
+    await fireEvent.press(rendered.getByLabelText('Jarvis voice language: English'));
+    expect(props.updateSettings).toHaveBeenCalledWith({ jarvisVoiceLanguage: 'en' });
+
+    await fireEvent.press(rendered.getByLabelText('Jarvis voice language: हिन्दी'));
+    expect(props.updateSettings).toHaveBeenCalledWith({ jarvisVoiceLanguage: 'hi' });
+
+    await fireEvent.press(rendered.getByLabelText('Jarvis voice language: Auto'));
+    expect(props.updateSettings).toHaveBeenCalledWith({ jarvisVoiceLanguage: 'auto' });
+  });
+
+  it('applies the pronunciation dictionary to voice preview samples', async () => {
+    const { speak } = require('@/lib/assistant/voice');
+    const { view } = renderSection({
+      settings: { ...settings, pronunciationDictionary: { 'Badboy': 'ব্যাডবয়', 'হ্যালো': 'হ্যালৌ' } },
+    });
+    const rendered = await view;
+    await fireEvent.press(rendered.getAllByLabelText('নমুনা শুনুন: মহিলা কণ্ঠ · Nabanita')[0]);
+    expect(speak).toHaveBeenCalled();
+    const spoken = speak.mock.calls[speak.mock.calls.length - 1][0] as string;
+    expect(spoken).toContain('হ্যালৌ');
+    expect(spoken).not.toContain('হ্যালো');
   });
 });

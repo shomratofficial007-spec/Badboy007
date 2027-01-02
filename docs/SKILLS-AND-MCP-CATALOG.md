@@ -114,6 +114,25 @@ All routes require verified Owner authentication. Responses never include secret
 | `artifacts/mobile/lib/assistant/internalSkills.test.ts` | Device-side internal skill unit tests |
 | `artifacts/mobile/__tests__/capabilities.screen.rntl.test.tsx` | Capabilities screen tests including internal skill discovery/toggle/approval flows |
 
+## Jarvis Phase 3 (voice-first, no new skill or migration)
+
+Phase 3 adds voice-first behavior on top of the existing 12 internal skills and Universal Capability Layer; it does **not** add a skill, endpoint, MCP server, or D1 migration.
+
+| Path | Role |
+|------|------|
+| `artifacts/mobile/lib/assistant/jarvisVoicePhase3.ts` | Pure helpers: barge-in gate (`decideBargeIn` + real-onset `hasRealSpeechOnset`), Jarvis voice locale (`resolveJarvisVoiceLocale`), proactive speech gate (`decideProactiveSpeech`: ambient-only), foreground-listening gate (`shouldKeepForegroundListeningLoop`), bubble `action=listen` parsing, unified typed/voice submission helper, focused-alert lookup, pronunciation dictionary + JSON parser |
+| `artifacts/mobile/lib/assistant/jarvisAlertDelivery.ts` | Shared single-flight `GET /jarvis/alerts/pending` + alert-id dedupe + proactive speech at the delivery point; used by `JarvisAlertBanner` and `jarvis-mode.tsx` so the banner cannot consume an alert before Jarvis Mode can speak it. Busy inputs are real: chat/dictation user-speaking state and the user Recording/Meeting Mode setting. Summaries spoken while TTS is busy wait in a bounded in-memory queue (`pumpSpeechQueue`) and play in order once playback settles — they never interrupt a playing reply |
+| `artifacts/mobile/app/(tabs)/index.tsx`, `app/developer-chat.tsx` | Unified typed/voice flow: both chats call `jarvisClient.ask` first; `no_route`/failure falls back to the existing chat pipeline. Both apply the resolved Jarvis TTS locale + pronunciation dictionary. Approval gates are unchanged — `needs_approval` replies are only displayed, never auto-approved |
+| `artifacts/mobile/components/settings/SettingsVoiceSection.tsx` | Barge-in / Speak Alerts / Jarvis listening / Recording-Meeting toggles, Jarvis voice-language picker, pronunciation dictionary JSON editor (persisted via AssistantSettings) |
+| `artifacts/mobile/app/jarvis-mode.tsx` | Focused alert from notification `alertId`; delivery/speech via the shared `jarvisAlertDelivery` module |
+| `artifacts/mobile/app/jarvis.tsx`, `(tabs)/index.tsx` | Bubble deep link `badboyai://jarvis?action=listen` forwards to chat, stops playback and starts listening; foreground-listening loop wired in Chat screen (mode + setting + foreground only, stops on mode/setting/foreground exit or user stop) |
+| `artifacts/mobile/modules/badboy-wakeword/.../WakeWordPlaybackGate.kt`, `BadboyWakeWordModule.kt`, `BadboyWakeWordService.kt` | Additive native barge-in flag (default ON, matching JS; `_layout` syncs the persisted setting at app start), measured energy/voice-band speech onset in the wake event; existing wake-word playback gate behavior otherwise preserved |
+| `artifacts/mobile/modules/badboy-device/.../FloatingAssistantService.kt`, `VoiceWidgetLayoutPolicy.kt` | Additive bubble mic button that sends the listen deep link; drag/tap/long-press behavior preserved |
+| `functions/api/agenticAssistant.ts`, `functions/api/[[path]].ts`, `artifacts/mobile/lib/assistant/api.ts`, `localOmniRouteCore.ts` | `JARVIS_CODE_SWITCH_INSTRUCTION` injected before the selected-language instruction in Main Chat and Developer Mode, typed and voice |
+| `functions/functions.test.ts`, `functions/api/agenticAssistant.test.ts` | Prompt tests: code-switch guidance present for both chats and explicit bn/en/hi locales; Jarvis routine endpoints fail closed with 401 without owner credentials |
+
+Honest limit: automatic recording/meeting detection from the OS is not implemented on mobile — `jarvisRecordingMode` is an explicit owner setting. User-speaking for proactive speech comes from real session/dictation state. No production D1 migration was added.
+
 ## Change policy
 
 - Adding/changing a category → update `capabilityCatalog.ts`, `functions/api/internalSkills/registry.ts`, tests, `functions/api/autoSkills.ts`, mobile `autoSkills.ts`, both docs and regenerate `functions/api/featureKnowledge.generated.ts` in the same PR.

@@ -217,6 +217,27 @@ test('legacy developer engine selections migrate to Badboy Native', () => {
   assert.equal(mergeAssistantSettings().developerEngine, 'native');
 });
 
+test('Phase 3 recording mode and pronunciation dictionary defaults are honest and sanitized', () => {
+  assert.equal(DEFAULT_SETTINGS.jarvisRecordingMode, false);
+  assert.equal(DEFAULT_SETTINGS.pronunciationDictionary && Object.keys(DEFAULT_SETTINGS.pronunciationDictionary).length, 0);
+
+  const merged = mergeAssistantSettings({
+    jarvisRecordingMode: 'yes' as never,
+    pronunciationDictionary: {
+      ' Badboy ': ' ব্যাডবয় ',
+      empty: '   ',
+      '': 'skip',
+      number: 5 as never,
+    },
+  });
+  assert.equal(merged.jarvisRecordingMode, false);
+  assert.deepEqual(merged.pronunciationDictionary, { Badboy: 'ব্যাডবয়' });
+
+  const enabled = mergeAssistantSettings({ jarvisRecordingMode: true });
+  assert.equal(enabled.jarvisRecordingMode, true);
+  assert.deepEqual(mergeAssistantSettings({ pronunciationDictionary: [] as never }).pronunciationDictionary, {});
+});
+
 test('default roadmap keeps all planned Badboy capabilities explicitly enabled', () => {
   assert.deepEqual(DEFAULT_SETTINGS.roadmap, {
     webDevelopment: true,

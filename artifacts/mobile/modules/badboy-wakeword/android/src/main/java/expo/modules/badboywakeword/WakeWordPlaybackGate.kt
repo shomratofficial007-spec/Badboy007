@@ -16,6 +16,23 @@ internal class WakeWordPlaybackGate(
   @Volatile private var playbackActive = false
   @Volatile private var resumeAt = 0L
 
+  /**
+   * Phase 3 barge-in (default ON, matching the JS `jarvisBargeIn` default):
+   * the native gate lets wake inference run during playback so saying the
+   * wake phrase can interrupt TTS. The detector's confidence threshold and
+   * the JS-side real mic-onset / cooldown guards
+   * (jarvisVoicePhase3.decideBargeIn) remain the echo protection; the
+   * post-playback cooldown below still applies. Settings pushes the user's
+   * choice from app start via setWakeWordBargeInEnabled.
+   */
+  @Volatile private var bargeInEnabled = true
+
+  fun setBargeInEnabled(enabled: Boolean) {
+    bargeInEnabled = enabled
+  }
+
+  fun isBargeInEnabled(): Boolean = bargeInEnabled
+
   fun setPlaybackActive(active: Boolean) {
     if (active) {
       playbackActive = true
@@ -30,7 +47,11 @@ internal class WakeWordPlaybackGate(
     }
   }
 
-  fun isSuppressed(): Boolean = playbackActive || clock() < resumeAt
+  fun isSuppressed(): Boolean {
+    // During playback the gate suppresses inference unless barge-in is on.
+    if (playbackActive) return !bargeInEnabled
+    return clock() < resumeAt
+  }
 
   companion object {
     const val DEFAULT_COOLDOWN_MS = 500L

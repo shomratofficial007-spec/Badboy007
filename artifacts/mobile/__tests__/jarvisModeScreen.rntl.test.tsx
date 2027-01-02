@@ -2,11 +2,27 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react-nativ
 import React from 'react';
 
 import JarvisModeScreen from '@/app/jarvis-mode';
+import { resetJarvisAlertDeliveryState } from '@/lib/assistant/jarvisAlertDelivery';
 import { requestOwnerJson } from '@/lib/assistant/ownerJsonRequest';
 
+let mockRouteParams: Record<string, string | string[]> = {};
+const mockSpeak = jest.fn((..._args: unknown[]) => true);
+let mockAssistantSettings: Record<string, unknown> = {};
+
+jest.mock('@/context/AssistantContext', () => ({
+  useAssistant: () => ({ settings: mockAssistantSettings }),
+}));
+jest.mock('@/lib/assistant/voice', () => ({
+  dictateOnce: jest.fn(() => () => {}),
+  getVoiceErrorMessage: jest.fn(() => ''),
+  speak: (...args: unknown[]) => mockSpeak(...args),
+  stopSpeaking: jest.fn(),
+  isSpeechActive: jest.fn(() => false),
+}));
 jest.mock('@expo/vector-icons', () => ({ Feather: () => null }));
 jest.mock('expo-router', () => ({
   useRouter: () => ({ canGoBack: () => true, back: jest.fn(), replace: jest.fn() }),
+  useLocalSearchParams: () => mockRouteParams,
 }));
 jest.mock('react-native-safe-area-context', () => {
   const { View } = jest.requireActual('react-native');
@@ -60,6 +76,149 @@ function callsTo(path: string, method: string): Array<Record<string, unknown>> {
 }
 
 describe('JarvisModeScreen', () => {
+  beforeEach(() => {
+    resetJarvisAlertDeliveryState();
+    mockRouteParams = {};
+    mockSpeak.mockClear();
+    mockAssistantSettings = {
+      voiceProcessingConsent: false,
+      voiceInputEnabled: true,
+      voiceOutputEnabled: true,
+      jarvisSpeakAlerts: false,
+      jarvisVoiceLanguage: 'auto',
+      voiceLanguage: 'bn-BD',
+      voiceIdentifier: 'edge:bn-BD-NabanitaNeural',
+    };
+  });
+
+  it('opens the notification-tapped alert in context from the alertId param', async () => {
+    mockRouteParams = { alertId: 'a1' };
+    respondWith({
+      'GET /jarvis/state': { mode: 'ambient', updatedAt: null },
+      'GET /jarvis/briefing': EMPTY_BRIEFING,
+      'GET /jarvis/alerts/pending': {
+        alerts: [{
+          id: 'a1',
+          kind: 'reminder',
+          payload: { title: 'পানি খাও', body: 'এক গ্লাস পানি' },
+          createdAt: '2026-12-31T10:00:00.000Z',
+          notBefore: null,
+        }],
+        deliveredNow: 1,
+      },
+    });
+
+    await render(<JarvisModeScreen />);
+    await waitFor(() => expect(screen.getByLabelText('Focused Jarvis alert')).toBeOnTheScreen());
+    expect(screen.getByText(/Notification alert · Reminder/)).toBeOnTheScreen();
+  });
+
+  it('speaks newly delivered alerts once only in ambient mode with speakAlerts on', async () => {
+    mockAssistantSettings = {
+      ...mockAssistantSettings,
+      jarvisSpeakAlerts: true,
+    };
+    const due = {
+      id: 'a1',
+      kind: 'reminder',
+      payload: { title: 'পানি খাও', body: 'এক গ্লাস পানি' },
+      createdAt: '2026-12-31T10:00:00.000Z',
+      notBefore: null,
+    };
+    respondWith({
+      'GET /jarvis/state': { mode: 'ambient', updatedAt: null },
+      'GET /jarvis/briefing': EMPTY_BRIEFING,
+      'GET /jarvis/alerts/pending': { alerts: [due], deliveredNow: 1 },
+    });
+
+    await render(<JarvisModeScreen />);
+    await waitFor(() => expect(mockSpeak).toHaveBeenCalledTimes(1));
+    expect(mockSpeak.mock.calls[0][0]).toContain('পানি খাও');
+    // Refreshing returns the same delivered alert id: it must not be spoken twice.
+    await fireEvent.press(screen.getByLabelText('Refresh Jarvis briefing'));
+    await waitFor(() => expect(mockedRequest).toHaveBeenCalledWith('/jarvis/alerts/pending', 'GET'));
+    expect(mockSpeak).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not speak alerts when the mode is quiet', async () => {
+    mockAssistantSettings = {
+      ...mockAssistantSettings,
+      jarvisSpeakAlerts: true,
+    };
+    respondWith({
+      'GET /jarvis/state': { mode: 'quiet', updatedAt: null },
+      'GET /jarvis/briefing': { ...EMPTY_BRIEFING, mode: 'quiet' },
+      'GET /jarvis/alerts/pending': {
+        alerts: [{
+          id: 'a1',
+          kind: 'reminder',
+          payload: { title: 'পানি খাও' },
+          createdAt: '2026-12-31T10:00:00.000Z',
+          notBefore: null,
+        }],
+        deliveredNow: 1,
+      },
+    });
+
+    await render(<JarvisModeScreen />);
+    await waitFor(() => expect(mockedRequest).toHaveBeenCalledWith('/jarvis/alerts/pending', 'GET'));
+    expect(mockSpeak).not.toHaveBeenCalled();
+  });
+
+  it('skips proactive speech while recording mode is on', async () => {
+    mockAssistantSettings = {
+      ...mockAssistantSettings,
+      jarvisSpeakAlerts: true,
+      jarvisRecordingMode: true,
+    };
+    respondWith({
+      'GET /jarvis/state': { mode: 'ambient', updatedAt: null },
+      'GET /jarvis/briefing': EMPTY_BRIEFING,
+      'GET /jarvis/alerts/pending': {
+        alerts: [{
+          id: 'rec-1',
+          kind: 'reminder',
+          payload: { title: 'পানি খাও' },
+          createdAt: '2026-12-31T10:00:00.000Z',
+          notBefore: null,
+        }],
+        deliveredNow: 1,
+      },
+    });
+    await render(<JarvisModeScreen />);
+    await waitFor(() => expect(mockedRequest).toHaveBeenCalledWith('/jarvis/alerts/pending', 'GET'));
+    expect(mockSpeak).not.toHaveBeenCalled();
+  });
+
+  it('applies the pronunciation dictionary and resolved Jarvis TTS locale', async () => {
+    mockAssistantSettings = {
+      ...mockAssistantSettings,
+      jarvisSpeakAlerts: true,
+      jarvisVoiceLanguage: 'en',
+      voiceLanguage: 'bn-BD',
+      pronunciationDictionary: { Badboy: 'ব্যাডবয়' },
+    };
+    respondWith({
+      'GET /jarvis/state': { mode: 'ambient', updatedAt: null },
+      'GET /jarvis/briefing': EMPTY_BRIEFING,
+      'GET /jarvis/alerts/pending': {
+        alerts: [{
+          id: 'locale-1',
+          kind: 'reminder',
+          payload: { title: 'Badboy reminder', body: 'Badboy is ready' },
+          createdAt: '2026-12-31T10:00:00.000Z',
+          notBefore: null,
+        }],
+        deliveredNow: 1,
+      },
+    });
+    await render(<JarvisModeScreen />);
+    await waitFor(() => expect(mockSpeak).toHaveBeenCalledTimes(1));
+    expect(mockSpeak.mock.calls[0][0]).toContain('ব্যাডবয়');
+    expect(mockSpeak.mock.calls[0][0]).not.toContain('Badboy');
+    expect(mockSpeak.mock.calls[0][1]).toBe('en-US');
+  });
+
   it('loads the mode and briefing and marks unread briefings as read', async () => {
     const briefing = {
       ...EMPTY_BRIEFING,

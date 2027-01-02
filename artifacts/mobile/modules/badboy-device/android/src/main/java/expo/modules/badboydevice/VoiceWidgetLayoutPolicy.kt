@@ -12,6 +12,9 @@ internal object VoiceWidgetLayoutPolicy {
 
   fun closeButtonWidthDp(widgetWidthDp: Int): Int = if (widgetWidthDp >= 240) 36 else 32
 
+  /** Phase 3 additive bubble mic button ("Talk to Jarvis"); same footprint family as stop/close. */
+  fun micButtonWidthDp(widgetWidthDp: Int): Int = if (widgetWidthDp >= 240) 36 else 30
+
   fun isActiveVoiceStatus(status: String): Boolean {
     if (status.contains("Offline", ignoreCase = true)) return false
     return status.contains("শুনছি") ||

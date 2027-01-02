@@ -1,5 +1,5 @@
 import { Feather } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -33,6 +33,19 @@ import {
   type JarvisState,
 } from '@/lib/assistant/jarvisMode';
 import { registerJarvisPushAfterPermission } from '@/lib/assistant/jarvisPushRegistration';
+import { useAssistant } from '@/context/AssistantContext';
+import { dictateOnce, getVoiceErrorMessage, stopSpeaking } from '@/lib/assistant/voice';
+import {
+  deliverJarvisPendingAlerts,
+  fetchPendingJarvisAlerts,
+  setJarvisUserSpeaking,
+} from '@/lib/assistant/jarvisAlertDelivery';
+import {
+  findFocusedJarvisAlert,
+  parseAlertIdParam,
+  resolveJarvisVoiceLocale,
+  submitVoiceTranscriptUnified,
+} from '@/lib/assistant/jarvisVoicePhase3';
 
 const COLORS = {
   bg: '#071426',
@@ -94,6 +107,16 @@ function tomorrowNineAmIso(now: Date = new Date()): string {
  */
 export default function JarvisModeScreen() {
   const router = useRouter();
+  // Phase 2 leftover: notification tap lands here with ?alertId=… — resolve
+  // it against the fetched alerts below and open that alert in context.
+  const routeParams = useLocalSearchParams<{ alertId?: string | string[] }>();
+  const focusedAlertId = parseAlertIdParam(routeParams.alertId);
+  const { settings } = useAssistant();
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const stopDictationRef = useRef<(() => void) | null>(null);
+  const alertModeRef = useRef<JarvisMode>('off');
+  const [talking, setTalking] = useState(false);
   const [state, setState] = useState<JarvisState>({ mode: 'off', updatedAt: null });
   const [briefing, setBriefing] = useState<JarvisBriefing | null>(null);
   const [phase, setPhase] = useState<JarvisPhase>('ambient');
@@ -134,6 +157,7 @@ export default function JarvisModeScreen() {
   const refresh = useCallback(async () => {
     try {
       const [nextState, nextBriefing] = await Promise.all([jarvisClient.getState(), jarvisClient.getBriefing()]);
+      alertModeRef.current = nextState.mode;
       setState(nextState);
       setBriefing(nextBriefing);
       setError(null);
@@ -144,8 +168,16 @@ export default function JarvisModeScreen() {
     }
     // Supplementary sections: a failure here never blanks the panel.
     try {
-      setAlerts(await jarvisClient.listPendingAlerts());
+      // Shared single-flight fetch + delivery module: the in-app banner and
+      // this screen coordinate dedupe, alert-id tracking and speech gating.
+      const delivered = await fetchPendingJarvisAlerts();
+      setAlerts(delivered);
       setAlertsError(null);
+      deliverJarvisPendingAlerts({
+        alerts: delivered,
+        mode: alertModeRef.current,
+        settings: settingsRef.current,
+      });
     } catch (cause) {
       setAlertsError(errorText(cause, 'Proactive alerts could not be loaded.'));
     }
@@ -181,6 +213,7 @@ export default function JarvisModeScreen() {
     setSavingMode(true);
     try {
       setState(await jarvisClient.setMode(next));
+      alertModeRef.current = next;
       setBriefing(await jarvisClient.getBriefing());
       setError(null);
     } catch (cause) {
@@ -222,6 +255,91 @@ export default function JarvisModeScreen() {
       setSending(false);
     }
   }, [message]);
+
+  // Phase 3 "Talk to Jarvis": voice transcript enters the SAME unified flow
+  // as typed text here (Jarvis router first, then the chat fallback) — and
+  // the Chat screens send voice through their normal typed-send pipeline,
+  // so no chat (main or Developer) needs a separate voice-only path.
+  const onTalk = useCallback(async () => {
+    if (talking) {
+      stopDictationRef.current?.();
+      stopDictationRef.current = null;
+      stopSpeaking();
+      setTalking(false);
+      return;
+    }
+    const current = settingsRef.current;
+    if (!current.voiceProcessingConsent || !current.voiceInputEnabled) {
+      setPhase('error');
+      setReply('ভয়েস ব্যবহারের জন্য Settings-এ Voice Consent ও Voice Input চালু করুন।');
+      return;
+    }
+    stopSpeaking();
+    setTalking(true);
+    setError(null);
+    const locale = resolveJarvisVoiceLocale(current.jarvisVoiceLanguage, current.voiceLanguage).sttLocale;
+    stopDictationRef.current = dictateOnce({
+      lang: locale,
+      continuous: false,
+      onTranscript: (transcript, isFinal) => {
+        const clean = transcript.trim().slice(0, 4000);
+        if (clean) setMessage(clean);
+        if (!isFinal || !clean) return;
+        setTalking(false);
+        stopDictationRef.current = null;
+        setSending(true);
+        setPhase('working');
+        setReply('');
+        setChip(null);
+        void submitVoiceTranscriptUnified(clean, {
+          askJarvis: (text) => jarvisClient.ask(text),
+          // Ordinary chat belongs to the Chat screen pipeline; hand off there
+          // exactly as a typed `no_route` turn does.
+          sendChat: async () => {
+            setPhase('ambient');
+            setChip(null);
+            setReply('এটা সাধারণ কথা — Jarvis router কোনো skill ব্যবহার করেনি। উত্তরের জন্য Chat screen থেকে পাঠাও।');
+            router.push('/(tabs)');
+            return true;
+          },
+        })
+          .then((result) => {
+            if (result.via === 'jarvis-router') {
+              setPhase(jarvisPhaseForAnswer(result.answer.status) ?? 'ambient');
+              setChip(jarvisAnswerChip(result.answer));
+              setReply(result.answer.reply);
+              setMessage('');
+            }
+          })
+          .catch((cause) => {
+            setPhase('error');
+            setReply(errorText(cause, 'Jarvis could not answer right now.'));
+          })
+          .finally(() => setSending(false));
+      },
+      onDone: () => {
+        setTalking(false);
+        stopDictationRef.current = null;
+      },
+      onError: (errorType) => {
+        setTalking(false);
+        stopDictationRef.current = null;
+        setPhase('error');
+        setReply(getVoiceErrorMessage(errorType));
+      },
+    });
+  }, [talking, router]);
+
+  useEffect(() => {
+    // Proactive alert speech skips while the user is dictating here.
+    setJarvisUserSpeaking('jarvis-mode', talking);
+  }, [talking]);
+
+  useEffect(() => () => {
+    setJarvisUserSpeaking('jarvis-mode', false);
+    stopDictationRef.current?.();
+    stopDictationRef.current = null;
+  }, []);
 
   const onMarkRead = useCallback(async () => {
     try {
@@ -429,6 +547,7 @@ export default function JarvisModeScreen() {
   const quietOn = jarvisIsQuiet(state.mode);
   const items = briefing ? jarvisBriefingItems(briefing) : [];
   const unreadCount = briefing?.unreadDeliveries.length ?? 0;
+  const focusedAlert = findFocusedJarvisAlert(alerts, scheduledAlerts, focusedAlertId);
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: COLORS.bg }} edges={['top', 'left', 'right']}>
@@ -571,6 +690,27 @@ export default function JarvisModeScreen() {
               }}
             >
               <Text style={{ color: COLORS.primaryFg, fontWeight: '800' }}>{sending ? '…' : 'Send'}</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Talk to Jarvis"
+              disabled={sending}
+              onPress={() => void onTalk()}
+              style={{
+                backgroundColor: talking ? COLORS.danger : COLORS.card,
+                borderColor: COLORS.border,
+                borderWidth: 1,
+                borderRadius: 10,
+                paddingHorizontal: 12,
+                justifyContent: 'center',
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 6,
+                opacity: sending ? 0.6 : 1,
+              }}
+            >
+              <Feather name="mic" size={15} color={talking ? '#FFFFFF' : COLORS.primary} />
+              <Text style={{ color: talking ? '#FFFFFF' : COLORS.fg, fontWeight: '700' }}>{talking ? 'Listening…' : 'Talk'}</Text>
             </Pressable>
           </View>
 
@@ -986,6 +1126,18 @@ export default function JarvisModeScreen() {
             <Text accessibilityRole="alert" style={{ color: COLORS.danger, fontSize: 12, marginTop: 8 }}>
               {alertsError}
             </Text>
+          ) : null}
+
+          {focusedAlert ? (
+            <View
+              accessibilityLabel="Focused Jarvis alert"
+              style={{ marginTop: 10, borderWidth: 1, borderColor: COLORS.primary, borderRadius: 10, padding: 10 }}
+            >
+              <Text style={{ color: COLORS.primary, fontSize: 12, fontWeight: '700' }}>
+                {`Notification alert · ${jarvisAlertKindLabel(focusedAlert.kind)}`}
+              </Text>
+              <Text style={{ color: COLORS.fg, fontSize: 13, marginTop: 4 }}>{jarvisAlertText(focusedAlert)}</Text>
+            </View>
           ) : null}
 
           {alerts.map((alert) => (

@@ -12,6 +12,7 @@ import { getOwnerToken } from '@/lib/assistant/ownerAuth';
 import { apiBaseUrl, configuredApiDomain } from '@/lib/assistant/apiDomain';
 import { canDrawFloatingAssistant, ensureFloatingAssistant, stopFloatingAssistant } from '@/lib/assistant/jarvis';
 import { startInternalSkillJobPolling } from '@/lib/assistant/internalSkills/jobPoller';
+import { setWakeWordBargeInEnabled } from '@/lib/assistant/wakeWord';
 import InternalBrowserHost from '@/components/InternalBrowserHost';
 import JarvisAlertBanner from '@/components/JarvisAlertBanner';
 import JarvisNotificationTapHandler from '@/components/JarvisNotificationTapHandler';
@@ -26,6 +27,14 @@ const queryClient = new QueryClient();
 function RootLayoutNav() {
   const { ready, authenticated } = useOwnerAuth();
   const { ready: assistantReady, settings } = useAssistant();
+
+  // Phase 3: sync the native wake barge-in gate from persisted settings as
+  // soon as settings load, even when the Chat screen is not mounted (matches
+  // the JS `jarvisBargeIn` default ON and the native gate default).
+  useEffect(() => {
+    if (!assistantReady) return;
+    setWakeWordBargeInEnabled(settings.jarvisBargeIn !== false);
+  }, [assistantReady, settings.jarvisBargeIn]);
 
   useEffect(() => {
     if (Platform.OS !== 'android') return;
