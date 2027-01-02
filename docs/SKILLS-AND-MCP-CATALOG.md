@@ -120,15 +120,18 @@ Phase 3 adds voice-first behavior on top of the existing 12 internal skills and 
 
 | Path | Role |
 |------|------|
-| `artifacts/mobile/lib/assistant/jarvisVoicePhase3.ts` | Pure helpers: barge-in gate (`decideBargeIn`), Jarvis voice locale (`resolveJarvisVoiceLocale`), proactive speech gate (`decideProactiveSpeech`), foreground-listening gate, bubble `action=listen` parsing, unified typed/voice submission helper, focused-alert lookup, pronunciation dictionary |
-| `artifacts/mobile/app/(tabs)/index.tsx`, `app/developer-chat.tsx` | Unified typed/voice flow: both chats call `jarvisClient.ask` first; `no_route`/failure falls back to the existing chat pipeline. Approval gates are unchanged — `needs_approval` replies are only displayed, never auto-approved |
-| `artifacts/mobile/app/jarvis-mode.tsx` | Focused alert from notification `alertId`, deduplicated proactive alert speech only in ambient mode when enabled |
-| `artifacts/mobile/app/jarvis.tsx`, `(tabs)/index.tsx` | Bubble deep link `badboyai://jarvis?action=listen` forwards to chat, stops playback and starts listening |
-| `artifacts/mobile/modules/badboy-wakeword/.../WakeWordPlaybackGate.kt`, `BadboyWakeWordModule.kt` | Additive native barge-in enabled flag; existing wake-word playback gate behavior preserved |
+| `artifacts/mobile/lib/assistant/jarvisVoicePhase3.ts` | Pure helpers: barge-in gate (`decideBargeIn` + real-onset `hasRealSpeechOnset`), Jarvis voice locale (`resolveJarvisVoiceLocale`), proactive speech gate (`decideProactiveSpeech`: every mode except off/quiet), foreground-listening gate (`shouldKeepForegroundListeningLoop`), bubble `action=listen` parsing, unified typed/voice submission helper, focused-alert lookup, pronunciation dictionary + JSON parser |
+| `artifacts/mobile/lib/assistant/jarvisAlertDelivery.ts` | Shared single-flight `GET /jarvis/alerts/pending` + alert-id dedupe + proactive speech at the delivery point; used by `JarvisAlertBanner` and `jarvis-mode.tsx` so the banner cannot consume an alert before Jarvis Mode can speak it. Busy inputs are real: chat/dictation user-speaking state and the user Recording/Meeting Mode setting |
+| `artifacts/mobile/app/(tabs)/index.tsx`, `app/developer-chat.tsx` | Unified typed/voice flow: both chats call `jarvisClient.ask` first; `no_route`/failure falls back to the existing chat pipeline. Both apply the resolved Jarvis TTS locale + pronunciation dictionary. Approval gates are unchanged — `needs_approval` replies are only displayed, never auto-approved |
+| `artifacts/mobile/components/settings/SettingsVoiceSection.tsx` | Barge-in / Speak Alerts / Jarvis listening / Recording-Meeting toggles, Jarvis voice-language picker, pronunciation dictionary JSON editor (persisted via AssistantSettings) |
+| `artifacts/mobile/app/jarvis-mode.tsx` | Focused alert from notification `alertId`; delivery/speech via the shared `jarvisAlertDelivery` module |
+| `artifacts/mobile/app/jarvis.tsx`, `(tabs)/index.tsx` | Bubble deep link `badboyai://jarvis?action=listen` forwards to chat, stops playback and starts listening; foreground-listening loop wired in Chat screen (mode + setting + foreground only, stops on mode/setting/foreground exit or user stop) |
+| `artifacts/mobile/modules/badboy-wakeword/.../WakeWordPlaybackGate.kt`, `BadboyWakeWordModule.kt`, `BadboyWakeWordService.kt` | Additive native barge-in flag (default ON, matching JS; `_layout` syncs the persisted setting at app start), measured energy/voice-band speech onset in the wake event; existing wake-word playback gate behavior otherwise preserved |
 | `artifacts/mobile/modules/badboy-device/.../FloatingAssistantService.kt`, `VoiceWidgetLayoutPolicy.kt` | Additive bubble mic button that sends the listen deep link; drag/tap/long-press behavior preserved |
-| `functions/functions.test.ts` | Regression test: Jarvis routine endpoints fail closed with 401 without owner credentials |
+| `functions/api/agenticAssistant.ts`, `functions/api/[[path]].ts`, `artifacts/mobile/lib/assistant/api.ts`, `localOmniRouteCore.ts` | `JARVIS_CODE_SWITCH_INSTRUCTION` injected before the selected-language instruction in Main Chat and Developer Mode, typed and voice |
+| `functions/functions.test.ts`, `functions/api/agenticAssistant.test.ts` | Prompt tests: code-switch guidance present for both chats and explicit bn/en/hi locales; Jarvis routine endpoints fail closed with 401 without owner credentials |
 
-Honest limit: automatic recording/meeting detection from the OS is not implemented on mobile; barge-in and proactive speech respect only explicit app capture/session state passed by callers. No production D1 migration was added.
+Honest limit: automatic recording/meeting detection from the OS is not implemented on mobile — `jarvisRecordingMode` is an explicit owner setting. User-speaking for proactive speech comes from real session/dictation state. No production D1 migration was added.
 
 ## Change policy
 
