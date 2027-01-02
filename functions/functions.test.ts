@@ -145,6 +145,24 @@ test("onRequestGet - health check endpoint without leading /api prefix returns s
   });
 });
 
+test("Jarvis routines without owner credentials fail closed with 401 before any data access", async () => {
+  for (const method of ["GET", "POST"] as const) {
+    const context = {
+      request: new Request(`https://example.com/api/jarvis/routines`, {
+        method,
+        headers: method === "POST" ? { "Content-Type": "application/json" } : undefined,
+        body: method === "POST" ? JSON.stringify({ name: "Sneaky routine" }) : undefined,
+      }),
+      // Token configured on the Worker but the request carries no
+      // Authorization header: the worker must reject with 401 before
+      // routing, so no D1 is needed to prove the gate.
+      env: { BADBOY_OWNER_TOKEN: TEST_OWNER_TOKEN },
+    } as any;
+    const response = method === "GET" ? await rawOnRequestGet(context) : await rawOnRequestPost(context);
+    assert.strictEqual(response.status, 401, `${method} /api/jarvis/routines without credentials must be 401`);
+  }
+});
+
 test("onRequestGet - reports transcription capability when only Groq is configured", async () => {
   const context = {
     request: new Request("https://example.com/api/health"),

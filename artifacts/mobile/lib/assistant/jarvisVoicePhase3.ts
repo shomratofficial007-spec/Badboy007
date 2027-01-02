@@ -264,6 +264,31 @@ export async function submitVoiceTranscriptUnified(
   return { via: 'chat', sent };
 }
 
+/* ------------------------------------------- notification-tap context */
+
+/**
+ * Phase 2 leftover: a notification tap navigates to jarvis-mode with
+ * `?alertId=…` (JarvisNotificationTapHandler). Resolve that id against the
+ * delivered + scheduled alerts already fetched by the screen so the tapped
+ * alert can be highlighted/opened in context. Pure — no fetch, no mutation.
+ */
+export function findFocusedJarvisAlert(
+  alerts: readonly JarvisPendingAlert[],
+  scheduledAlerts: readonly JarvisPendingAlert[],
+  alertId: string | null | undefined,
+): JarvisPendingAlert | null {
+  if (!alertId) return null;
+  return alerts.find((alert) => alert.id === alertId)
+    ?? scheduledAlerts.find((alert) => alert.id === alertId)
+    ?? null;
+}
+
+/** Parse the `alertId` deep-link param (string or string[] from expo-router). */
+export function parseAlertIdParam(value: string | string[] | null | undefined): string | null {
+  const raw = Array.isArray(value) ? value[0] : value;
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+}
+
 /* ------------------------------------------------------- alert kinds */
 
 export type { JarvisAlertKind, JarvisMode, JarvisPendingAlert };

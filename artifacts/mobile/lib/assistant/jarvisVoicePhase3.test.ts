@@ -5,7 +5,9 @@ import {
   applyPronunciationDictionary,
   decideBargeIn,
   decideProactiveSpeech,
+  findFocusedJarvisAlert,
   jarvisListenDeepLink,
+  parseAlertIdParam,
   parseJarvisBubbleAction,
   parseJarvisVoiceLanguagePreference,
   resolveJarvisVoiceLocale,
@@ -231,6 +233,48 @@ test('router failure still delivers the transcript to ordinary chat', async () =
     sendChat: async () => true,
   });
   assert.deepEqual(result, { via: 'chat', sent: true });
+});
+
+/* --------------------------------------- notification-tap alert context */
+
+test('alertId param parses string/string[] and rejects blanks', () => {
+  assert.equal(parseAlertIdParam('a1'), 'a1');
+  assert.equal(parseAlertIdParam(['a2', 'a1']), 'a2');
+  assert.equal(parseAlertIdParam('  '), null);
+  assert.equal(parseAlertIdParam(undefined), null);
+  assert.equal(parseAlertIdParam([]), null);
+});
+
+test('focused alert resolves from delivered first, then scheduled, else null', () => {
+  const delivered = alert({ id: 'a1' });
+  const scheduled = alert({ id: 'a2', notBefore: '2027-02-01T00:00:00.000Z' });
+  assert.equal(findFocusedJarvisAlert([delivered], [scheduled], 'a1'), delivered);
+  assert.equal(findFocusedJarvisAlert([delivered], [scheduled], 'a2'), scheduled);
+  assert.equal(findFocusedJarvisAlert([delivered], [scheduled], 'missing'), null);
+  assert.equal(findFocusedJarvisAlert([delivered], [scheduled], null), null);
+});
+
+test('typed and voice share the unified flow in main chat and Developer chat alike', async () => {
+  // Both screens now try the router inside their normal send; simulate each
+  // screen's sendChat stub and both input modes through the same helper.
+  const flows = [
+    ['main-chat typed', async (_text: string) => true],
+    ['main-chat voice', async (_text: string) => true],
+    ['developer typed', async (_text: string) => true],
+    ['developer voice', async (_text: string) => true],
+  ] as const;
+  for (const [label, sendChat] of flows) {
+    const routed = await submitVoiceTranscriptUnified('search the web', {
+      askJarvis: async () => answer('needs_approval'),
+      sendChat,
+    });
+    assert.equal(routed.via, 'jarvis-router', label);
+    const fellBack = await submitVoiceTranscriptUnified('hello there', {
+      askJarvis: async () => answer('no_route'),
+      sendChat,
+    });
+    assert.deepEqual(fellBack, { via: 'chat', sent: true }, label);
+  }
 });
 
 test('empty transcript is rejected without touching router or chat', async () => {

@@ -1,5 +1,5 @@
 import { Feather } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -37,6 +37,8 @@ import { useAssistant } from '@/context/AssistantContext';
 import { dictateOnce, getVoiceErrorMessage, speak, stopSpeaking } from '@/lib/assistant/voice';
 import {
   decideProactiveSpeech,
+  findFocusedJarvisAlert,
+  parseAlertIdParam,
   resolveJarvisVoiceLocale,
   submitVoiceTranscriptUnified,
   summarizeAlertsForSpeech,
@@ -102,6 +104,10 @@ function tomorrowNineAmIso(now: Date = new Date()): string {
  */
 export default function JarvisModeScreen() {
   const router = useRouter();
+  // Phase 2 leftover: notification tap lands here with ?alertId=… — resolve
+  // it against the fetched alerts below and open that alert in context.
+  const routeParams = useLocalSearchParams<{ alertId?: string | string[] }>();
+  const focusedAlertId = parseAlertIdParam(routeParams.alertId);
   const { settings } = useAssistant();
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -546,6 +552,7 @@ export default function JarvisModeScreen() {
   const quietOn = jarvisIsQuiet(state.mode);
   const items = briefing ? jarvisBriefingItems(briefing) : [];
   const unreadCount = briefing?.unreadDeliveries.length ?? 0;
+  const focusedAlert = findFocusedJarvisAlert(alerts, scheduledAlerts, focusedAlertId);
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: COLORS.bg }} edges={['top', 'left', 'right']}>
@@ -1124,6 +1131,18 @@ export default function JarvisModeScreen() {
             <Text accessibilityRole="alert" style={{ color: COLORS.danger, fontSize: 12, marginTop: 8 }}>
               {alertsError}
             </Text>
+          ) : null}
+
+          {focusedAlert ? (
+            <View
+              accessibilityLabel="Focused Jarvis alert"
+              style={{ marginTop: 10, borderWidth: 1, borderColor: COLORS.primary, borderRadius: 10, padding: 10 }}
+            >
+              <Text style={{ color: COLORS.primary, fontSize: 12, fontWeight: '700' }}>
+                {`Notification alert · ${jarvisAlertKindLabel(focusedAlert.kind)}`}
+              </Text>
+              <Text style={{ color: COLORS.fg, fontSize: 13, marginTop: 4 }}>{jarvisAlertText(focusedAlert)}</Text>
+            </View>
           ) : null}
 
           {alerts.map((alert) => (
