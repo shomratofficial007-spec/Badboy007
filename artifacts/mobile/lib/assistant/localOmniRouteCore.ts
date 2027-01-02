@@ -1,4 +1,5 @@
 import { buildLanguageInstruction, resolveLanguageName } from './languagePolicy';
+import { JARVIS_CODE_SWITCH_INSTRUCTION } from './jarvisVoicePhase3';
 import { buildMobileAutoSkillsPrompt } from './autoSkills';
 
 export type LocalAgentStage = 'planner' | 'tool-calling' | 'executor' | 'reviewer' | 'synthesizer';
@@ -644,6 +645,7 @@ function buildSystemPrompt(personality: string, developerMode: boolean, voiceLan
     base,
     developer,
     personality.slice(0, 1000),
+    JARVIS_CODE_SWITCH_INSTRUCTION,
     buildLanguageInstruction(voiceLanguage),
     temporalContext,
   ].filter(Boolean).join('\n\n');

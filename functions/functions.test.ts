@@ -367,6 +367,9 @@ test("onRequestPost - chat reply language honors every selected voice locale", a
     assert.match(systemPrompt, /By default, answer in French \(fr-FR\)/);
     assert.match(systemPrompt, /explicitly asks you to reply in a different language/);
     assert.match(systemPrompt, /Never mix multiple languages/);
+    assert.match(systemPrompt, /CODE-SWITCH VOICE GUIDANCE/);
+    assert.match(systemPrompt, /mirror the user's mixing style/);
+    assert.match(systemPrompt, /honoring the app's selected-language setting/);
     assert.match(systemPrompt, /code, commands, URLs/);
     assert.match(systemPrompt, /plain word in that same language/);
     assert.doesNotMatch(systemPrompt, /Reply strictly in natural Bangla/);

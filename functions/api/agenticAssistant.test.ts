@@ -2217,10 +2217,42 @@ test("agentic Main Chat and Developer Mode system prompts include all 12 auto-sk
       assert.match(prompt, /BADBOY AUTO-SKILLS \(12 built-in capability categories/);
       for (const skill of AUTO_SKILLS) assert.ok(prompt.includes(`- ${skill.id} — `), `missing ${skill.id}`);
       assert.match(prompt, /extension_rea\): not bundled and never auto-downloaded or auto-installed/);
+      assert.match(prompt, /CODE-SWITCH VOICE GUIDANCE/);
+      assert.match(prompt, /mirror the user's mixing style/);
+      assert.match(prompt, /honoring the app's selected-language setting/);
       assert.doesNotMatch(prompt, /ENABLED/);
     }
     assert.match(systemPrompts[0], /Active mode: Main Chat/);
     assert.match(systemPrompts[1], /Active mode: Developer Mode/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("agentic prompts keep code-switch guidance alongside explicit bn/en/hi language policy", async () => {
+  const prompts: string[] = [];
+  globalThis.fetch = async (_input, init) => {
+    const payload = JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content: unknown }> };
+    prompts.push(String(payload.messages[0]?.content ?? ""));
+    return finalStream();
+  };
+  try {
+    for (const [locale, languageName] of [["bn-BD", "Bengali"], ["en-US", "English"], ["hi-IN", "Hindi"]] as const) {
+      prompts.length = 0;
+      for (const developerMode of [false, true]) {
+        const response = await handleAgenticAssistantRequest(
+          agentRequest({ message: "hello world mixed words", mode: "single", developerMode, voiceLanguage: locale }),
+          { GROQ_API_KEY: "server-key" },
+        );
+        assert.equal(response.status, 200, locale);
+        await response.text();
+      }
+      assert.equal(prompts.length, 2, locale);
+      for (const prompt of prompts) {
+        assert.match(prompt, /CODE-SWITCH VOICE GUIDANCE/, locale);
+        assert.match(prompt, new RegExp(`By default, answer in ${languageName}`), locale);
+      }
+    }
   } finally {
     globalThis.fetch = originalFetch;
   }
