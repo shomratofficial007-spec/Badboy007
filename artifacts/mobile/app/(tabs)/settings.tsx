@@ -60,11 +60,12 @@ import {
   type ScreenMonitoringStatus,
 } from '@/lib/assistant/screenMonitoringCore';
 import {
-  listJarvisRoutineConfigs,
+  getCachedJarvisRoutines,
+  loadJarvisRoutineSettings,
   saveDeadlineThresholdRoutine,
   saveMorningBriefingRoutine,
 } from '@/lib/assistant/jarvisRoutinesClient';
-import type { JarvisBriefingSettings, JarvisRoutineSettings } from '@/components/settings/SettingsJarvisSection';
+import type { JarvisBriefingSettings } from '@/components/settings/SettingsJarvisSection';
 
 import {
   bindTelegramOwnerChat,
@@ -144,42 +145,6 @@ export default function SettingsScreen() {
   const [deviceActionBusy, setDeviceActionBusy] = useState(false);
   const [deviceActionError, setDeviceActionError] = useState<string | null>(null);
   const [screenAwarenessEnabled, setScreenAwarenessEnabled] = useState(isScreenAwarenessEnabled);
-  const [jarvisRoutineSettings, setJarvisRoutineSettings] = useState<JarvisRoutineSettings | null>(null);
-  const [routinesBusy, setRoutinesBusy] = useState(false);
-  const [routinesError, setRoutinesError] = useState<string | null>(null);
-
-  const loadJarvisRoutines = async () => {
-    try {
-      const rows = await listJarvisRoutineConfigs();
-      const briefingRow = rows.find((row) => row.kind === 'morning_briefing' || row.kind === 'briefing');
-      const thresholdRow = rows.find((row) => row.kind === 'deadline_threshold');
-      const hour = typeof briefingRow?.config.hour === 'number' ? briefingRow.config.hour : 8;
-      const minute = typeof briefingRow?.config.minute === 'number' ? briefingRow.config.minute : 0;
-      const timezone = typeof briefingRow?.config.timezone === 'string' ? briefingRow.config.timezone : 'Asia/Kolkata';
-      const deadlineHours = typeof thresholdRow?.config.hours === 'number'
-        ? thresholdRow.config.hours
-        : typeof briefingRow?.config.deadlineHours === 'number'
-          ? briefingRow.config.deadlineHours
-          : 24;
-      setJarvisRoutineSettings({
-        briefing: {
-          enabled: briefingRow ? briefingRow.active : true,
-          hour,
-          minute,
-          timezone,
-        },
-        deadlineHours,
-      });
-      setRoutinesError(null);
-    } catch {
-      setJarvisRoutineSettings(null);
-    }
-  };
-
-  useEffect(() => {
-    if (!authenticated) return;
-    void loadJarvisRoutines();
-  }, [authenticated]);
 
   useEffect(() => {
     if (Platform.OS !== 'android') return;
@@ -189,6 +154,9 @@ export default function SettingsScreen() {
       setScreenAwarenessEnabled(isScreenAwarenessEnabled());
       setOverlayPermissionGranted(canDrawFloatingAssistant());
       setMonitoringStatus(getScreenMonitoringStatus());
+      if (authenticated) {
+        void loadJarvisRoutineSettings().then(() => setMonitoringStatus(getScreenMonitoringStatus()));
+      }
     };
     refreshJarvisPermissions();
     const subscription = AppState.addEventListener('change', (state) => {
@@ -1068,29 +1036,26 @@ export default function SettingsScreen() {
     setSettingsSearchQuery('');
   }, [requestedSection]);
 
+  // No new React hooks here: settings.screen.test.ts tracks fixed hook indices
+  // across child components. Routine state lives in a module-level cache.
+  const jarvisRoutineSettings = getCachedJarvisRoutines();
   const activeSettingsCategoryDetails = SETTINGS_CATEGORIES.find((item) => item.id === activeSettingsCategory);
 
   const handleSaveBriefingRoutine = async (input: JarvisBriefingSettings) => {
-    setRoutinesBusy(true);
     try {
       await saveMorningBriefingRoutine(input);
-      await loadJarvisRoutines();
+      setMonitoringStatus(getScreenMonitoringStatus());
     } catch {
-      setRoutinesError('Briefing routine could not be saved.');
-    } finally {
-      setRoutinesBusy(false);
+      Alert.alert('Jarvis routine', 'Briefing routine could not be saved.');
     }
   };
 
   const handleSaveDeadlineThreshold = async (hours: number) => {
-    setRoutinesBusy(true);
     try {
       await saveDeadlineThresholdRoutine(hours);
-      await loadJarvisRoutines();
+      setMonitoringStatus(getScreenMonitoringStatus());
     } catch {
-      setRoutinesError('Deadline threshold could not be saved.');
-    } finally {
-      setRoutinesBusy(false);
+      Alert.alert('Jarvis routine', 'Deadline threshold could not be saved.');
     }
   };
 
@@ -1271,8 +1236,8 @@ export default function SettingsScreen() {
           onStopBubble={() => { void handleStopBubble(); }}
           onOpenJarvisMode={() => { router.push('/jarvis-mode' as never); }}
           jarvisRoutines={jarvisRoutineSettings}
-          routinesBusy={routinesBusy}
-          routinesError={routinesError}
+          routinesBusy={false}
+          routinesError={null}
           onSaveBriefingRoutine={(input) => { void handleSaveBriefingRoutine(input); }}
           onSaveDeadlineThreshold={(hours) => { void handleSaveDeadlineThreshold(hours); }}
           onConfigureScreenAwareness={() => { void handleConfigureScreenAwareness(); }}

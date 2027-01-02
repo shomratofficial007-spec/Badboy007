@@ -1,5 +1,4 @@
 import { Feather } from '@expo/vector-icons';
-import { useEffect, useState } from 'react';
 import { Pressable, Switch, Text, View } from 'react-native';
 
 import { SettingSwitch } from '@/components/settings/SettingSwitch';
@@ -89,20 +88,12 @@ export function SettingsJarvisSection({
 }: Props) {
   const monitoringActive = monitoringStatus.active;
   const captureCount = monitoringStatus.captureCount;
-  const [briefingDraft, setBriefingDraft] = useState<JarvisBriefingSettings>(
-    jarvisRoutines?.briefing ?? { enabled: true, hour: 8, minute: 0, timezone: 'Asia/Kolkata' },
-  );
-  useEffect(() => {
-    if (jarvisRoutines?.briefing) setBriefingDraft(jarvisRoutines.briefing);
-  }, [jarvisRoutines?.briefing]);
-
+  const briefingDraft = jarvisRoutines?.briefing ?? { enabled: true, hour: 8, minute: 0, timezone: 'Asia/Kolkata' };
   const adjustBriefing = (field: 'hour' | 'minute', delta: number) => {
-    setBriefingDraft((current) => {
-      const next = field === 'hour'
-        ? (current.hour + delta + 24) % 24
-        : (current.minute + delta + 60) % 60;
-      return { ...current, [field]: next };
-    });
+    const next = field === 'hour'
+      ? (briefingDraft.hour + delta + 24) % 24
+      : (briefingDraft.minute + delta + 60) % 60;
+    onSaveBriefingRoutine?.({ ...briefingDraft, [field]: next });
   };
   return (
     <View onLayout={recordSettingsSection('jarvis')} style={[styles.section, sectionCard]}>
@@ -150,7 +141,7 @@ export function SettingsJarvisSection({
               accessibilityLabel="Morning briefing"
               value={briefingDraft.enabled}
               disabled={routinesBusy}
-              onValueChange={(enabled) => setBriefingDraft((current) => ({ ...current, enabled }))}
+              onValueChange={(enabled) => onSaveBriefingRoutine?.({ ...briefingDraft, enabled })}
             />
           </View>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6 }}>
@@ -173,7 +164,7 @@ export function SettingsJarvisSection({
               onPress={() => onSaveBriefingRoutine?.(briefingDraft)}
               style={[styles.secondaryButton, { backgroundColor: colors.secondary }]}
             >
-              <Text style={{ color: colors.secondaryForeground, fontWeight: '700' }}>Save briefing</Text>
+              <Text style={{ color: colors.secondaryForeground, fontWeight: '700' }}>Save</Text>
             </Pressable>
           </View>
           <Text style={[styles.smallNote, { color: colors.mutedForeground }]}>

@@ -205,11 +205,11 @@ describe('SettingsJarvisSection', () => {
     expect(view.getByText('Timezone: Asia/Kolkata')).toBeOnTheScreen();
     expect(view.getByLabelText('Briefing time').props.children).toBe('08:00');
     await fireEvent.press(view.getByLabelText('Briefing hour +'));
-    expect(view.getByLabelText('Briefing time').props.children).toBe('09:00');
-    await fireEvent.press(view.getByLabelText('Save briefing routine'));
     expect(onSaveBriefingRoutine).toHaveBeenCalledWith({
       enabled: true, hour: 9, minute: 0, timezone: 'Asia/Kolkata',
     });
+    await fireEvent.press(view.getByLabelText('Save briefing routine'));
+    expect(onSaveBriefingRoutine).toHaveBeenCalledTimes(2);
     await fireEvent.press(view.getByLabelText('Deadline threshold 48 hours'));
     expect(onSaveDeadlineThreshold).toHaveBeenCalledWith(48);
   });

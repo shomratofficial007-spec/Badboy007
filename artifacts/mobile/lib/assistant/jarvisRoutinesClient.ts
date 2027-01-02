@@ -37,6 +37,40 @@ export async function listJarvisRoutineConfigs(requester = requestOwnerJson): Pr
     .filter((row): row is JarvisRoutineConfigView => row !== null);
 }
 
+export interface JarvisRoutineSettingsSnapshot {
+  briefing: { enabled: boolean; hour: number; minute: number; timezone: string } | null;
+  deadlineHours: number | null;
+}
+
+let cachedSnapshot: JarvisRoutineSettingsSnapshot | null = null;
+
+export function getCachedJarvisRoutines(): JarvisRoutineSettingsSnapshot | null {
+  return cachedSnapshot;
+}
+
+export async function loadJarvisRoutineSettings(requester = requestOwnerJson): Promise<JarvisRoutineSettingsSnapshot | null> {
+  try {
+    const rows = await listJarvisRoutineConfigs(requester);
+    const briefingRow = rows.find((row) => row.kind === 'morning_briefing' || row.kind === 'briefing');
+    const thresholdRow = rows.find((row) => row.kind === 'deadline_threshold');
+    const hour = typeof briefingRow?.config.hour === 'number' ? briefingRow.config.hour : 8;
+    const minute = typeof briefingRow?.config.minute === 'number' ? briefingRow.config.minute : 0;
+    const timezone = typeof briefingRow?.config.timezone === 'string' ? briefingRow.config.timezone : 'Asia/Kolkata';
+    const deadlineHours = typeof thresholdRow?.config.hours === 'number'
+      ? thresholdRow.config.hours
+      : typeof briefingRow?.config.deadlineHours === 'number'
+        ? briefingRow.config.deadlineHours
+        : 24;
+    cachedSnapshot = {
+      briefing: { enabled: briefingRow ? briefingRow.active : true, hour, minute, timezone },
+      deadlineHours,
+    };
+  } catch {
+    cachedSnapshot = null;
+  }
+  return cachedSnapshot;
+}
+
 export async function saveMorningBriefingRoutine(
   input: { enabled: boolean; hour: number; minute: number; timezone: string },
   requester = requestOwnerJson,
@@ -45,6 +79,7 @@ export async function saveMorningBriefingRoutine(
     kind: 'morning_briefing',
     config: input,
   }));
+  if (result.routine) await loadJarvisRoutineSettings(requester);
   return Boolean(result.routine);
 }
 
@@ -56,5 +91,6 @@ export async function saveDeadlineThresholdRoutine(
     kind: 'deadline_threshold',
     config: { hours },
   }));
+  if (result.routine) await loadJarvisRoutineSettings(requester);
   return Boolean(result.routine);
 }

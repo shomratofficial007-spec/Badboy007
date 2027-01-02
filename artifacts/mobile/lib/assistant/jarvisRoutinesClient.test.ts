@@ -45,16 +45,11 @@ test('routine save helpers POST the validated config payloads', async () => {
     await client.saveDeadlineThresholdRoutine(72),
     true,
   );
-  assert.deepEqual(calls, [
-    {
-      path: '/jarvis/routines',
-      method: 'POST',
-      body: { kind: 'morning_briefing', config: { enabled: true, hour: 9, minute: 30, timezone: 'UTC' } },
-    },
-    {
-      path: '/jarvis/routines',
-      method: 'POST',
-      body: { kind: 'deadline_threshold', config: { hours: 72 } },
-    },
-  ]);
+  assert.equal(calls[0].path, '/jarvis/routines');
+  assert.equal(calls[0].method, 'POST');
+  assert.deepEqual(calls[0].body, { kind: 'morning_briefing', config: { enabled: true, hour: 9, minute: 30, timezone: 'UTC' } });
+  assert.deepEqual(calls[1], { path: '/jarvis/routines', method: 'GET' });
+  assert.equal(calls[2].method, 'POST');
+  assert.deepEqual(calls[2].body, { kind: 'deadline_threshold', config: { hours: 72 } });
+  assert.deepEqual(calls[3], { path: '/jarvis/routines', method: 'GET' });
 });
