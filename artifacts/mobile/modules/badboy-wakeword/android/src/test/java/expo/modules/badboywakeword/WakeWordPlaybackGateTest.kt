@@ -15,6 +15,7 @@ class WakeWordPlaybackGateTest {
   fun suppressesWhilePlaybackIsActiveAndAppliesCooldownAfterItStops() {
     var now = 1_000L
     val gate = WakeWordPlaybackGate({ now })
+    gate.setBargeInEnabled(false)
     gate.setPlaybackActive(true)
     assertTrue(gate.isSuppressed())
 
@@ -33,6 +34,7 @@ class WakeWordPlaybackGateTest {
   fun repeatedInactivityDoesNotExtendCooldown() {
     var now = 1_000L
     val gate = WakeWordPlaybackGate({ now })
+    gate.setBargeInEnabled(false)
     gate.setPlaybackActive(true)
     gate.setPlaybackActive(false)
     now += 400
@@ -42,8 +44,22 @@ class WakeWordPlaybackGateTest {
   }
 
   @Test
-  fun bargeInDisabledByDefaultKeepsPlaybackSuppression() {
+  fun bargeInDefaultsOnMatchesJsSettingDefault() {
     val gate = WakeWordPlaybackGate({ 1_000L })
+    assertTrue(gate.isBargeInEnabled())
+    gate.setPlaybackActive(true)
+    // Default ON: wake detection keeps running during playback so the wake
+    // phrase can interrupt TTS; JS-side onset/confidence/cooldown still guard.
+    assertFalse(gate.isSuppressed())
+    // Post-playback echo cooldown still applies.
+    gate.setPlaybackActive(false)
+    assertTrue(gate.isSuppressed())
+  }
+
+  @Test
+  fun bargeInDisabledKeepsPlaybackSuppression() {
+    val gate = WakeWordPlaybackGate({ 1_000L })
+    gate.setBargeInEnabled(false)
     assertFalse(gate.isBargeInEnabled())
     gate.setPlaybackActive(true)
     assertTrue(gate.isSuppressed())
@@ -75,6 +91,7 @@ class WakeWordPlaybackGateTest {
   fun playbackRestartingDuringCooldownSuppressesImmediatelyAndRestartsCooldown() {
     var now = 1_000L
     val gate = WakeWordPlaybackGate({ now })
+    gate.setBargeInEnabled(false)
     gate.setPlaybackActive(true)
     gate.setPlaybackActive(false)
     now += 200

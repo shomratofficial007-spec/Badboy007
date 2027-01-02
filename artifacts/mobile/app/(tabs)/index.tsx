@@ -69,8 +69,20 @@ import { isNearLatestMessageList } from '@/lib/assistant/chatHistoryScroll';
 import { getResponsiveScale, shouldUseCompactLayout } from '@/lib/assistant/responsiveLayout';
 import { dismissKeyboardOnBack } from '@/lib/assistant/keyboardBehavior';
 import { getOfflineWakeWordStatus, setWakeWordBargeInEnabled, startOfflineWakeWord, stopOfflineWakeWord, subscribeToWakeWord, subscribeToWakeWordStatus } from '@/lib/assistant/wakeWord';
-import { decideBargeIn, resolveJarvisVoiceLocale } from '@/lib/assistant/jarvisVoicePhase3';
-import { jarvisClient, jarvisFallsBackToChat } from '@/lib/assistant/jarvisMode';
+import {
+  applyPronunciationDictionary,
+  decideBargeIn,
+  hasRealSpeechOnset,
+  resolveJarvisVoiceLocale,
+  shouldKeepForegroundListeningLoop,
+} from '@/lib/assistant/jarvisVoicePhase3';
+import { setJarvisUserSpeaking } from '@/lib/assistant/jarvisAlertDelivery';
+import {
+  jarvisClient,
+  jarvisFallsBackToChat,
+  subscribeJarvisState,
+  type JarvisMode,
+} from '@/lib/assistant/jarvisMode';
 import { getActiveCustomSkillContext } from '@/lib/assistant/skillStorage';
 import { loadEnabledPluginIds } from '@/lib/assistant/pluginStorage';
 import { getDeveloperModeSkillContext } from '@/lib/assistant/developerModeSkill';
@@ -142,6 +154,10 @@ export default function ChatScreen() {
   const [voiceStandbyOffline, setVoiceStandbyOffline] = useState(false);
   const [wakeWordReady, setWakeWordReady] = useState(false);
   const [liveTranscript, setLiveTranscript] = useState('');
+  const [jarvisMode, setJarvisMode] = useState<JarvisMode>('off');
+  const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
+  const foregroundListeningSuppressedRef = useRef(false);
+  const foregroundLoopOwnedRef = useRef(false);
   const keyboardVisibleRef = useRef(false);
 
   useEffect(() => {
@@ -197,6 +213,8 @@ export default function ChatScreen() {
   const sendMessageRef = useRef<(rawText: string) => Promise<boolean>>(async () => false);
   const audioRecorder = useAudioRecorder(VOICE_RECORDING_OPTIONS);
   const audioRecorderState = useAudioRecorderState(audioRecorder, 250);
+  const audioRecorderStateRef = useRef(audioRecorderState);
+  audioRecorderStateRef.current = audioRecorderState;
   const audioRecordingStartedRef = useRef(false);
   const transcriptionInFlightRef = useRef(false);
   const voiceTurnFinalizationRef = useRef<Promise<void> | null>(null);
@@ -330,9 +348,56 @@ export default function ChatScreen() {
     setSelectedLang(resolveJarvisVoiceLocale(settings.jarvisVoiceLanguage, settings.voiceLanguage).sttLocale);
   }, [settings.jarvisVoiceLanguage, settings.voiceLanguage]);
   // Phase 3: push the barge-in setting to the native wake gate (default ON).
+  // The root layout also syncs this at app start so it applies even when the
+  // Chat screen is not mounted.
   useEffect(() => {
     setWakeWordBargeInEnabled(settings.jarvisBargeIn !== false);
   }, [settings.jarvisBargeIn]);
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      setAppActive(state === 'active');
+    });
+    return () => subscription.remove();
+  }, []);
+  // Phase 3 foreground listening: know the Jarvis mode while the setting is
+  // on, react immediately to mode changes from Jarvis Mode, and refresh on
+  // foreground resume / periodic poll.
+  useEffect(() => {
+    if (!settings.jarvisForegroundListening) {
+      setJarvisMode('off');
+      return;
+    }
+    let cancelled = false;
+    const apply = (next: { mode: JarvisMode }) => {
+      if (!cancelled) setJarvisMode(next.mode);
+    };
+    const refresh = () => {
+      void jarvisClient.getState().then(apply).catch(() => undefined);
+    };
+    const stateSubscription = subscribeJarvisState(apply);
+    refresh();
+    const appStateSubscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') refresh();
+    });
+    const timer = setInterval(() => {
+      if (AppState.currentState === 'active') refresh();
+    }, 20_000);
+    return () => {
+      cancelled = true;
+      stateSubscription.remove();
+      appStateSubscription.remove();
+      clearInterval(timer);
+    };
+  }, [settings.jarvisForegroundListening]);
+  // Phase 3 shared alert delivery busy state: while the user is in a voice
+  // session/dictation, proactive alert speech is skipped (no hardcoded false).
+  const userSpeakingNow = voiceSessionMode !== null || listening || transcribing;
+  useEffect(() => {
+    setJarvisUserSpeaking('chat', userSpeakingNow);
+  }, [userSpeakingNow]);
+  useEffect(() => () => {
+    setJarvisUserSpeaking('chat', false);
+  }, []);
   useEffect(() => {
     if (!settings.voiceOutputEnabled) {
       stopSpeaking();
@@ -467,6 +532,7 @@ export default function ChatScreen() {
     // that turn's spoken answer alive; an explicit stop during streaming
     // clears the capture at the call site via suppressAutoSpeak.
     if (!shouldSpeakAssistantReply(voiceSessionAtEntry || voiceSessionActiveRef.current, settings.voiceOutputEnabled) || !text.trim()) return;
+    const spokenText = applyPronunciationDictionary(text, settings.pronunciationDictionary ?? {});
     // Never speak over an active recognizer/recorder: release the mic and
     // switch the audio session to playback first (TTS stays silent while
     // the session is in recording mode — verified on device).
@@ -489,17 +555,18 @@ export default function ChatScreen() {
       setSpeakingText(text);
       // Voice turns run in the background bubble by design: allow playback
       // to continue there instead of being stopped on AppState change.
-      const started = speak(text, selectedLang, {
+      const started = speak(spokenText, selectedLang, {
         onDone: settle,
         onError: settle,
         onStopped: settle,
       }, settings.voiceIdentifier, { allowBackgroundPlayback: true });
       if (!started) settle();
     });
-  }, [claimSpeakingOwner, releaseSpeakingOwner, selectedLang, settings.voiceIdentifier, settings.voiceOutputEnabled]);
+  }, [claimSpeakingOwner, releaseSpeakingOwner, selectedLang, settings.pronunciationDictionary, settings.voiceIdentifier, settings.voiceOutputEnabled]);
 
   const speakReplyMessage = useCallback(async (messageId: string, text: string) => {
     if (!settings.voiceOutputEnabled || !text.trim()) return;
+    const spokenText = applyPronunciationDictionary(text, settings.pronunciationDictionary ?? {});
     // Same audio-session handling as speakVoiceReply: after a manual voice
     // turn the session is still in recording mode, where Android TTS stays
     // silent (verified on device). Switch to playback BEFORE speaking, or
@@ -519,14 +586,14 @@ export default function ChatScreen() {
         resolve();
       };
       claimSpeakingOwner(messageId);
-      const started = speak(text, selectedLang, {
+      const started = speak(spokenText, selectedLang, {
         onDone: () => settle(false),
         onError: () => settle(true),
         onStopped: () => settle(false),
       }, settings.voiceIdentifier);
       if (!started) settle(true);
     });
-  }, [claimSpeakingOwner, releaseSpeakingOwner, selectedLang, setError, settings.voiceIdentifier, settings.voiceOutputEnabled]);
+  }, [claimSpeakingOwner, releaseSpeakingOwner, selectedLang, setError, settings.pronunciationDictionary, settings.voiceIdentifier, settings.voiceOutputEnabled]);
 
   const resumeWakeWord = useCallback(async () => {
     if (!voiceSessionActiveRef.current || voiceSessionModeRef.current !== null) return;
@@ -1811,6 +1878,10 @@ export default function ChatScreen() {
 
   useEffect(() => {
     const subscription = subscribeToFloatingAssistantStop(() => {
+      // Bubble/notification Stop ends the foreground listening loop too; it
+      // must not immediately auto-restart until the mode/setting changes.
+      foregroundListeningSuppressedRef.current = true;
+      foregroundLoopOwnedRef.current = false;
       void stopActiveVoiceSession();
     });
     return () => subscription.remove();
@@ -1835,8 +1906,52 @@ export default function ChatScreen() {
   const stopLiveVoiceConversation = useCallback(async () => {
     // Phone-off/active live button always stops; it never toggles into a new
     // session even if the UI briefly lagged behind the ref state.
+    foregroundListeningSuppressedRef.current = true;
+    foregroundLoopOwnedRef.current = false;
     await stopActiveVoiceSession();
   }, [stopActiveVoiceSession]);
+
+  // Phase 3 foreground listening loop: only while the app is foreground, the
+  // Jarvis mode is `listening`, and Settings > Jarvis listening mode is on.
+  // Starts the existing Live Voice Conversation loop, stops it when the
+  // mode/setting/foreground condition ends, and stays stopped after an
+  // explicit bubble/composer stop until the mode or setting changes.
+  const foregroundLoopEnabled =
+    appActive &&
+    settings.jarvisForegroundListening === true &&
+    jarvisMode === 'listening';
+  const foregroundLoopWanted =
+    foregroundLoopEnabled &&
+    Platform.OS !== 'web' &&
+    settings.voiceInputEnabled &&
+    settings.voiceProcessingConsent &&
+    settings.voiceOutputEnabled;
+  const previousForegroundLoopEnabledRef = useRef(false);
+  useEffect(() => {
+    if (previousForegroundLoopEnabledRef.current === foregroundLoopEnabled) return;
+    previousForegroundLoopEnabledRef.current = foregroundLoopEnabled;
+    // A mode/setting/foreground transition clears an earlier manual stop.
+    foregroundListeningSuppressedRef.current = false;
+    const wasOwned = foregroundLoopOwnedRef.current;
+    foregroundLoopOwnedRef.current = false;
+    if (!foregroundLoopEnabled && wasOwned && voiceSessionModeRef.current === 'live') {
+      void stopActiveVoiceSession();
+    }
+  }, [foregroundLoopEnabled, stopActiveVoiceSession]);
+  useEffect(() => {
+    if (foregroundLoopWanted) return;
+    if (foregroundLoopOwnedRef.current && voiceSessionModeRef.current === 'live') {
+      foregroundLoopOwnedRef.current = false;
+      void stopActiveVoiceSession();
+    }
+  }, [foregroundLoopWanted, stopActiveVoiceSession]);
+  useEffect(() => {
+    if (!foregroundLoopWanted || foregroundListeningSuppressedRef.current) return;
+    if (foregroundLoopOwnedRef.current) return;
+    if (voiceSessionModeRef.current !== null || listening || transcribing || busy) return;
+    foregroundLoopOwnedRef.current = true;
+    void startLiveVoiceConversation();
+  }, [foregroundLoopWanted, listening, transcribing, busy, startLiveVoiceConversation]);
 
   // Phase 3 bubble mic button: badboyai://jarvis?action=listen lands here
   // (forwarded by app/jarvis.tsx). Interrupt any TTS playback (tap-bubble
@@ -1881,17 +1996,32 @@ export default function ChatScreen() {
       if (!active || wakeHandoffRef.current) return;
       // Phase 3 barge-in: a wake phrase during TTS may interrupt playback
       // and fall through to the normal wake handoff (start listening).
-      // decideBargeIn keeps the echo guards: speech onset is required (the
-      // native detector only fires on mic audio), confidence threshold and
-      // a cooldown since the last barge-in; never during recording/meeting
-      // capture (a capture session owns voiceSessionModeRef here).
+      // decideBargeIn keeps the echo guards: REAL measured mic onset
+      // (native energy/voice-band, JS VAD/metring below) is required,
+      // confidence threshold and a cooldown since the last barge-in; never
+      // while the user Recording/Meeting Mode setting is on (no OS call
+      // detection on this stack; ordinary voice sessions do not block).
+      const nowMs = Date.now();
+      const speechOnset = hasRealSpeechOnset({
+        wakeEventOnset: wakeEvent?.speechOnset ?? null,
+        wakeEnergyDb: wakeEvent?.energyDb ?? null,
+        speechDetected: voiceSessionModeRef.current !== null && speechDetectedRef.current,
+        lastVoiceActivityAtMs: lastVoiceActivityAtRef.current,
+        meteringActive:
+          audioRecordingStartedRef.current &&
+          audioRecorderStateRef.current.isRecording &&
+          isVoiceActivityFrame(audioRecorderStateRef.current.metering),
+        nowMs,
+      });
       const bargeIn = decideBargeIn({
         bargeInEnabled: settings.jarvisBargeIn !== false,
         playbackActive: isSpeechActive(),
-        recordingOrMeeting: voiceSessionModeRef.current !== null,
-        speechOnset: true,
+        // Explicit user-controlled recording/meeting flag only; an ordinary
+        // voice session is not a recording/meeting (no OS call detection).
+        recordingOrMeeting: settings.jarvisRecordingMode === true,
+        speechOnset,
         confidence: wakeEvent?.confidence ?? null,
-        nowMs: Date.now(),
+        nowMs,
         lastBargeInMs: lastBargeInRef.current,
       });
       if (bargeIn.action === 'stop-and-listen') {
@@ -2084,7 +2214,7 @@ export default function ChatScreen() {
       // onTaskRemoved; a re-mounted effect re-activates and re-checks status.
       wakeWordLifecycle.detach(generation);
     };
-  }, [ensureVoiceMicrophonePermission, settings.floatingAssistantEnabled, settings.jarvisBargeIn, settings.voiceProcessingConsent, settings.wakeWordEnabled, settings.voiceInputEnabled, setVoiceSession, updateSettings, wakeWordLifecycle]);
+  }, [ensureVoiceMicrophonePermission, settings.floatingAssistantEnabled, settings.jarvisBargeIn, settings.jarvisRecordingMode, settings.voiceProcessingConsent, settings.wakeWordEnabled, settings.voiceInputEnabled, setVoiceSession, updateSettings, wakeWordLifecycle]);
 
   const captureCurrentScreen = useCallback(async (delayMs = 0) => {
     if (Platform.OS === 'android' && !isScreenAwarenessEnabled()) {
@@ -2379,17 +2509,22 @@ export default function ChatScreen() {
     setError(null);
     claimSpeakingOwner(message.id);
     const release = () => releaseSpeakingOwner(message.id);
-    const started = speak(message.content, selectedLang, {
-      onDone: release,
-      onStopped: release,
-      onError: () => {
-        if (release()) {
-          setError('উত্তরটি শোনানো যায়নি। আবার চেষ্টা করুন।');
-        }
+    const started = speak(
+      applyPronunciationDictionary(message.content, settings.pronunciationDictionary ?? {}),
+      selectedLang,
+      {
+        onDone: release,
+        onStopped: release,
+        onError: () => {
+          if (release()) {
+            setError('উত্তরটি শোনানো যায়নি। আবার চেষ্টা করুন।');
+          }
+        },
       },
-    }, settings.voiceIdentifier);
+      settings.voiceIdentifier,
+    );
     if (!started) release();
-  }, [claimSpeakingOwner, releaseSpeakingOwner, selectedLang, setError, speakingMessageId, settings.voiceIdentifier, settings.voiceOutputEnabled]);
+  }, [claimSpeakingOwner, releaseSpeakingOwner, selectedLang, setError, speakingMessageId, settings.pronunciationDictionary, settings.voiceIdentifier, settings.voiceOutputEnabled]);
 
   const shareMessage = async (message: ChatMessage) => {
     if (busy) {

@@ -251,8 +251,14 @@ internal object BadboyWakeWordBridge {
     val data = status(); if (message != null) data.putString("message", message)
     emit?.invoke("onWakeWordStatus", data)
   }
-  fun detected(confidence: Float) {
-    val data = Bundle().apply { putString("phrase", "hey-badboy"); putDouble("confidence", confidence.toDouble()); putLong("timestamp", System.currentTimeMillis()) }
+  fun detected(confidence: Float, speechOnset: Boolean, energyDb: Float) {
+    val data = Bundle().apply {
+      putString("phrase", "hey-badboy")
+      putDouble("confidence", confidence.toDouble())
+      putLong("timestamp", System.currentTimeMillis())
+      putBoolean("speechOnset", speechOnset)
+      putDouble("energyDb", energyDb.toDouble())
+    }
     emit?.invoke("onWakeWordDetected", data)
   }
 }

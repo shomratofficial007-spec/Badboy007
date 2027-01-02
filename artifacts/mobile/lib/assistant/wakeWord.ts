@@ -17,6 +17,10 @@ export interface WakeWordEvent {
   phrase: 'hey-badboy';
   confidence: number;
   timestamp: number;
+  /** Real measured speech onset from the native mic energy/voice-band gate. */
+  speechOnset?: boolean;
+  /** Measured mic energy (dB) when the native detector fired. */
+  energyDb?: number;
 }
 type NativeWakeWordModule = {
   isSupported(): boolean;

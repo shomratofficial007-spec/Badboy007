@@ -38,6 +38,9 @@ class BadboyWakeWordService : Service() {
  private val rate=16000; private val size=16000; private val hop=1600
  private val ring=FloatArray(size); private var pos=0; private var filled=0
  private var last=0L; private var streak=0; private var ema=0.0
+ // Recent above-threshold voice-band frames from the live microphone stream;
+ // used only to report a real measured speech onset with the wake event.
+ private var recentVoiceFrames=0
  // NotificationChannel requires API 26; the module gate now admits API 26+,
  // and this guard keeps the service safe if it is ever started below that.
  override fun onCreate(){super.onCreate();if(Build.VERSION.SDK_INT>=26){val channel=NotificationChannel("badboy_wake_silent_v2","Hey Badboy",NotificationManager.IMPORTANCE_LOW).apply{setSound(null,null);enableVibration(false);enableLights(false)};getSystemService(NotificationManager::class.java).createNotificationChannel(channel)}}
@@ -257,7 +260,10 @@ class BadboyWakeWordService : Service() {
     for(i in 0 until n){var v=pcm[i]/32768f;inputEnergy+=v.toDouble()*v;filters.forEach{v=it.run(v)};voiceBandEnergy+=v.toDouble()*v;ring[pos]=v;pos=(pos+1)%size}
     filled=min(size,filled+n)
     val voiceBandFraction=voiceBandEnergy/inputEnergy.coerceAtLeast(1e-12)
-    if(voiceBandFraction<0.15){streak=0;continue}
+    if(voiceBandFraction<0.15){streak=0;recentVoiceFrames=0;continue}
+    val frameRms=inputEnergy/n.coerceAtLeast(1)
+    val frameDb=10*log10(frameRms.coerceAtLeast(1e-10))
+    recentVoiceFrames=if(frameDb>=-50.0)min(12,recentVoiceFrames+1)else max(0,recentVoiceFrames-1)
     if(filled==size)infer(filters)
    }
   }catch(e:Exception){
@@ -270,14 +276,18 @@ class BadboyWakeWordService : Service() {
   finally{running=false;try{audio?.stop()}catch(_:Exception){};audio?.release();audio=null;releaseAudioEffects();model?.close();model=null}
  }
  private fun resetDetector(filters: List<Biquad>){
-  ring.fill(0f);pos=0;filled=0;last=0L;streak=0;ema=0.0
+  ring.fill(0f);pos=0;filled=0;last=0L;streak=0;ema=0.0;recentVoiceFrames=0
   filters.forEach{it.reset()}
  }
  private fun infer(filters: List<Biquad>){
   if(BadboyWakeWordBridge.playbackGate.isSuppressed()){resetDetector(filters);return}
   val x=FloatArray(size);var peak=0f;var energy=0.0
   for(i in 0 until size){val v=ring[(pos+i)%size];x[i]=v;peak=max(peak,abs(v));energy+=v.toDouble()*v}
-  if(20*log10(sqrt(energy/size).coerceAtLeast(1e-10)) < -55 || peak<1e-5f){streak=0;return}
+  val energyDb=20*log10(sqrt(energy/size).coerceAtLeast(1e-10))
+  if(energyDb < -55 || peak<1e-5f){streak=0;return}
+  // Real onset from measured mic energy + recent voice-band frames (never a
+  // hardcoded JS value): informs the barge-in echo guard in decideBargeIn.
+  val speechOnset=energyDb>=-50.0 && peak>=1e-5f && recentVoiceFrames>=2
   val gain=0.707f/peak;for(i in x.indices)x[i]*=gain
   val outputTensor=model!!.getOutputTensor(0)
   val output=ByteBuffer.allocateDirect(outputTensor.numBytes()).order(ByteOrder.nativeOrder())
@@ -296,7 +306,7 @@ class BadboyWakeWordService : Service() {
    try{audio?.release()}catch(_:Exception){}
    audio=null
    BadboyWakeWordBridge.update("triggered",true)
-   BadboyWakeWordBridge.detected(ema.toFloat())
+   BadboyWakeWordBridge.detected(ema.toFloat(), speechOnset, energyDb.toFloat())
    val saved=CombinedServiceState.load(this)
    if(saved.terminalRunning){
     val updated=saved.copy(wakeWordRunning=false)
