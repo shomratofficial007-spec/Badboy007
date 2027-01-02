@@ -34,6 +34,7 @@ import {
 import { getResponsiveScale, shouldUseCompactLayout } from '@/lib/assistant/responsiveLayout';
 import { dictateOnce, getVoiceErrorMessage, speak, stopSpeaking } from '@/lib/assistant/voice';
 import { resolveJarvisVoiceLocale } from '@/lib/assistant/jarvisVoicePhase3';
+import { jarvisClient, jarvisFallsBackToChat } from '@/lib/assistant/jarvisMode';
 import { listDeveloperProjects } from '@/lib/assistant/developerData';
 import {
   createDeveloperThread,
@@ -367,6 +368,32 @@ export default function DeveloperChatScreen() {
       updatedAt: new Date().toISOString(),
     };
     setActiveThread(working);
+    // Phase 3 router unification (same rule as main chat): typed text and
+    // voice transcripts (voice only fills the draft, then this same send)
+    // try the Jarvis answer router first; `no_route`/failure falls through
+    // to the existing Developer pipeline. Approval-gated skills only ever
+    // surface their `needs_approval` reply here — no auto-approval.
+    if (!attachmentsToSend.length && text) {
+      try {
+        const routed = await jarvisClient.ask(text);
+        if (!jarvisFallsBackToChat(routed.status)) {
+          const routedThread: DeveloperThread = {
+            ...working,
+            messages: working.messages.map((message) => (
+              message.id === answer.id
+                ? { ...message, content: routed.reply || 'Jarvis কোনো উত্তর দিতে পারেনি।' }
+                : message
+            )),
+            updatedAt: new Date().toISOString(),
+          };
+          setActiveThread(routedThread);
+          setBusy(false);
+          return;
+        }
+      } catch {
+        // Router unavailable: existing Developer pipeline below is the fallback.
+      }
+    }
     const delivered = await deliverReply(working, baseThread.messages, userMessage.content, attachmentsToSend);
     if (!delivered && attachmentsToSend.length) {
       // Restore the attachments so the user can retry without re-picking.

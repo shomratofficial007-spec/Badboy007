@@ -70,6 +70,7 @@ import { getResponsiveScale, shouldUseCompactLayout } from '@/lib/assistant/resp
 import { dismissKeyboardOnBack } from '@/lib/assistant/keyboardBehavior';
 import { getOfflineWakeWordStatus, setWakeWordBargeInEnabled, startOfflineWakeWord, stopOfflineWakeWord, subscribeToWakeWord, subscribeToWakeWordStatus } from '@/lib/assistant/wakeWord';
 import { decideBargeIn, resolveJarvisVoiceLocale } from '@/lib/assistant/jarvisVoicePhase3';
+import { jarvisClient, jarvisFallsBackToChat } from '@/lib/assistant/jarvisMode';
 import { getActiveCustomSkillContext } from '@/lib/assistant/skillStorage';
 import { loadEnabledPluginIds } from '@/lib/assistant/pluginStorage';
 import { getDeveloperModeSkillContext } from '@/lib/assistant/developerModeSkill';
@@ -1074,6 +1075,37 @@ export default function ChatScreen() {
     });
     setBusy(true);
     setChainProviderLabel(null);
+
+    // Phase 3 router unification: typed text AND voice transcripts enter
+    // through this same sendMessage, so the Phase 1 Jarvis answer router
+    // gets first chance for both. `no_route` (or any router failure) falls
+    // through to the existing chat pipeline below unchanged; side-effecting
+    // skills stay behind the server-side approval gate (`needs_approval`
+    // only displays a reply here — nothing executes without approval).
+    if (!attachmentCount && text && !awaitingSongName) {
+      try {
+        const routed = await jarvisClient.ask(text);
+        if (!jarvisFallsBackToChat(routed.status)) {
+          answer = { ...answer, content: routed.reply || 'Jarvis কোনো উত্তর দিতে পারেনি।' };
+          const routedAnswer = answer;
+          if (isActiveConversation()) {
+            setMessages((current) => current.map((message) => message.id === routedAnswer.id ? routedAnswer : message));
+            setBusy(false);
+            setChainProviderLabel(null);
+          }
+          releaseGeneration(controller);
+          if (!isActiveConversation()) return true;
+          if (voiceSessionAtEntry) {
+            const speakForced = !suppressAutoSpeakForNextReplyRef.current;
+            suppressAutoSpeakForNextReplyRef.current = false;
+            await speakVoiceReply(routedAnswer.content, speakForced);
+          }
+          return true;
+        }
+      } catch {
+        // Router unavailable: ordinary chat below remains the fallback.
+      }
+    }
 
     if (awaitingSongName) {
       try {

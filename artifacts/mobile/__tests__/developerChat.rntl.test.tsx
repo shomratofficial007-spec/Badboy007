@@ -178,6 +178,46 @@ describe('DeveloperChatScreen', () => {
     await waitFor(() => expect(mockSaveThread).toHaveBeenCalled());
   });
 
+  it('runs the Jarvis answer router first for typed text and skips chat on a routed reply', async () => {
+    const { jarvisClient } = require('@/lib/assistant/jarvisMode') as typeof import('@/lib/assistant/jarvisMode');
+    const askSpy = jest.spyOn(jarvisClient, 'ask').mockResolvedValue({
+      status: 'completed',
+      reply: 'রাউটার ডেভ উত্তর',
+      skillId: 'web_information',
+      skillName: 'Web & Information Gathering',
+    });
+    try {
+      await render(<DeveloperChatScreen />);
+      await screen.findByText('আগের ডেভেলপার বার্তা');
+
+      await fireEvent.changeText(screen.getByLabelText('আপনার প্রশ্ন'), 'search the web for news');
+      await fireEvent.press(screen.getByLabelText('পাঠান'));
+
+      await waitFor(() => expect(screen.getByText('রাউটার ডেভ উত্তর')).toBeOnTheScreen());
+      expect(askSpy).toHaveBeenCalledWith('search the web for news');
+      expect(mockStreamAgenticReply).not.toHaveBeenCalled();
+    } finally {
+      askSpy.mockRestore();
+    }
+  });
+
+  it('falls back to the developer chat pipeline when the router returns no_route', async () => {
+    const { jarvisClient } = require('@/lib/assistant/jarvisMode') as typeof import('@/lib/assistant/jarvisMode');
+    const askSpy = jest.spyOn(jarvisClient, 'ask').mockResolvedValue({ status: 'no_route', reply: '' });
+    try {
+      await render(<DeveloperChatScreen />);
+      await screen.findByText('আগের ডেভেলপার বার্তা');
+
+      await fireEvent.changeText(screen.getByLabelText('আপনার প্রশ্ন'), 'একটা কাজ করো');
+      await fireEvent.press(screen.getByLabelText('পাঠান'));
+
+      await waitFor(() => expect(mockStreamAgenticReply).toHaveBeenCalled());
+      expect(await screen.findByText('ডেভেলপার উত্তর')).toBeOnTheScreen();
+    } finally {
+      askSpy.mockRestore();
+    }
+  });
+
   it('keeps the second answer stoppable after it replaces the first active playback', async () => {
     let activeCallbacks: {
       onStopped?: () => void;
