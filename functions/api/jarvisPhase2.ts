@@ -37,18 +37,24 @@ export async function listPushTokens(
   }
 }
 
-/** Best-effort Expo push. Only when EXPO_PUSH_ENABLED is truthy. Never throws. */
-export async function tryExpoPush(
+export interface ExpoPushTicket {
+  id?: string;
+  status?: string;
+  message?: string;
+}
+
+/** Best-effort Expo push with ticket details (never contains device tokens). */
+export async function tryExpoPushWithTickets(
   env: JarvisEnv & { EXPO_PUSH_ENABLED?: string; EXPO_ACCESS_TOKEN?: string },
   tokens: string[],
   title: string,
   body: string,
   data: Record<string, unknown>,
   fetcher: typeof fetch = fetch,
-): Promise<number> {
-  if (!tokens.length) return 0;
+): Promise<{ sent: number; tickets: ExpoPushTicket[] }> {
+  if (!tokens.length) return { sent: 0, tickets: [] };
   const enabled = String(env.EXPO_PUSH_ENABLED ?? "").toLowerCase();
-  if (enabled !== "1" && enabled !== "true" && enabled !== "yes") return 0;
+  if (enabled !== "1" && enabled !== "true" && enabled !== "yes") return { sent: 0, tickets: [] };
   const messages = tokens.map((to) => ({
     to,
     title: title.slice(0, 100),
@@ -68,12 +74,28 @@ export async function tryExpoPush(
       headers,
       body: JSON.stringify(messages),
     });
-    if (!res.ok) return 0;
-    const json = (await res.json()) as { data?: Array<{ status?: string }> };
-    return (json.data ?? []).filter((t) => t.status === "ok").length;
+    if (!res.ok) return { sent: 0, tickets: [] };
+    const json = (await res.json()) as { data?: ExpoPushTicket[] };
+    const tickets = (json.data ?? []).map((ticket) => ({
+      ...(typeof ticket.id === "string" ? { id: ticket.id.slice(0, 120) } : {}),
+      ...(typeof ticket.status === "string" ? { status: ticket.status.slice(0, 40) } : {}),
+    }));
+    return { sent: tickets.filter((ticket) => ticket.status === "ok").length, tickets };
   } catch {
-    return 0;
+    return { sent: 0, tickets: [] };
   }
+}
+
+/** Best-effort Expo push. Only when EXPO_PUSH_ENABLED is truthy. Never throws. */
+export async function tryExpoPush(
+  env: JarvisEnv & { EXPO_PUSH_ENABLED?: string; EXPO_ACCESS_TOKEN?: string },
+  tokens: string[],
+  title: string,
+  body: string,
+  data: Record<string, unknown>,
+  fetcher: typeof fetch = fetch,
+): Promise<number> {
+  return (await tryExpoPushWithTickets(env, tokens, title, body, data, fetcher)).sent;
 }
 
 export interface JarvisRoutineView {
@@ -263,4 +285,138 @@ export async function queueDeadlineSoonAlerts(
     /* deadline_at may be missing until migration 0011 */
   }
   return queued;
+}
+
+type Phase2InsertAlert = (
+  db: D1Database,
+  ownerId: string,
+  kind: string,
+  payload: Record<string, unknown>,
+  now: Date,
+  options: { dedupeKey?: string | null },
+) => Promise<unknown>;
+
+/** sponsor_reply_pending from explicit structured category only; never parses text. */
+export async function queueSponsorReplyAlerts(
+  db: D1Database,
+  ownerId: string,
+  insertAlert: Phase2InsertAlert,
+  now = new Date(),
+): Promise<number> {
+  let queued = 0;
+  try {
+    const dateKey = now.toISOString().slice(0, 10);
+    const rows = await db
+      .prepare(
+        `SELECT memory_id, content
+         FROM agent_project_memory
+         WHERE owner_id = ? AND confirmed = 1 AND deleted_at IS NULL
+           AND category = 'sponsor_reply_pending'
+         ORDER BY updated_at DESC LIMIT 20`,
+      )
+      .bind(ownerId)
+      .all<{ memory_id: string; content: string }>();
+    for (const row of rows.results ?? []) {
+      const result = await insertAlert(
+        db,
+        ownerId,
+        "sponsor_reply_pending",
+        {
+          memoryId: row.memory_id,
+          title: "Sponsor reply pending",
+          message: (row.content ?? "").slice(0, 400),
+        },
+        now,
+        { dedupeKey: `sponsor_reply_pending:${row.memory_id}:${dateKey}` },
+      );
+      if (result) queued += 1;
+    }
+  } catch {
+    /* structured memory unavailable */
+  }
+  return queued;
+}
+
+/** skill_job_failed from internal_skill_jobs; deduped by job id per day. */
+export async function queueInternalSkillJobFailedAlerts(
+  db: D1Database,
+  ownerId: string,
+  insertAlert: Phase2InsertAlert,
+  now = new Date(),
+  horizonHours = 24,
+): Promise<number> {
+  let queued = 0;
+  try {
+    const since = new Date(now.getTime() - horizonHours * 60 * 60 * 1000).toISOString();
+    const dateKey = now.toISOString().slice(0, 10);
+    const rows = await db
+      .prepare(
+        `SELECT job_id, skill_id, tool_name, error, updated_at
+         FROM internal_skill_jobs
+         WHERE owner_id = ? AND status = 'failed' AND updated_at >= ?
+         ORDER BY updated_at DESC LIMIT 20`,
+      )
+      .bind(ownerId, since)
+      .all<{ job_id: string; skill_id: string; tool_name: string; error: string | null; updated_at: string }>();
+    for (const row of rows.results ?? []) {
+      const result = await insertAlert(
+        db,
+        ownerId,
+        "skill_job_failed",
+        {
+          jobId: row.job_id,
+          skillId: row.skill_id,
+          toolName: row.tool_name,
+          title: "Internal skill job failed",
+          body: `${row.skill_id}/${row.tool_name} failed${row.error ? `: ${String(row.error).slice(0, 200)}` : ""}.`,
+        },
+        now,
+        { dedupeKey: `internal_job_failed:${row.job_id}:${dateKey}` },
+      );
+      if (result) queued += 1;
+    }
+  } catch {
+    /* internal_skill_jobs table unavailable */
+  }
+  return queued;
+}
+
+/** Owner-scoped upsert of a config-driven routine (config_json). */
+export async function upsertJarvisRoutineConfig(
+  db: D1Database,
+  ownerId: string,
+  input: {
+    routineId?: string;
+    kind: "morning_briefing" | "deadline_threshold";
+    config: Record<string, unknown>;
+    active: boolean;
+    name: string;
+    schedule: string | null;
+  },
+  now = new Date(),
+): Promise<JarvisRoutineView | null> {
+  const existing = input.routineId
+    ? (await listJarvisRoutines(db, ownerId)).find((row) => row.routineId === input.routineId)
+    : (await listJarvisRoutines(db, ownerId)).find((row) => row.kind === input.kind);
+  const ts = now.toISOString();
+  const configJson = JSON.stringify(input.config);
+  if (existing) {
+    await db
+      .prepare(
+        `UPDATE jarvis_routines SET active = ?, config_json = ?, updated_at = ?, name = ?, schedule = ?
+         WHERE routine_id = ? AND owner_id = ?`,
+      )
+      .bind(input.active ? 1 : 0, configJson, ts, input.name, input.schedule, existing.routineId, ownerId)
+      .run();
+    return (await listJarvisRoutines(db, ownerId)).find((row) => row.routineId === existing.routineId) ?? null;
+  }
+  const routineId = crypto.randomUUID();
+  await db
+    .prepare(
+      `INSERT INTO jarvis_routines (routine_id, owner_id, name, kind, schedule, active, created_at, updated_at, config_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(routineId, ownerId, input.name, input.kind, input.schedule, input.active ? 1 : 0, ts, ts, configJson)
+    .run();
+  return (await listJarvisRoutines(db, ownerId)).find((row) => row.routineId === routineId) ?? null;
 }

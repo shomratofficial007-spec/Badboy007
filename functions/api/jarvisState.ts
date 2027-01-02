@@ -38,7 +38,11 @@ import {
   listJarvisRoutines as listPhase2JarvisRoutines,
   listPushTokens,
   queueDeadlineSoonAlerts,
+  queueInternalSkillJobFailedAlerts,
+  queueSponsorReplyAlerts,
   tryExpoPush,
+  tryExpoPushWithTickets,
+  upsertJarvisRoutineConfig,
   upsertPushToken,
 } from "./jarvisPhase2.ts";
 
@@ -61,6 +65,8 @@ export interface JarvisEnv {
   INTERNAL_TRANSLATION_TOKEN?: string;
   INTERNAL_DEVTOOLS_ENABLED?: string;
   INTERNAL_DEVTOOLS_WORKSPACE?: string;
+  EXPO_PUSH_ENABLED?: string;
+  EXPO_ACCESS_TOKEN?: string;
 }
 
 const MAX_BODY_BYTES = 8 * 1024;
@@ -628,6 +634,7 @@ export interface JarvisCommitment {
   source: string;
   createdAt: string;
   updatedAt: string;
+  deadlineAt?: string | null;
 }
 
 /** Escapes a user query for a `LIKE ... ESCAPE '\'` pattern. */
@@ -727,21 +734,35 @@ export async function softDeleteJarvisCommitment(
  * carries the corrected content, so both the original and the correction stay
  * auditable while only the corrected one is listed.
  */
+async function getCommitmentDeadlineAt(db: D1Database, ownerId: string, memoryId: string): Promise<string | null> {
+  try {
+    const row = await db
+      .prepare("SELECT deadline_at FROM agent_project_memory WHERE owner_id = ? AND memory_id = ?")
+      .bind(ownerId, memoryId)
+      .first<{ deadline_at: string | null }>();
+    return typeof row?.deadline_at === "string" && row.deadline_at ? row.deadline_at : null;
+  } catch {
+    return null; // deadline_at may not exist until migration 0011
+  }
+}
+
 export async function supersedeJarvisCommitment(
   db: D1Database,
   ownerId: string,
   memoryId: string,
   content: string,
   now = new Date(),
+  deadlineAt?: string | null,
 ): Promise<JarvisCommitment | null> {
   const existing = await getCommitment(db, ownerId, memoryId);
   if (!existing) return null;
+  const carried = deadlineAt === undefined ? await getCommitmentDeadlineAt(db, ownerId, memoryId) : deadlineAt;
   const superseded = await softDeleteJarvisCommitment(db, ownerId, memoryId, now);
   if (!superseded) return null;
-  const newId = await insertJarvisCommitment(db, ownerId, content, now);
+  const newId = await insertJarvisCommitment(db, ownerId, content, now, carried);
   if (!newId) return null;
   const created = await getCommitment(db, ownerId, newId);
-  return created;
+  return created ? { ...created, ...(carried ? { deadlineAt: carried } : {}) } : null;
 }
 
 /* ------------------------------------------------------------ routines */
@@ -756,6 +777,61 @@ export async function supersedeJarvisCommitment(
  */
 export const JARVIS_ROUTINE_KINDS = ["briefing", "alert"] as const;
 export type JarvisRoutineKind = (typeof JARVIS_ROUTINE_KINDS)[number];
+export const JARVIS_ROUTINE_CONFIG_KINDS = ["morning_briefing", "deadline_threshold"] as const;
+export type JarvisRoutineConfigKind = (typeof JARVIS_ROUTINE_CONFIG_KINDS)[number];
+
+function isJarvisRoutineConfigKind(value: unknown): value is JarvisRoutineConfigKind {
+  return typeof value === "string" && (JARVIS_ROUTINE_CONFIG_KINDS as readonly string[]).includes(value);
+}
+
+function isValidIanaTimezone(value: unknown): value is string {
+  if (typeof value !== "string" || !value.trim()) return false;
+  try {
+    new Intl.DateTimeFormat("en-GB", { timeZone: value }).format(new Date(0));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Validates config_json for config-driven routines; never accepts arbitrary keys. */
+function validateRoutineConfig(
+  kind: JarvisRoutineConfigKind,
+  raw: unknown,
+): { ok: true; config: Record<string, unknown>; active: boolean; name: string; schedule: string | null } | { ok: false } {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false };
+  const input = raw as Record<string, unknown>;
+  if (kind === "morning_briefing") {
+    const hour = input.hour ?? 8;
+    const minute = input.minute ?? 0;
+    const timezone = input.timezone ?? "Asia/Kolkata";
+    const enabled = input.enabled === undefined ? true : input.enabled;
+    if (
+      typeof hour !== "number" || !Number.isInteger(hour) || hour < 0 || hour > 23 ||
+      typeof minute !== "number" || !Number.isInteger(minute) || minute < 0 || minute > 59 ||
+      !isValidIanaTimezone(timezone) ||
+      typeof enabled !== "boolean"
+    ) {
+      return { ok: false };
+    }
+    return {
+      ok: true,
+      config: { hour, minute, timezone, deadlineHours: 24 },
+      active: enabled,
+      name: "Morning briefing",
+      schedule: `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`,
+    };
+  }
+  const hours = input.hours ?? 24;
+  if (typeof hours !== "number" || !Number.isInteger(hours) || hours < 1 || hours > 168) return { ok: false };
+  return {
+    ok: true,
+    config: { hours },
+    active: true,
+    name: "Deadline threshold",
+    schedule: null,
+  };
+}
 
 export function isJarvisRoutineKind(value: unknown): value is JarvisRoutineKind {
   return typeof value === "string" && (JARVIS_ROUTINE_KINDS as readonly string[]).includes(value);
@@ -1327,15 +1403,20 @@ async function resolveMorningBriefingConfig(db: D1Database, ownerId: string): Pr
   const fallback: MorningBriefingConfig = { hour: 8, minute: 0, timezone: "Asia/Kolkata", deadlineHours: 24 };
   const routines = await listPhase2JarvisRoutines(db, ownerId);
   const routine = routines.find((entry) => entry.active && (entry.kind === "briefing" || entry.kind === "morning_briefing"));
-  if (!routine) return fallback;
-  const timezone = typeof routine.config.timezone === "string" && routine.config.timezone.trim()
+  const threshold = routines.find((entry) => entry.active && entry.kind === "deadline_threshold");
+  const timezone = typeof routine?.config.timezone === "string" && routine.config.timezone.trim()
     ? routine.config.timezone.trim()
     : fallback.timezone;
   return {
-    hour: boundedInt(routine.config.hour, 0, 23, fallback.hour),
-    minute: boundedInt(routine.config.minute, 0, 59, fallback.minute),
+    hour: boundedInt(routine?.config.hour, 0, 23, fallback.hour),
+    minute: boundedInt(routine?.config.minute, 0, 59, fallback.minute),
     timezone,
-    deadlineHours: boundedInt(routine.config.deadlineHours, 1, 168, fallback.deadlineHours),
+    deadlineHours: boundedInt(
+      threshold?.config.hours ?? routine?.config.deadlineHours,
+      1,
+      168,
+      fallback.deadlineHours,
+    ),
   };
 }
 
@@ -1382,6 +1463,7 @@ async function sendJarvisPushIfEnabled(
   title: string,
   body: string,
   data: Record<string, unknown>,
+  fetcher: typeof fetch = fetch,
 ): Promise<void> {
   const db = env.AGENT_DB;
   if (!db) return;
@@ -1394,9 +1476,55 @@ async function sendJarvisPushIfEnabled(
       title,
       body,
       data,
+      fetcher,
     );
   } catch {
     // Push is best-effort: the pending alert remains for the app's local fallback.
+  }
+}
+
+/**
+ * Immediate push attempt for a newly queued alert. Records only ticket metadata
+ * in payload_json.push (never device tokens) and never sets delivered_at.
+ */
+async function attemptExpoPushForAlert(
+  env: JarvisEnv,
+  ownerId: string,
+  alert: JarvisPendingAlert,
+  title: string,
+  body: string,
+  fetcher: typeof fetch = fetch,
+): Promise<void> {
+  const db = env.AGENT_DB;
+  if (!db) return;
+  try {
+    const state = await getJarvisState(db, ownerId);
+    if (state.mode === "off" || state.mode === "quiet") return;
+    const tokens = (await listPushTokens(db, ownerId)).map((row) => row.token);
+    if (tokens.length === 0) return;
+    const attemptedAt = new Date().toISOString();
+    const result = await tryExpoPushWithTickets(
+      env as JarvisEnv & { EXPO_PUSH_ENABLED?: string; EXPO_ACCESS_TOKEN?: string },
+      tokens,
+      title,
+      body,
+      { kind: alert.kind, alertId: alert.id },
+      fetcher,
+    );
+    const payload = {
+      ...alert.payload,
+      push: {
+        attemptedAt,
+        ok: result.sent,
+        tickets: result.tickets,
+      },
+    };
+    await db
+      .prepare("UPDATE jarvis_pending_alerts SET payload_json = ? WHERE owner_id = ? AND alert_id = ?")
+      .bind(JSON.stringify(payload).slice(0, 8_000), ownerId, alert.id)
+      .run();
+  } catch {
+    // Push is best-effort: delivered_at stays null for the in-app fallback.
   }
 }
 
@@ -1412,7 +1540,11 @@ async function sendJarvisPushIfEnabled(
  * deliveries older than the retention window. Alerts always remain in
  * jarvis_pending_alerts for GET /api/jarvis/alerts/pending as the local fallback.
  */
-export async function runJarvisScheduled(env: JarvisEnv, now = new Date()): Promise<JarvisScheduledResult> {
+export async function runJarvisScheduled(
+  env: JarvisEnv,
+  now = new Date(),
+  fetcher: typeof fetch = fetch,
+): Promise<JarvisScheduledResult> {
   const db = env.AGENT_DB;
   const result: JarvisScheduledResult = {
     ownersScanned: 0,
@@ -1470,10 +1602,14 @@ export async function runJarvisScheduled(env: JarvisEnv, now = new Date()): Prom
         { dedupeKey: `briefing-${clock.dateKey}` },
       );
       if (alert) {
-        await sendJarvisPushIfEnabled(env, owner.owner_id, title, briefing.summary, {
-          kind: "briefing",
-          alertId: alert.id,
-        });
+        await sendJarvisPushIfEnabled(
+          env,
+          owner.owner_id,
+          title,
+          briefing.summary,
+          { kind: "briefing", alertId: alert.id },
+          fetcher,
+        );
       }
     }
 
@@ -1491,6 +1627,37 @@ export async function runJarvisScheduled(env: JarvisEnv, now = new Date()): Prom
         "Jarvis deadline soon",
         "A confirmed project deadline is within the configured window.",
         { kind: "deadline_soon" },
+        fetcher,
+      );
+    }
+
+    const sponsorQueued = await queueSponsorReplyAlerts(db, owner.owner_id, insertPendingAlert, now);
+    if (sponsorQueued > 0) {
+      await sendJarvisPushIfEnabled(
+        env,
+        owner.owner_id,
+        "Sponsor reply pending",
+        "A confirmed sponsor follow-up is waiting for a reply.",
+        { kind: "sponsor_reply_pending" },
+        fetcher,
+      );
+    }
+
+    const internalFailedQueued = await queueInternalSkillJobFailedAlerts(
+      db,
+      owner.owner_id,
+      insertPendingAlert,
+      now,
+      24,
+    );
+    if (internalFailedQueued > 0) {
+      await sendJarvisPushIfEnabled(
+        env,
+        owner.owner_id,
+        "Internal skill job failed",
+        "A confirmed internal skill job failed in the last 24 hours.",
+        { kind: "skill_job_failed" },
+        fetcher,
       );
     }
 
@@ -1498,9 +1665,14 @@ export async function runJarvisScheduled(env: JarvisEnv, now = new Date()): Prom
       const queued = await insertFailedJobAlert(db, owner.owner_id, alert, now);
       if (queued) {
         result.alertsDelivered += 1;
-        await sendJarvisPushIfEnabled(env, owner.owner_id, alert.title, alert.body, {
-          kind: "skill_job_failed",
-        });
+        await sendJarvisPushIfEnabled(
+          env,
+          owner.owner_id,
+          alert.title,
+          alert.body,
+          { kind: "skill_job_failed" },
+          fetcher,
+        );
       }
     }
   }
@@ -1750,7 +1922,7 @@ export async function handleJarvisRequest(
     if (request.method === "PATCH") {
       const body = await readJsonObject(request);
       if (body instanceof Response) return body;
-      const unsupported = Object.keys(body).filter((key) => key !== "content");
+      const unsupported = Object.keys(body).filter((key) => !["content", "deadlineAt", "deadline"].includes(key));
       if (unsupported.length > 0) {
         return jsonResponse({ code: "INVALID_COMMITMENT", error: `Unsupported commitment fields: ${unsupported.join(", ")}.` }, 400);
       }
@@ -1758,7 +1930,21 @@ export async function handleJarvisRequest(
       if (!content) {
         return jsonResponse({ code: "INVALID_COMMITMENT", error: "content must be a non-empty string (max 4,000 characters)." }, 400);
       }
-      const corrected = await supersedeJarvisCommitment(db, ownerId, memoryId, content);
+      if (body.deadlineAt !== undefined && body.deadline !== undefined) {
+        return jsonResponse({ code: "INVALID_COMMITMENT", error: "Provide either deadlineAt or deadline, not both." }, 400);
+      }
+      const parsedDeadline = parseOptionalIsoDeadline(body.deadlineAt !== undefined ? body.deadlineAt : body.deadline);
+      if (!parsedDeadline.ok) {
+        return jsonResponse({ code: "INVALID_COMMITMENT", error: "deadlineAt must be a valid ISO timestamp when provided." }, 400);
+      }
+      const corrected = await supersedeJarvisCommitment(
+        db,
+        ownerId,
+        memoryId,
+        content,
+        new Date(),
+        parsedDeadline.iso ?? undefined,
+      );
       if (!corrected) {
         return jsonResponse({ code: "COMMITMENT_NOT_FOUND", error: "No such confirmed commitment for this owner." }, 404);
       }
@@ -1808,6 +1994,7 @@ export async function handleJarvisRequest(
     if (!alert) {
       return jsonResponse({ code: "ALERT_CREATE_FAILED", error: "The reminder alert could not be created." }, 500);
     }
+    await attemptExpoPushForAlert(env, ownerId, alert, title, message, fetcher);
     return jsonResponse({ alert }, 201);
   }
 
@@ -1861,6 +2048,14 @@ export async function handleJarvisRequest(
       if (!alert) {
         return jsonResponse({ code: "ALERT_CREATE_FAILED", error: "The deadline alert could not be created." }, 500);
       }
+      await attemptExpoPushForAlert(
+        env,
+        ownerId,
+        alert,
+        title || message,
+        message || title || "Deadline soon",
+        fetcher,
+      );
       return jsonResponse({ alert }, 201);
     }
     const alert = await insertPendingAlert(
@@ -1874,19 +2069,62 @@ export async function handleJarvisRequest(
     if (!alert) {
       return jsonResponse({ code: "ALERT_CREATE_FAILED", error: "The follow-up alert could not be created." }, 500);
     }
+    await attemptExpoPushForAlert(
+      env,
+      ownerId,
+      alert,
+      title || "Sponsor reply pending",
+      message || "Sponsor reply pending",
+      fetcher,
+    );
     return jsonResponse({ alert }, 201);
   }
 
   if (pathname === "/api/jarvis/routines") {
     if (request.method === "GET") {
-      return jsonResponse({ routines: await listJarvisRoutines(db, ownerId) });
+      const rows = await listPhase2JarvisRoutines(db, ownerId);
+      return jsonResponse({
+        routines: rows.map((row) => ({
+          id: row.routineId,
+          name: row.name,
+          kind: row.kind,
+          schedule: row.schedule,
+          active: row.active,
+          createdAt: row.createdAt,
+          updatedAt: row.updatedAt,
+          config: row.config,
+        })),
+      });
     }
     if (request.method === "POST") {
       const body = await readJsonObject(request);
       if (body instanceof Response) return body;
-      const unsupported = Object.keys(body).filter((key) => !["name", "kind", "schedule"].includes(key));
+      const unsupported = Object.keys(body).filter((key) => !["name", "kind", "schedule", "config"].includes(key));
       if (unsupported.length > 0) {
         return jsonResponse({ code: "INVALID_ROUTINE", error: `Unsupported routine fields: ${unsupported.join(", ")}.` }, 400);
+      }
+      if (isJarvisRoutineConfigKind(body.kind)) {
+        const validated = validateRoutineConfig(body.kind, body.config ?? {});
+        if (!validated.ok) {
+          return jsonResponse(
+            { code: "INVALID_ROUTINE_CONFIG", error: `Invalid ${body.kind} config.` },
+            400,
+          );
+        }
+        const routine = await upsertJarvisRoutineConfig(db, ownerId, {
+          kind: body.kind,
+          config: validated.config,
+          active: validated.active,
+          name: validated.name,
+          schedule: validated.schedule,
+        });
+        if (!routine) {
+          return jsonResponse({ code: "ROUTINE_NOT_SAVED", error: "The routine could not be saved." }, 500);
+        }
+        return jsonResponse({ routine }, 201);
+      }
+      if (body.config !== undefined) {
+        return jsonResponse({ code: "INVALID_ROUTINE_CONFIG", error: "config is only supported for morning_briefing or deadline_threshold routines." }, 400);
       }
       const name = typeof body.name === "string" ? collapse(body.name).slice(0, MAX_ROUTINE_NAME_CHARS) : "";
       if (!name) {
@@ -1917,12 +2155,49 @@ export async function handleJarvisRequest(
     if (request.method === "PATCH") {
       const body = await readJsonObject(request);
       if (body instanceof Response) return body;
-      const unsupported = Object.keys(body).filter((key) => !["name", "kind", "schedule", "active"].includes(key));
+      const unsupported = Object.keys(body).filter((key) => !["name", "kind", "schedule", "active", "config"].includes(key));
       if (unsupported.length > 0) {
         return jsonResponse({ code: "INVALID_ROUTINE", error: `Unsupported routine fields: ${unsupported.join(", ")}.` }, 400);
       }
       if (Object.keys(body).length === 0) {
         return jsonResponse({ code: "INVALID_ROUTINE", error: "At least one routine field is required." }, 400);
+      }
+      if (body.active !== undefined && typeof body.active !== "boolean") {
+        return jsonResponse({ code: "INVALID_ROUTINE", error: "active must be a boolean." }, 400);
+      }
+      if (body.config !== undefined || isJarvisRoutineConfigKind(body.kind)) {
+        const existing = (await listPhase2JarvisRoutines(db, ownerId)).find((row) => row.routineId === routineId);
+        if (!existing) {
+          return jsonResponse({ code: "ROUTINE_NOT_FOUND", error: "No such routine for this owner." }, 404);
+        }
+        const kind = isJarvisRoutineConfigKind(body.kind)
+          ? body.kind
+          : isJarvisRoutineConfigKind(existing.kind)
+            ? existing.kind
+            : null;
+        if (!kind) {
+          return jsonResponse({ code: "INVALID_ROUTINE_CONFIG", error: "config is only supported for morning_briefing or deadline_threshold routines." }, 400);
+        }
+        if (body.config !== undefined && (!body.config || typeof body.config !== "object" || Array.isArray(body.config))) {
+          return jsonResponse({ code: "INVALID_ROUTINE_CONFIG", error: "config must be an object." }, 400);
+        }
+        const merged = { ...existing.config, ...((body.config as Record<string, unknown> | undefined) ?? {}) };
+        const validated = validateRoutineConfig(kind, merged);
+        if (!validated.ok) {
+          return jsonResponse({ code: "INVALID_ROUTINE_CONFIG", error: `Invalid ${kind} config.` }, 400);
+        }
+        const routine = await upsertJarvisRoutineConfig(db, ownerId, {
+          routineId,
+          kind,
+          config: validated.config,
+          active: typeof body.active === "boolean" ? body.active : validated.active,
+          name: validated.name,
+          schedule: validated.schedule,
+        });
+        if (!routine) {
+          return jsonResponse({ code: "ROUTINE_NOT_FOUND", error: "No such routine for this owner." }, 404);
+        }
+        return jsonResponse({ routine });
       }
       const patch: { name?: string; kind?: JarvisRoutineKind; schedule?: string | null; active?: boolean } = {};
       if (body.name !== undefined) {
