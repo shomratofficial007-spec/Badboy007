@@ -69,7 +69,7 @@ jobs:
     steps:
       - name: Check preview label and exact-SHA approval
         id: check
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const headSha = context.payload.pull_request.head.sha;
@@ -634,7 +634,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Publish Badboy test link on PR
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           PREVIEW_URL: ${{ needs.deploy-preview.outputs.preview_url }}
         with:
