@@ -158,6 +158,12 @@ export function pumpSpeechQueue(): void {
     stopSpeechQueueTimer();
     return;
   }
+  // Re-check live user-speaking state at drain time: the user may have
+  // started dictating/a voice session after the alert was queued.
+  if (isJarvisUserSpeaking()) {
+    startSpeechQueueTimer();
+    return;
+  }
   const busy = queueBusyCheck ?? (typeof isSpeechActive === 'function' ? isSpeechActive : () => false);
   if (busy()) {
     startSpeechQueueTimer();
@@ -189,6 +195,17 @@ export function pumpSpeechQueue(): void {
 /** Number of alert summaries waiting behind current TTS (tests/diagnostics). */
 export function getQueuedJarvisAlertSpeechCount(): number {
   return speechQueue.length;
+}
+
+/**
+ * Drop all queued (not yet started) alert summaries. Called on barge-in /
+ * bubble-listen so a pending alert can never speak over the new listening
+ * session; the currently playing utterance is stopped by the caller via
+ * the normal `stopSpeaking()` path.
+ */
+export function clearJarvisAlertSpeechQueue(): void {
+  speechQueue.length = 0;
+  if (!speechQueueActive) stopSpeechQueueTimer();
 }
 
 function enqueueAlertSpeech(item: QueuedAlertSpeech): void {

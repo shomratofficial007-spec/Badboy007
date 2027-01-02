@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  clearJarvisAlertSpeechQueue,
   deliverJarvisPendingAlerts,
   fetchPendingJarvisAlerts,
   getQueuedJarvisAlertSpeechCount,
@@ -261,4 +262,53 @@ test('speaks immediately when TTS is idle and queues a second alert behind the f
   assert.equal(calls.length, 2);
   assert.match(calls[1].text, /দ্বিতীয় সতর্কতা/);
   (calls[1].callbacks.onDone as () => void)();
+});
+
+test('queued speech re-checks live user-speaking at drain time and clear drops pending items', () => {
+  resetJarvisAlertDeliveryState();
+  let ttsBusy = true;
+  const calls: Array<{ text: string; callbacks: Record<string, unknown> }> = [];
+  const speak = (text: string, _locale: string, callbacks: Record<string, unknown>) => {
+    calls.push({ text, callbacks });
+    return true;
+  };
+  const queued = deliverJarvisPendingAlerts({
+    alerts: [alert({ id: 'drain-1' })],
+    mode: 'ambient',
+    settings: baseSettings,
+    runtime: { userSpeaking: false },
+    speak,
+    isSpeechActive: () => ttsBusy,
+  });
+  assert.equal(queued.queued, true);
+  assert.equal(getQueuedJarvisAlertSpeechCount(), 1);
+
+  // User starts speaking after enqueue: drain must wait, not speak over them.
+  setJarvisUserSpeaking('chat', true);
+  ttsBusy = false;
+  pumpSpeechQueue();
+  assert.equal(calls.length, 0);
+  assert.equal(getQueuedJarvisAlertSpeechCount(), 1);
+
+  setJarvisUserSpeaking('chat', false);
+  pumpSpeechQueue();
+  assert.equal(calls.length, 1);
+  (calls[0].callbacks.onDone as () => void)();
+
+  // Barge-in/bubble-listen clears pending queue so it never fires later.
+  ttsBusy = true;
+  deliverJarvisPendingAlerts({
+    alerts: [alert({ id: 'drain-2' })],
+    mode: 'ambient',
+    settings: baseSettings,
+    runtime: { userSpeaking: false },
+    speak,
+    isSpeechActive: () => ttsBusy,
+  });
+  assert.equal(getQueuedJarvisAlertSpeechCount(), 1);
+  clearJarvisAlertSpeechQueue();
+  assert.equal(getQueuedJarvisAlertSpeechCount(), 0);
+  ttsBusy = false;
+  pumpSpeechQueue();
+  assert.equal(calls.length, 1, 'cleared alert must never be spoken');
 });

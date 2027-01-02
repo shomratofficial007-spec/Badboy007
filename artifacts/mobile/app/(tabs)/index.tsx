@@ -76,7 +76,7 @@ import {
   resolveJarvisVoiceLocale,
   shouldKeepForegroundListeningLoop,
 } from '@/lib/assistant/jarvisVoicePhase3';
-import { setJarvisUserSpeaking } from '@/lib/assistant/jarvisAlertDelivery';
+import { clearJarvisAlertSpeechQueue, setJarvisUserSpeaking } from '@/lib/assistant/jarvisAlertDelivery';
 import {
   jarvisClient,
   jarvisFallsBackToChat,
@@ -1964,6 +1964,7 @@ export default function ChatScreen() {
   useEffect(() => {
     if (bubbleAction !== 'listen' || bubbleListenHandledRef.current) return;
     bubbleListenHandledRef.current = true;
+    clearJarvisAlertSpeechQueue();
     stopCurrentSpeechPlayback();
     void startLiveVoiceConversation();
     void Promise.resolve()
@@ -2028,6 +2029,8 @@ export default function ChatScreen() {
       });
       if (bargeIn.action === 'stop-and-listen') {
         lastBargeInRef.current = Date.now();
+        // Pending queued alert speech must never fire over the new session.
+        clearJarvisAlertSpeechQueue();
         stopCurrentSpeechPlayback();
       } else if (isSpeechActive()) {
         // A detection that raced with TTS start must never launch recognition
