@@ -5,7 +5,7 @@ import JarvisModeScreen from '@/app/jarvis-mode';
 import { requestOwnerJson } from '@/lib/assistant/ownerJsonRequest';
 
 let mockRouteParams: Record<string, string | string[]> = {};
-const mockSpeak = jest.fn(() => true);
+const mockSpeak = jest.fn((..._args: unknown[]) => true);
 let mockAssistantSettings: Record<string, unknown> = {};
 
 jest.mock('@/context/AssistantContext', () => ({
