@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AppState, Pressable, Text, View } from 'react-native';
 
 import { useOwnerAuth } from '@/context/OwnerAuthContext';
-import { showLocalJarvisAlert } from '@/lib/assistant/jarvisNotifications';
+import { clearJarvisLocalNotification, showLocalJarvisAlert } from '@/lib/assistant/jarvisNotifications';
 import {
   jarvisAlertKindLabel,
   jarvisAlertText,
@@ -47,13 +47,16 @@ export default function JarvisAlertBanner() {
         const due = await jarvisClient.listPendingAlerts();
         if (cancelled) return;
         setAlert((current) => due[0] ?? current);
-        // Local fallback when remote Expo push is disabled: only shows when
-        // notification permission is already granted, never prompts here.
-        for (const item of due.slice(0, 3)) {
-          void showLocalJarvisAlert(jarvisAlertKindLabel(item.kind), jarvisAlertText(item), {
-            kind: item.kind,
-            alertId: item.id,
-          }).catch(() => undefined);
+        // Local notification fallback only when the app is not in the
+        // foreground; active sessions use the in-app banner instead.
+        // Deduplicated by alert id and never prompts for permission here.
+        if (AppState.currentState !== 'active') {
+          for (const item of due.slice(0, 3)) {
+            void showLocalJarvisAlert(jarvisAlertKindLabel(item.kind), jarvisAlertText(item), {
+              kind: item.kind,
+              alertId: item.id,
+            }).catch(() => undefined);
+          }
         }
       } catch {
         // Offline, signed out, or Worker unreachable: the banner stays hidden
@@ -62,11 +65,16 @@ export default function JarvisAlertBanner() {
     };
 
     void check();
+    const onAppStateChange = (state: string) => {
+      if (state === 'active') void check();
+    };
+    const subscription = AppState.addEventListener('change', onAppStateChange);
     const timer = setInterval(() => {
       if (AppState.currentState === 'active') void check();
     }, POLL_MS);
     return () => {
       cancelled = true;
+      subscription.remove();
       clearInterval(timer);
     };
   }, [ready, authenticated]);
@@ -75,6 +83,7 @@ export default function JarvisAlertBanner() {
     if (!alert) return;
     const alertId = alert.id;
     setAlert(null);
+    void clearJarvisLocalNotification(alertId).catch(() => undefined);
     void jarvisClient.dismissAlert(alertId).catch(() => undefined);
   }, [alert]);
 

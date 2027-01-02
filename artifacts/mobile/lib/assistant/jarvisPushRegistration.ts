@@ -22,6 +22,7 @@ export async function registerJarvisPushAfterPermission(
     deps?.requestPermission ??
     (async () => {
       const notifications = await import('./jarvisNotifications');
+      if (!notifications.getJarvisEasProjectId()) return false;
       return notifications.requestJarvisNotificationPermission();
     });
 

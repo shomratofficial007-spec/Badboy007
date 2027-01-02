@@ -62,6 +62,7 @@
         }
       ],
       "expo-secure-store",
+      "expo-notifications",
       "./plugins/with-android-min-sdk",
       "./plugins/with-android-bundled-debug",
       "./plugins/with-android-tflite-no-compress",

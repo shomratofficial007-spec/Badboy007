@@ -14,13 +14,30 @@ import { canDrawFloatingAssistant, ensureFloatingAssistant, stopFloatingAssistan
 import { startInternalSkillJobPolling } from '@/lib/assistant/internalSkills/jobPoller';
 import InternalBrowserHost from '@/components/InternalBrowserHost';
 import JarvisAlertBanner from '@/components/JarvisAlertBanner';
-import { Stack } from 'expo-router';
+import * as Notifications from 'expo-notifications';
+import { Stack, useRouter } from 'expo-router';
 
 const domain = configuredApiDomain();
 setBaseUrl(domain ? apiBaseUrl(domain) : null);
 setAuthTokenGetter(getOwnerToken);
 
 const queryClient = new QueryClient();
+
+/** Handles cold-start, background and foreground Jarvis notification taps. */
+function JarvisNotificationTapHandler() {
+  const { authenticated } = useOwnerAuth();
+  const router = useRouter();
+  const lastResponse = Notifications.useLastNotificationResponse();
+
+  useEffect(() => {
+    if (!authenticated || !lastResponse) return;
+    const data = lastResponse.notification.request.content.data as Record<string, unknown> | undefined;
+    const alertId = typeof data?.alertId === 'string' ? data.alertId : undefined;
+    router.push((alertId ? { pathname: '/jarvis-mode', params: { alertId } } : '/jarvis-mode') as never);
+  }, [authenticated, lastResponse, router]);
+
+  return null;
+}
 
 function RootLayoutNav() {
   const { ready, authenticated } = useOwnerAuth();
@@ -89,6 +106,7 @@ function RootLayoutNav() {
   // their own redirects after session restoration.
   return (
     <>
+      <JarvisNotificationTapHandler />
       {authenticated ? <JarvisAlertBanner /> : null}
       <Stack screenOptions={{ headerShown: false, headerBackTitle: 'Back' }}>
         <Stack.Screen name="owner-login" options={{ headerShown: false, title: 'Owner Login' }} />
