@@ -4,8 +4,10 @@ import test from 'node:test';
 import {
   deliverJarvisPendingAlerts,
   fetchPendingJarvisAlerts,
+  getQueuedJarvisAlertSpeechCount,
   hasProcessedJarvisAlert,
   isJarvisUserSpeaking,
+  pumpSpeechQueue,
   resetJarvisAlertDeliveryState,
   setJarvisUserSpeaking,
 } from './jarvisAlertDelivery';
@@ -88,8 +90,9 @@ test('skips quiet, off, speakAlerts=false, voiceOutput=false, recording mode and
     { label: 'recording mode', mode: 'ambient', settings: { jarvisRecordingMode: true }, expectedReason: 'busy' },
     { label: 'user speaking', mode: 'ambient', runtime: { userSpeaking: true }, expectedReason: 'busy' },
     { label: 'recording runtime flag', mode: 'ambient', runtime: { recordingOrMeeting: true }, expectedReason: 'busy' },
+    // Ambient-only spec: listening mode must skip like off/quiet.
+    { label: 'listening mode', mode: 'listening', expectedReason: 'mode-off' },
   ];
-  // 'listening' is NOT IN (off, quiet), so it is covered by the spoken cases below.
   for (const item of cases) {
     resetJarvisAlertDeliveryState();
     const { calls, speak } = collectSpeak();
@@ -184,4 +187,78 @@ test('single-flight pending fetch shares one in-flight request between surfaces'
   const third = fetchPendingJarvisAlerts(async () => [alert({ id: 'alert-2' })]);
   const result = await third;
   assert.equal(result[0].id, 'alert-2');
+});
+
+test('queues alert speech behind busy TTS and speaks it once TTS is idle', () => {
+  resetJarvisAlertDeliveryState();
+  let ttsBusy = true;
+  const calls: Array<{ text: string; callbacks: Record<string, unknown> }> = [];
+  const speak = (text: string, _locale: string, callbacks: Record<string, unknown>) => {
+    calls.push({ text, callbacks });
+    return true;
+  };
+  const queued = deliverJarvisPendingAlerts({
+    alerts: [alert({ id: 'queued-1' })],
+    mode: 'ambient',
+    settings: baseSettings,
+    runtime: { userSpeaking: false },
+    speak,
+    isSpeechActive: () => ttsBusy,
+  });
+  assert.equal(queued.queued, true);
+  assert.deepEqual(queued.spokenIds, []);
+  assert.equal(calls.length, 0, 'must not interrupt the playing reply');
+  assert.equal(getQueuedJarvisAlertSpeechCount(), 1);
+
+  // Still busy: pump is a no-op.
+  pumpSpeechQueue();
+  assert.equal(calls.length, 0);
+
+  ttsBusy = false;
+  pumpSpeechQueue();
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].text, /পানি খাও/);
+  assert.equal(getQueuedJarvisAlertSpeechCount(), 0);
+
+  // Finishing the queued utterance settles the queue cleanly.
+  (calls[0].callbacks.onDone as () => void)();
+  assert.equal(getQueuedJarvisAlertSpeechCount(), 0);
+});
+
+test('speaks immediately when TTS is idle and queues a second alert behind the first', () => {
+  resetJarvisAlertDeliveryState();
+  const calls: Array<{ text: string; callbacks: Record<string, unknown> }> = [];
+  const speak = (text: string, _locale: string, callbacks: Record<string, unknown>) => {
+    calls.push({ text, callbacks });
+    return true;
+  };
+  const first = deliverJarvisPendingAlerts({
+    alerts: [alert({ id: 'idle-1' })],
+    mode: 'ambient',
+    settings: baseSettings,
+    runtime: { userSpeaking: false },
+    speak,
+    isSpeechActive: () => false,
+  });
+  assert.equal(first.queued, false);
+  assert.deepEqual(first.spokenIds, ['idle-1']);
+  assert.equal(calls.length, 1);
+
+  // First utterance still playing (no callback yet): second waits in queue.
+  const second = deliverJarvisPendingAlerts({
+    alerts: [alert({ id: 'idle-2', payload: { title: 'দ্বিতীয় সতর্কতা' } })],
+    mode: 'ambient',
+    settings: baseSettings,
+    runtime: { userSpeaking: false },
+    speak,
+    isSpeechActive: () => false,
+  });
+  assert.equal(second.queued, true);
+  assert.equal(calls.length, 1);
+  assert.equal(getQueuedJarvisAlertSpeechCount(), 1);
+
+  (calls[0].callbacks.onDone as () => void)();
+  assert.equal(calls.length, 2);
+  assert.match(calls[1].text, /দ্বিতীয় সতর্কতা/);
+  (calls[1].callbacks.onDone as () => void)();
 });

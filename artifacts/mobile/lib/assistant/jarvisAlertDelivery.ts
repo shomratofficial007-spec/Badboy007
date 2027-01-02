@@ -18,7 +18,7 @@ import {
   type JarvisVoiceLanguagePreference,
   type PronunciationDictionary,
 } from './jarvisVoicePhase3';
-import { speak } from './voice';
+import { isSpeechActive, speak } from './voice';
 
 export type JarvisAlertBusySource = 'chat' | 'jarvis-mode' | 'voice';
 
@@ -58,6 +58,10 @@ export function resetJarvisAlertDeliveryState(): void {
   processedOrder.length = 0;
   speakingSources.clear();
   pendingFetch = null;
+  speechQueue.length = 0;
+  speechQueueActive = false;
+  queueBusyCheck = null;
+  stopSpeechQueueTimer();
 }
 
 let pendingFetch: Promise<JarvisPendingAlert[]> | null = null;
@@ -106,6 +110,95 @@ export interface DeliverJarvisPendingAlertsInput {
   settings: JarvisAlertDeliverySettings;
   runtime?: JarvisAlertRuntimeState;
   speak?: JarvisAlertSpeak;
+  /** Real TTS-busy probe (defaults to voice.ts `isSpeechActive`). */
+  isSpeechActive?: () => boolean;
+}
+
+/* ---------------------------------------------------------- speech queue */
+
+const MAX_QUEUED_ALERT_SPEECH = 3;
+
+interface QueuedAlertSpeech {
+  text: string;
+  locale: string;
+  voiceIdentifier?: string | null;
+  speakImpl: JarvisAlertSpeak;
+}
+
+const speechQueue: QueuedAlertSpeech[] = [];
+let speechQueueActive = false;
+let queueBusyCheck: (() => boolean) | null = null;
+let speechQueueTimer: ReturnType<typeof setInterval> | null = null;
+
+function stopSpeechQueueTimer(): void {
+  if (speechQueueTimer !== null) {
+    clearInterval(speechQueueTimer);
+    speechQueueTimer = null;
+  }
+}
+
+function startSpeechQueueTimer(): void {
+  if (speechQueueTimer !== null) return;
+  speechQueueTimer = setInterval(() => {
+    pumpSpeechQueue();
+  }, 750);
+  // Never keep a Node/test process alive just for the drain timer.
+  (speechQueueTimer as unknown as { unref?: () => void }).unref?.();
+}
+
+/**
+ * Drain queued alert speech strictly in order and only while TTS is idle.
+ * `speak()` itself stops any current utterance, so calling it directly
+ * while an assistant reply is playing would interrupt that reply — the
+ * queue (plus the busy probe) is what prevents that.
+ */
+export function pumpSpeechQueue(): void {
+  if (speechQueueActive) return;
+  if (speechQueue.length === 0) {
+    stopSpeechQueueTimer();
+    return;
+  }
+  const busy = queueBusyCheck ?? isSpeechActive;
+  if (busy()) {
+    startSpeechQueueTimer();
+    return;
+  }
+  const item = speechQueue.shift() as QueuedAlertSpeech;
+  speechQueueActive = true;
+  let settled = false;
+  const next = () => {
+    if (settled) return;
+    settled = true;
+    speechQueueActive = false;
+    pumpSpeechQueue();
+  };
+  let started = false;
+  try {
+    started = item.speakImpl(
+      item.text,
+      item.locale,
+      { onDone: next, onStopped: next, onError: next },
+      item.voiceIdentifier ?? undefined,
+    );
+  } catch {
+    started = false;
+  }
+  if (!started) next();
+}
+
+/** Number of alert summaries waiting behind current TTS (tests/diagnostics). */
+export function getQueuedJarvisAlertSpeechCount(): number {
+  return speechQueue.length;
+}
+
+function enqueueAlertSpeech(item: QueuedAlertSpeech): void {
+  if (speechQueue.length >= MAX_QUEUED_ALERT_SPEECH) {
+    // Coalesce into the last queued summary instead of growing unbounded.
+    const last = speechQueue[speechQueue.length - 1];
+    last.text = `${last.text}. ${item.text}`.slice(0, 540);
+    return;
+  }
+  speechQueue.push(item);
 }
 
 export interface DeliverJarvisPendingAlertsResult {
@@ -122,6 +215,8 @@ export interface DeliverJarvisPendingAlertsResult {
     | 'empty';
   text: string | null;
   locale: string | null;
+  /** True when the summary was queued behind busy TTS instead of spoken now. */
+  queued: boolean;
 }
 
 /**
@@ -135,7 +230,7 @@ export function deliverJarvisPendingAlerts(
 ): DeliverJarvisPendingAlertsResult {
   const fresh = input.alerts.filter((alert) => !processedAlertIds.has(alert.id));
   if (fresh.length === 0) {
-    return { processedIds: [], spokenIds: [], skippedReason: 'none-fresh', text: null, locale: null };
+    return { processedIds: [], spokenIds: [], skippedReason: 'none-fresh', text: null, locale: null, queued: false };
   }
   for (const alert of fresh) markAlertProcessed(alert.id);
   const processedIds = fresh.map((alert) => alert.id);
@@ -158,10 +253,10 @@ export function deliverJarvisPendingAlerts(
         : decision.reason === 'mode-off'
           ? 'mode-off'
           : 'busy';
-    return { processedIds, spokenIds: [], skippedReason: reason, text: null, locale: null };
+    return { processedIds, spokenIds: [], skippedReason: reason, text: null, locale: null, queued: false };
   }
   if (input.settings.voiceOutputEnabled !== true) {
-    return { processedIds, spokenIds: [], skippedReason: 'voice-output-off', text: null, locale: null };
+    return { processedIds, spokenIds: [], skippedReason: 'voice-output-off', text: null, locale: null, queued: false };
   }
   const summary = summarizeAlertsForSpeech(fresh);
   const text = applyPronunciationDictionary(
@@ -169,13 +264,32 @@ export function deliverJarvisPendingAlerts(
     input.settings.pronunciationDictionary ?? {},
   ).trim();
   if (!text) {
-    return { processedIds, spokenIds: [], skippedReason: 'empty', text: null, locale: null };
+    return { processedIds, spokenIds: [], skippedReason: 'empty', text: null, locale: null, queued: false };
   }
   const locale = resolveJarvisVoiceLocale(
     input.settings.jarvisVoiceLanguage,
     input.settings.voiceLanguage ?? 'bn-BD',
   ).ttsLocale;
   const speakImpl = input.speak ?? (speak as unknown as JarvisAlertSpeak);
-  speakImpl(text, locale, {}, input.settings.voiceIdentifier ?? undefined);
-  return { processedIds, spokenIds: processedIds, skippedReason: null, text, locale };
+  const busyCheck = input.isSpeechActive ?? isSpeechActive;
+  queueBusyCheck = busyCheck;
+  // Never interrupt a playing assistant reply: when TTS is busy (or our own
+  // alert speech is already running/queued) the summary waits in the queue
+  // and is spoken by pumpSpeechQueue once playback settles.
+  const queued = busyCheck() || speechQueueActive || speechQueue.length > 0;
+  enqueueAlertSpeech({
+    text,
+    locale,
+    voiceIdentifier: input.settings.voiceIdentifier ?? undefined,
+    speakImpl,
+  });
+  pumpSpeechQueue();
+  return {
+    processedIds,
+    spokenIds: queued ? [] : processedIds,
+    skippedReason: null,
+    text,
+    locale,
+    queued,
+  };
 }

@@ -244,14 +244,16 @@ export type ProactiveSpeechDecision =
   | { speak: false; reason: 'setting-off' | 'mode-off' | 'quiet' | 'busy' };
 
 /**
- * Speak a delivered alert in every non-quiet/non-off Jarvis mode when the
- * setting is on, and never over the user's own speech or a recording/
- * meeting. Quiet and off modes never speak.
+ * Speak a delivered alert only in `ambient` mode (original Phase 3 spec)
+ * with the setting on, and never over the user's own speech or a
+ * recording/meeting. Off and quiet modes never speak, and neither do the
+ * listening/working/alert modes.
  */
 export function decideProactiveSpeech(input: ProactiveSpeechInput): ProactiveSpeechDecision {
   if (!input.speakAlertsEnabled) return { speak: false, reason: 'setting-off' };
   if (input.mode === 'off') return { speak: false, reason: 'mode-off' };
   if (input.mode === 'quiet') return { speak: false, reason: 'quiet' };
+  if (input.mode !== 'ambient') return { speak: false, reason: 'mode-off' };
   if (input.recordingOrMeeting || input.userSpeaking) return { speak: false, reason: 'busy' };
   return { speak: true, reason: 'ambient-alert' };
 }

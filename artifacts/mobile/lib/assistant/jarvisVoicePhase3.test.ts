@@ -171,9 +171,13 @@ test('ambient + setting on speaks; quiet/off/setting-off/busy skip', () => {
     decideProactiveSpeech({ mode: 'ambient', speakAlertsEnabled: true, userSpeaking: true }),
     { speak: false, reason: 'busy' },
   );
-  // Spec gate: every mode except off/quiet may speak when not busy.
+  // Original Phase 3 spec: ambient mode only — listening/working/alert skip.
   for (const mode of ['listening', 'working', 'alert'] as const) {
-    assert.equal(decideProactiveSpeech({ mode, speakAlertsEnabled: true }).speak, true, mode);
+    assert.deepEqual(
+      decideProactiveSpeech({ mode, speakAlertsEnabled: true }),
+      { speak: false, reason: 'mode-off' },
+      mode,
+    );
   }
 });
 
