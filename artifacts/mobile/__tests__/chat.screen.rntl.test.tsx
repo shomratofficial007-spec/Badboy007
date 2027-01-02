@@ -26,6 +26,7 @@ import {
   updateVoiceRecordingLifecycle,
 } from '@/lib/assistant/voice';
 import {
+  shouldAutoSubmitVoiceTranscript,
   shouldContinueVoiceConversation,
   shouldContinueVoiceSession,
   shouldExpireWakeWordFollowup,
@@ -445,6 +446,62 @@ describe('ChatScreen UI', () => {
       jest.mocked(shouldContinueVoiceSession).mockReturnValue(false);
       jest.mocked(shouldUseNativeAndroidDictation).mockReturnValue(false);
       jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockResolvedValue({ granted: false } as never);
+      mockAudioRecorder.isRecording = false;
+      mockAudioRecorder.uri = null;
+    }
+  }, 15_000);
+
+  it('voice transcript in main chat goes through the Jarvis router like typed text', async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = 'android';
+    const { jarvisClient } = require('@/lib/assistant/jarvisMode') as typeof import('@/lib/assistant/jarvisMode');
+    const askSpy = jest.spyOn(jarvisClient, 'ask').mockResolvedValue({
+      status: 'completed',
+      reply: 'ভয়েস রাউটার উত্তর',
+      skillId: 'web_information',
+      skillName: 'Web & Information Gathering',
+    });
+    try {
+      jest.mocked(shouldAutoSubmitVoiceTranscript).mockReturnValue(true);
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(true);
+      jest.mocked(shouldContinueVoiceSession).mockReturnValue(false);
+      jest.mocked(shouldUseNativeAndroidDictation).mockReturnValue(false);
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockResolvedValue({ granted: true } as never);
+      jest.mocked(transcribeRecordedAudio).mockReset().mockResolvedValue('search the web for news');
+      mockStreamAgenticReply.mockClear();
+      mockAudioRecorder.record.mockClear();
+      mockAudioRecorder.uri = 'file:///cache/main-voice-router.m4a';
+
+      await render(
+        <AssistantMockProvider
+          initialSettings={{
+            voiceProcessingConsent: true,
+            voiceInputEnabled: true,
+            voiceOutputEnabled: true,
+            autoSubmitVoice: true,
+            onlineAI: true,
+          }}
+        >
+          <ChatScreen />
+        </AssistantMockProvider>,
+      );
+
+      await fireEvent.press(screen.getByLabelText('ভয়েস অন করুন'));
+      await waitFor(() => expect(mockAudioRecorder.record).toHaveBeenCalled());
+      await fireEvent.press(screen.getByLabelText('ভয়েস গ্রহণ বন্ধ করুন'));
+
+      await waitFor(() => expect(screen.getByText('ভয়েস রাউটার উত্তর')).toBeOnTheScreen());
+      expect(askSpy).toHaveBeenCalledWith('search the web for news');
+      expect(mockStreamAgenticReply).not.toHaveBeenCalled();
+    } finally {
+      askSpy.mockRestore();
+      (Platform as { OS: string }).OS = originalOS;
+      jest.mocked(shouldAutoSubmitVoiceTranscript).mockReturnValue(false);
+      jest.mocked(shouldContinueVoiceConversation).mockReturnValue(false);
+      jest.mocked(shouldContinueVoiceSession).mockReturnValue(false);
+      jest.mocked(shouldUseNativeAndroidDictation).mockReturnValue(false);
+      jest.mocked(ExpoAudio.getRecordingPermissionsAsync).mockResolvedValue({ granted: false } as never);
+      jest.mocked(transcribeRecordedAudio).mockReset().mockResolvedValue('');
       mockAudioRecorder.isRecording = false;
       mockAudioRecorder.uri = null;
     }
