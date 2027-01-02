@@ -42,10 +42,12 @@ const fakeNotifications = {
 };
 
 mock.module('expo-notifications', { namedExports: fakeNotifications });
+const mockExpoConstants = {
+  expoConfig: { extra: { eas: { projectId: 'test-project' } } },
+  easConfig: {},
+};
 mock.module('expo-constants', {
-  namedExports: {
-    default: { expoConfig: { extra: { eas: { projectId: 'test-project' } } }, easConfig: {} },
-  },
+  namedExports: { default: mockExpoConstants, ...mockExpoConstants },
 });
 
 mock.module('react-native', {

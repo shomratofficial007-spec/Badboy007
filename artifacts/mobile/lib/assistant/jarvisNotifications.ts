@@ -7,7 +7,7 @@
  * alerts on foreground and shows the in-app JarvisAlertBanner and, when
  * permission is already granted, a deduplicated local notification.
  */
-import Constants from 'expo-constants';
+import * as Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
@@ -16,8 +16,14 @@ export const JARVIS_NOTIFICATION_CHANNEL_ID = 'jarvis_alerts';
 const shownLocalAlertIds = new Set<string>();
 
 export function getJarvisEasProjectId(): string | null {
-  const extra = Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined;
-  const projectId = extra?.eas?.projectId ?? Constants.easConfig?.projectId;
+  const mod = Constants as unknown as {
+    default?: { expoConfig?: { extra?: { eas?: { projectId?: string } } }; easConfig?: { projectId?: string } };
+    expoConfig?: { extra?: { eas?: { projectId?: string } } };
+    easConfig?: { projectId?: string };
+  };
+  const expoConfig = mod.default?.expoConfig ?? mod.expoConfig;
+  const easConfig = mod.default?.easConfig ?? mod.easConfig;
+  const projectId = expoConfig?.extra?.eas?.projectId ?? easConfig?.projectId;
   return typeof projectId === 'string' && projectId.trim() ? projectId.trim() : null;
 }
 
