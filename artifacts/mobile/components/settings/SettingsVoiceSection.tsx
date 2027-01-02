@@ -10,6 +10,10 @@ import {
   type VoiceSelfTestStatus,
 } from '@/lib/assistant/voiceSelfTest';
 import { clearOfflineWakeWordUserStop } from '@/lib/assistant/wakeWord';
+import {
+  applyPronunciationDictionary,
+  parsePronunciationDictionaryJson,
+} from '@/lib/assistant/jarvisVoicePhase3';
 import type { AssistantSettings } from '@/lib/assistant/types';
 
 import type { SettingsAiColors } from './SettingsAiSection';
@@ -48,6 +52,11 @@ export function SettingsVoiceSection({
   const [voiceSearch, setVoiceSearch] = useState('');
   const [testStatus, setTestStatus] = useState<VoiceSelfTestStatus>('idle');
   const [testMessage, setTestMessage] = useState('');
+  const [dictionaryText, setDictionaryText] = useState(() => {
+    const entries = Object.entries(settings.pronunciationDictionary ?? {});
+    return entries.length > 0 ? JSON.stringify(Object.fromEntries(entries), null, 2) : '';
+  });
+  const [dictionaryMessage, setDictionaryMessage] = useState<string | null>(null);
   const languagePresets = badboyVoicePresetsForLanguage(settings.voiceLanguage);
   const searchedVoices = BADBOY_VOICE_CATALOG.filter((preset) => {
     const query = voiceSearch.trim().toLocaleLowerCase();
@@ -70,7 +79,26 @@ export function SettingsVoiceSection({
     });
   };
   const previewPreset = (preset: BadboyVoicePreset) => {
-    speak(preset.language.startsWith('bn') ? 'হ্যালো, আমি ব্যাডবয়। তোমার কেমন লাগছে?' : 'Hello, I am Badboy. How do you like this voice?', preset.language, {}, preset.id);
+    const sample = preset.language.startsWith('bn') ? 'হ্যালো, আমি ব্যাডবয়। তোমার কেমন লাগছে?' : 'Hello, I am Badboy. How do you like this voice?';
+    speak(
+      applyPronunciationDictionary(sample, settings.pronunciationDictionary ?? {}),
+      preset.language,
+      {},
+      preset.id,
+    );
+  };
+  const savePronunciationDictionary = () => {
+    const parsed = parsePronunciationDictionaryJson(dictionaryText);
+    if (!parsed.ok) {
+      setDictionaryMessage(parsed.error);
+      return;
+    }
+    setDictionaryMessage(
+      Object.keys(parsed.dictionary).length > 0
+        ? 'উচ্চারণ অভিধান সংরক্ষিত হয়েছে।'
+        : 'উচ্চারণ অভিধান খালি করা হয়েছে।',
+    );
+    updateSettings({ pronunciationDictionary: parsed.dictionary });
   };
 
   return (
@@ -97,6 +125,37 @@ export function SettingsVoiceSection({
         <SettingSwitch colors={colors} title="Barge-in" subtitle="TTS চলার সময় Hey Badboy বললে উত্তর থামিয়ে শুনবে। Recording/meeting চললে interrupt হবে না।" value={settings.jarvisBargeIn !== false} onValueChange={(value) => updateSettings({ jarvisBargeIn: value })} />
         <SettingSwitch colors={colors} title="Speak alerts aloud" subtitle="নতুন proactive alert এলে (Jarvis ambient mode-এ) ছোট সারাংশ TTS দিয়ে বলবে। Quiet/off mode-এ বলবে না।" value={settings.jarvisSpeakAlerts === true} onValueChange={(value) => updateSettings({ jarvisSpeakAlerts: value })} />
         <SettingSwitch colors={colors} title="Jarvis listening mode" subtitle="Mode=listening থাকলে wake+listen loop চালু রাখবে (bubble বা Settings থেকে বন্ধ করা যাবে)। Background সীমাবদ্ধতা Android battery/OS policy-র উপর নির্ভর করে।" value={settings.jarvisForegroundListening === true} onValueChange={(value) => updateSettings({ jarvisForegroundListening: value })} />
+        <SettingSwitch colors={colors} title="Recording / Meeting Mode" subtitle="Recording বা meeting চলাকালে তুমি নিজে চালু করো; তখন barge-in ও alert speech বন্ধ থাকবে। OS call/meeting detection এই অ্যাপে নেই।" value={settings.jarvisRecordingMode === true} onValueChange={(value) => updateSettings({ jarvisRecordingMode: value })} />
+        <Text style={[styles.label, { color: colors.foreground, marginTop: 10, marginBottom: 4 }]}>উচ্চারণ অভিধান · Pronunciation dictionary</Text>
+        <Text style={[styles.smallNote, { color: colors.mutedForeground, marginTop: 0, marginBottom: 6 }]}>JSON map: প্রতিটি key TTS-এ বলার আগে value দিয়ে বদলে যাবে, যেমন {'{"Badboy":"ব্যাডবয়"}'}। খালি রাখলে কোনো বদল হবে না।</Text>
+        <TextInput
+          value={dictionaryText}
+          onChangeText={(value) => {
+            setDictionaryText(value);
+            setDictionaryMessage(null);
+          }}
+          multiline
+          autoCapitalize="none"
+          autoCorrect={false}
+          placeholder='{"Badboy":"ব্যাডবয়"}'
+          placeholderTextColor={colors.mutedForeground}
+          style={[styles.input, styles.dictionaryInput, { color: colors.foreground, borderColor: colors.input }]}
+          accessibilityLabel="Pronunciation dictionary JSON"
+        />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Save pronunciation dictionary"
+          onPress={savePronunciationDictionary}
+          style={[styles.secondaryButton, { backgroundColor: colors.secondary }]}
+        >
+          <Feather name="save" size={14} color={colors.secondaryForeground} />
+          <Text style={{ color: colors.secondaryForeground, fontWeight: '700' }}>উচ্চারণ অভিধান সংরক্ষণ করুন</Text>
+        </Pressable>
+        {dictionaryMessage ? (
+          <Text style={[styles.smallNote, { color: dictionaryMessage.includes('সংরক্ষিত') || dictionaryMessage.includes('খালি') ? colors.primary : colors.destructive }]}>
+            {dictionaryMessage}
+          </Text>
+        ) : null}
         <Text style={[styles.label, { color: colors.foreground, marginTop: 10, marginBottom: 4 }]}>Jarvis ভয়েস ভাষা · Voice language</Text>
         <Text style={[styles.smallNote, { color: colors.mutedForeground, marginTop: 0, marginBottom: 8 }]}>Auto হলে নিচের Language সেটিংই ব্যবহার হবে। Hindi-তে STT server transcription ব্যবহার করতে পারে এবং Hindi TTS voice ফোনে থাকা নাও থাকতে পারে।</Text>
         <View style={styles.buttonWrap}>
@@ -157,6 +216,7 @@ export function SettingsVoiceSection({
               voiceLanguage: settings.voiceLanguage,
               voiceIdentifier: settings.voiceIdentifier,
               voiceOutputEnabled: settings.voiceOutputEnabled,
+              pronunciationDictionary: settings.pronunciationDictionary ?? {},
               onStatus: (status, message) => {
                 setTestStatus(status);
                 setTestMessage(message);
@@ -217,6 +277,7 @@ const styles = StyleSheet.create({
   body: { fontSize: 12, lineHeight: 18 },
   smallNote: { fontSize: 11, lineHeight: 16, marginTop: 8 },
   input: { borderWidth: 1, borderRadius: 13, paddingHorizontal: 12, paddingVertical: 11, marginTop: 4, fontSize: 14 },
+  dictionaryInput: { minHeight: 72, textAlignVertical: 'top' },
   languageList: { maxHeight: 220, borderWidth: 1, borderRadius: 12 },
   voiceList: { maxHeight: 190, borderWidth: 1, borderRadius: 12 },
   listContent: { padding: 6, gap: 5 },

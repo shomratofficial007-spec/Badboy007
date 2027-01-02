@@ -33,7 +33,7 @@ import {
 } from '@/lib/assistant/api';
 import { getResponsiveScale, shouldUseCompactLayout } from '@/lib/assistant/responsiveLayout';
 import { dictateOnce, getVoiceErrorMessage, speak, stopSpeaking } from '@/lib/assistant/voice';
-import { resolveJarvisVoiceLocale } from '@/lib/assistant/jarvisVoicePhase3';
+import { applyPronunciationDictionary, resolveJarvisVoiceLocale } from '@/lib/assistant/jarvisVoicePhase3';
 import { jarvisClient, jarvisFallsBackToChat } from '@/lib/assistant/jarvisMode';
 import { listDeveloperProjects } from '@/lib/assistant/developerData';
 import {
@@ -450,7 +450,14 @@ export default function DeveloperChatScreen() {
       setSpeakingMessageId(null);
       return true;
     };
-    const started = speak(message.content, settings.voiceLanguage ?? 'bn-BD', {
+    // Phase 3: Developer mode TTS uses the same resolved Jarvis voice locale
+    // and owner pronunciation dictionary as Main Chat.
+    const spokenText = applyPronunciationDictionary(message.content, settings.pronunciationDictionary ?? {});
+    const ttsLocale = resolveJarvisVoiceLocale(
+      settings.jarvisVoiceLanguage,
+      settings.voiceLanguage ?? 'bn-BD',
+    ).ttsLocale;
+    const started = speak(spokenText, ttsLocale, {
       onDone: release,
       onStopped: release,
       onError: () => {
@@ -460,7 +467,14 @@ export default function DeveloperChatScreen() {
       },
     }, settings.voiceIdentifier);
     if (!started) release();
-  }, [settings.voiceIdentifier, settings.voiceLanguage, settings.voiceOutputEnabled, speakingMessageId]);
+  }, [
+    settings.jarvisVoiceLanguage,
+    settings.pronunciationDictionary,
+    settings.voiceIdentifier,
+    settings.voiceLanguage,
+    settings.voiceOutputEnabled,
+    speakingMessageId,
+  ]);
 
   const pickAttachment = useCallback(async () => {
     if (attachmentBusy || pendingAttachments.length >= 4) return;

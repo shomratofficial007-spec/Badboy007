@@ -29,6 +29,19 @@ class VoiceWidgetLayoutPolicyTest {
   }
 
   @Test
+  fun micButtonUsesSameTouchTargetFamilyAsStopAndClose() {
+    // Phase 3 additive "Talk to Jarvis" mic button (FloatingAssistantService).
+    assertEquals(30, VoiceWidgetLayoutPolicy.micButtonWidthDp(216))
+    assertEquals(36, VoiceWidgetLayoutPolicy.micButtonWidthDp(240))
+    assertEquals(36, VoiceWidgetLayoutPolicy.micButtonWidthDp(300))
+    // Compact widgets stay usable: all three action buttons fit within 98dp.
+    val compactTotal = VoiceWidgetLayoutPolicy.stopButtonWidthDp(216) +
+      VoiceWidgetLayoutPolicy.micButtonWidthDp(216) +
+      VoiceWidgetLayoutPolicy.closeButtonWidthDp(216)
+    assertEquals(92, compactTotal)
+  }
+
+  @Test
   fun activeVoiceStatusMatchesListeningSpeakingThinkingAndTranscribing() {
     assertTrue(VoiceWidgetLayoutPolicy.isActiveVoiceStatus("শুনছি…"))
     assertTrue(VoiceWidgetLayoutPolicy.isActiveVoiceStatus("বলছি…"))

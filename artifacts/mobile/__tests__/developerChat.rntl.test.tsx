@@ -3,7 +3,7 @@ import { Alert } from 'react-native';
 import React from 'react';
 
 import DeveloperChatScreen from '@/app/developer-chat';
-import { speak, stopSpeaking } from '@/lib/assistant/voice';
+import { dictateOnce, speak, stopSpeaking } from '@/lib/assistant/voice';
 
 const mockThread = {
   id: 'dev-1',
@@ -40,17 +40,19 @@ jest.mock('expo-router', () => ({
 jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
+let mockDeveloperSettings: Record<string, unknown> = {
+  developerMode: true,
+  theme: 'neon',
+  onlineAI: true,
+  personality: 'helpful',
+  voiceOutputEnabled: true,
+  voiceLanguage: 'bn-BD',
+};
+
 jest.mock('@/context/AssistantContext', () => ({
   useAssistant: () => ({
     ready: true,
-    settings: {
-      developerMode: true,
-      theme: 'neon',
-      onlineAI: true,
-      personality: 'helpful',
-      voiceOutputEnabled: true,
-      voiceLanguage: 'bn-BD',
-    },
+    settings: mockDeveloperSettings,
     updateSettings: mockUpdateSettings,
     setExpertReviewDraft: jest.fn(),
   }),
@@ -70,10 +72,20 @@ jest.mock('@/lib/assistant/api', () => ({
   uploadAgentAttachment: jest.fn(async () => ({ id: 'att-1', name: 'file.txt', mimeType: 'text/plain', size: 10 })),
   deleteAttachment: jest.fn(async () => undefined),
 }));
+let mockDictateOptions: {
+  lang?: string;
+  onTranscript?: (transcript: string, isFinal: boolean) => void;
+  onDone?: () => void;
+  onError?: (errorType: string) => void;
+} | null = null;
+
 jest.mock('@/lib/assistant/voice', () => ({
   speak: jest.fn(() => true),
   stopSpeaking: jest.fn(),
-  dictateOnce: jest.fn(() => () => undefined),
+  dictateOnce: jest.fn((options: NonNullable<typeof mockDictateOptions>) => {
+    mockDictateOptions = options;
+    return () => undefined;
+  }),
   getVoiceErrorMessage: jest.fn((errorType: string) => errorType),
 }));
 jest.mock('expo-document-picker', () => ({
@@ -116,6 +128,15 @@ jest.mock('expo-device', () => ({ osVersion: '15' }), { virtual: true });
 describe('DeveloperChatScreen', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockDictateOptions = null;
+    mockDeveloperSettings = {
+      developerMode: true,
+      theme: 'neon',
+      onlineAI: true,
+      personality: 'helpful',
+      voiceOutputEnabled: true,
+      voiceLanguage: 'bn-BD',
+    };
     jest.spyOn(Alert, 'alert').mockImplementation((_title, _message, buttons) => {
       const destructive = buttons?.find((button) => button.style === 'destructive');
       destructive?.onPress?.();
@@ -216,6 +237,63 @@ describe('DeveloperChatScreen', () => {
     } finally {
       askSpy.mockRestore();
     }
+  });
+
+  it('voice transcript in Developer Chat uses the Jarvis locale and unified router (approval reply only shown)', async () => {
+    mockDeveloperSettings = {
+      ...mockDeveloperSettings,
+      voiceInputEnabled: true,
+      voiceProcessingConsent: true,
+      jarvisVoiceLanguage: 'en',
+      voiceLanguage: 'bn-BD',
+    };
+    const { jarvisClient } = require('@/lib/assistant/jarvisMode') as typeof import('@/lib/assistant/jarvisMode');
+    const askSpy = jest.spyOn(jarvisClient, 'ask').mockResolvedValue({
+      status: 'needs_approval',
+      reply: 'Owner & user অনুমোদন প্রয়োজন',
+      skillId: 'web_information',
+      skillName: 'Web & Information Gathering',
+    });
+    try {
+      await render(<DeveloperChatScreen />);
+      await screen.findByText('আগের ডেভেলপার বার্তা');
+
+      await fireEvent.press(screen.getByLabelText('ভয়েস অন করুন'));
+      await waitFor(() => expect(mockDictateOptions).not.toBeNull());
+      expect(mockDictateOptions?.lang).toBe('en-US');
+
+      const { act } = require('@testing-library/react-native') as typeof import('@testing-library/react-native');
+      await act(async () => {
+        mockDictateOptions?.onTranscript?.('search the web for news', true);
+      });
+      await fireEvent.press(screen.getByLabelText('পাঠান'));
+
+      await waitFor(() => expect(screen.getByText('Owner & user অনুমোদন প্রয়োজন')).toBeOnTheScreen());
+      expect(askSpy).toHaveBeenCalledWith('search the web for news');
+      expect(mockStreamAgenticReply).not.toHaveBeenCalled();
+      expect(jest.mocked(dictateOnce)).toHaveBeenCalled();
+    } finally {
+      askSpy.mockRestore();
+    }
+  });
+
+  it('Developer Chat TTS uses resolved Jarvis locale and pronunciation dictionary', async () => {
+    mockDeveloperSettings = {
+      ...mockDeveloperSettings,
+      voiceLanguage: 'bn-BD',
+      jarvisVoiceLanguage: 'hi',
+      pronunciationDictionary: { 'আগের': 'পূর্বের' },
+    };
+    jest.mocked(speak).mockClear();
+    await render(<DeveloperChatScreen />);
+    await screen.findByText('আগের ডেভেলপার উত্তর');
+
+    await fireEvent.press(screen.getAllByLabelText('উত্তর পড়ে শুনুন')[0]);
+    await waitFor(() => expect(jest.mocked(speak)).toHaveBeenCalled());
+    const [spokenText, spokenLocale] = jest.mocked(speak).mock.calls.at(-1) as unknown[];
+    expect(spokenText).toContain('পূর্বের');
+    expect(spokenText).not.toContain('আগের ডেভেলপার উত্তর');
+    expect(spokenLocale).toBe('hi-IN');
   });
 
   it('keeps the second answer stoppable after it replaces the first active playback', async () => {

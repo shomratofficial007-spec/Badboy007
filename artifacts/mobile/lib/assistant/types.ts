@@ -62,8 +62,17 @@ export interface AssistantSettings {
   jarvisSpeakAlerts?: boolean;
   /** Phase 3: Jarvis voice language preference; `auto` keeps `voiceLanguage`. */
   jarvisVoiceLanguage?: 'auto' | 'bn' | 'en' | 'hi';
-  /** Phase 3: keep the hands-free wake+listen loop active while mode=listening (default OFF). */
+  /** Phase 3: keep the foreground listening loop active while mode=listening (default OFF). */
   jarvisForegroundListening?: boolean;
+  /**
+   * Phase 3: explicit user-controlled recording/meeting mode (default OFF).
+   * Real OS call/meeting detection is not available on this stack, so the
+   * Owner & user flips this while recording or in a meeting; it suppresses
+   * barge-in and proactive alert speech.
+   */
+  jarvisRecordingMode?: boolean;
+  /** Phase 3: owner-editable TTS pronunciation map (spoken/typed word → preferred spoken form). */
+  pronunciationDictionary?: Record<string, string>;
   voiceIdentifier?: string | null;
   voiceIdentifiersByLanguage?: Record<string, string>;
   roadmap: {
@@ -112,6 +121,8 @@ export const DEFAULT_SETTINGS: AssistantSettings = {
   jarvisSpeakAlerts: false,
   jarvisVoiceLanguage: 'auto',
   jarvisForegroundListening: false,
+  jarvisRecordingMode: false,
+  pronunciationDictionary: {},
   // Standard Badboy cloud voice for fresh installs (Owner decision,
   // 2026-12-14): the first female preset of the default language. Users can
   // change it any time in Settings; existing installs keep their saved choice.
@@ -147,6 +158,23 @@ export function mergeAssistantSettings(
     roadmap,
     aiProvider: (partial.aiProvider as AssistantSettings['aiProvider']) ?? DEFAULT_SETTINGS.aiProvider,
   };
+  // Phase 3 flags are strictly boolean/object-shaped: a malformed persisted
+  // value must never turn on recording mode or crash TTS dictionary lookup.
+  merged.jarvisRecordingMode = partial.jarvisRecordingMode === true;
+  const sanitizedDictionary: Record<string, string> = {};
+  const rawDictionary = partial.pronunciationDictionary;
+  if (rawDictionary && typeof rawDictionary === 'object' && !Array.isArray(rawDictionary)) {
+    let count = 0;
+    for (const [rawKey, rawValue] of Object.entries(rawDictionary)) {
+      if (count >= 100) break;
+      const key = typeof rawKey === 'string' ? rawKey.trim().slice(0, 120) : '';
+      const value = typeof rawValue === 'string' ? rawValue.trim().slice(0, 120) : '';
+      if (!key || !value) continue;
+      sanitizedDictionary[key] = value;
+      count += 1;
+    }
+  }
+  merged.pronunciationDictionary = sanitizedDictionary;
   // Developer mode has exactly one engine: Badboy Native. Legacy
   // copilot/auto selections from older app versions migrate to native.
   if (merged.developerEngine !== 'native') {
