@@ -16,6 +16,7 @@ jest.mock('@/context/AssistantContext', () => ({
 jest.mock('@/lib/assistant/voice', () => ({
   speak: (...args: unknown[]) => mockSpeak(...args),
   stopSpeaking: jest.fn(),
+  isSpeechActive: jest.fn(() => false),
 }));
 
 jest.mock('@expo/vector-icons', () => ({ Feather: () => null }));

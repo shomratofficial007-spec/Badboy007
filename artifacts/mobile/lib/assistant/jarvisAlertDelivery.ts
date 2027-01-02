@@ -158,7 +158,7 @@ export function pumpSpeechQueue(): void {
     stopSpeechQueueTimer();
     return;
   }
-  const busy = queueBusyCheck ?? isSpeechActive;
+  const busy = queueBusyCheck ?? (typeof isSpeechActive === 'function' ? isSpeechActive : () => false);
   if (busy()) {
     startSpeechQueueTimer();
     return;
@@ -271,7 +271,7 @@ export function deliverJarvisPendingAlerts(
     input.settings.voiceLanguage ?? 'bn-BD',
   ).ttsLocale;
   const speakImpl = input.speak ?? (speak as unknown as JarvisAlertSpeak);
-  const busyCheck = input.isSpeechActive ?? isSpeechActive;
+  const busyCheck = input.isSpeechActive ?? (typeof isSpeechActive === 'function' ? isSpeechActive : () => false);
   queueBusyCheck = busyCheck;
   // Never interrupt a playing assistant reply: when TTS is busy (or our own
   // alert speech is already running/queued) the summary waits in the queue

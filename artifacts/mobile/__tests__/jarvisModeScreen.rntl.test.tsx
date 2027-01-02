@@ -17,6 +17,7 @@ jest.mock('@/lib/assistant/voice', () => ({
   getVoiceErrorMessage: jest.fn(() => ''),
   speak: (...args: unknown[]) => mockSpeak(...args),
   stopSpeaking: jest.fn(),
+  isSpeechActive: jest.fn(() => false),
 }));
 jest.mock('@expo/vector-icons', () => ({ Feather: () => null }));
 jest.mock('expo-router', () => ({
