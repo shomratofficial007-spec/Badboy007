@@ -64,7 +64,7 @@ test('push token registration requires a real Expo token and forwards it to the 
   assert.equal(ok, true);
   assert.deepEqual(calls, [
     {
-      path: '/api/jarvis/push-token',
+      path: '/jarvis/push-token',
       method: 'POST',
       body: { token: 'ExponentPushToken[real]', platform: 'android' },
     },

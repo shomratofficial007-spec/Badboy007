@@ -59,6 +59,12 @@ import {
   buildMonitoringContextTextDetailed,
   type ScreenMonitoringStatus,
 } from '@/lib/assistant/screenMonitoringCore';
+import {
+  listJarvisRoutineConfigs,
+  saveDeadlineThresholdRoutine,
+  saveMorningBriefingRoutine,
+} from '@/lib/assistant/jarvisRoutinesClient';
+import type { JarvisBriefingSettings, JarvisRoutineSettings } from '@/components/settings/SettingsJarvisSection';
 
 import {
   bindTelegramOwnerChat,
@@ -138,6 +144,42 @@ export default function SettingsScreen() {
   const [deviceActionBusy, setDeviceActionBusy] = useState(false);
   const [deviceActionError, setDeviceActionError] = useState<string | null>(null);
   const [screenAwarenessEnabled, setScreenAwarenessEnabled] = useState(isScreenAwarenessEnabled);
+  const [jarvisRoutineSettings, setJarvisRoutineSettings] = useState<JarvisRoutineSettings | null>(null);
+  const [routinesBusy, setRoutinesBusy] = useState(false);
+  const [routinesError, setRoutinesError] = useState<string | null>(null);
+
+  const loadJarvisRoutines = async () => {
+    try {
+      const rows = await listJarvisRoutineConfigs();
+      const briefingRow = rows.find((row) => row.kind === 'morning_briefing' || row.kind === 'briefing');
+      const thresholdRow = rows.find((row) => row.kind === 'deadline_threshold');
+      const hour = typeof briefingRow?.config.hour === 'number' ? briefingRow.config.hour : 8;
+      const minute = typeof briefingRow?.config.minute === 'number' ? briefingRow.config.minute : 0;
+      const timezone = typeof briefingRow?.config.timezone === 'string' ? briefingRow.config.timezone : 'Asia/Kolkata';
+      const deadlineHours = typeof thresholdRow?.config.hours === 'number'
+        ? thresholdRow.config.hours
+        : typeof briefingRow?.config.deadlineHours === 'number'
+          ? briefingRow.config.deadlineHours
+          : 24;
+      setJarvisRoutineSettings({
+        briefing: {
+          enabled: briefingRow ? briefingRow.active : true,
+          hour,
+          minute,
+          timezone,
+        },
+        deadlineHours,
+      });
+      setRoutinesError(null);
+    } catch {
+      setJarvisRoutineSettings(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!authenticated) return;
+    void loadJarvisRoutines();
+  }, [authenticated]);
 
   useEffect(() => {
     if (Platform.OS !== 'android') return;
@@ -1028,6 +1070,30 @@ export default function SettingsScreen() {
 
   const activeSettingsCategoryDetails = SETTINGS_CATEGORIES.find((item) => item.id === activeSettingsCategory);
 
+  const handleSaveBriefingRoutine = async (input: JarvisBriefingSettings) => {
+    setRoutinesBusy(true);
+    try {
+      await saveMorningBriefingRoutine(input);
+      await loadJarvisRoutines();
+    } catch {
+      setRoutinesError('Briefing routine could not be saved.');
+    } finally {
+      setRoutinesBusy(false);
+    }
+  };
+
+  const handleSaveDeadlineThreshold = async (hours: number) => {
+    setRoutinesBusy(true);
+    try {
+      await saveDeadlineThresholdRoutine(hours);
+      await loadJarvisRoutines();
+    } catch {
+      setRoutinesError('Deadline threshold could not be saved.');
+    } finally {
+      setRoutinesBusy(false);
+    }
+  };
+
   return (
     <ScrollView
       ref={settingsScrollRef}
@@ -1204,6 +1270,11 @@ export default function SettingsScreen() {
           onStartBubble={() => { void handleStartBubble(); }}
           onStopBubble={() => { void handleStopBubble(); }}
           onOpenJarvisMode={() => { router.push('/jarvis-mode' as never); }}
+          jarvisRoutines={jarvisRoutineSettings}
+          routinesBusy={routinesBusy}
+          routinesError={routinesError}
+          onSaveBriefingRoutine={(input) => { void handleSaveBriefingRoutine(input); }}
+          onSaveDeadlineThreshold={(hours) => { void handleSaveDeadlineThreshold(hours); }}
           onConfigureScreenAwareness={() => { void handleConfigureScreenAwareness(); }}
           onGrantOverlayPermission={() => { void handleGrantOverlayPermission(); }}
           onScreenContextAutoSendChange={(value) => { void updateSettings({ screenContextAutoSend: value }); }}

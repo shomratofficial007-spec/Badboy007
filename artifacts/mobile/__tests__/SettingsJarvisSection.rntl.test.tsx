@@ -173,4 +173,44 @@ describe('SettingsJarvisSection', () => {
     await fireEvent.press(view.getByText('Stop Monitoring'));
     expect(onStopMonitoring).toHaveBeenCalledTimes(1);
   });
+
+  it('renders routine controls and saves briefing time and deadline threshold', async () => {
+    const onSaveBriefingRoutine = jest.fn();
+    const onSaveDeadlineThreshold = jest.fn();
+    const view = await render(
+      <SettingsJarvisSection
+        colors={colors}
+        styles={styles}
+        sectionCard={sectionCard}
+        settings={{ floatingAssistantEnabled: false } as never}
+        screenAwarenessEnabled={false}
+        overlayPermissionGranted={false}
+        recordSettingsSection={() => jest.fn()}
+        onStartBubble={jest.fn()}
+        onStopBubble={jest.fn()}
+        onConfigureScreenAwareness={jest.fn()}
+        onGrantOverlayPermission={jest.fn()}
+        onScreenContextAutoSendChange={jest.fn()}
+        {...idleMonitoring}
+        jarvisRoutines={{
+          briefing: { enabled: true, hour: 8, minute: 0, timezone: 'Asia/Kolkata' },
+          deadlineHours: 24,
+        }}
+        onSaveBriefingRoutine={onSaveBriefingRoutine}
+        onSaveDeadlineThreshold={onSaveDeadlineThreshold}
+      />,
+    );
+
+    expect(view.getByText('Jarvis Proactive Routines')).toBeOnTheScreen();
+    expect(view.getByText('Timezone: Asia/Kolkata')).toBeOnTheScreen();
+    expect(view.getByLabelText('Briefing time').props.children).toBe('08:00');
+    await fireEvent.press(view.getByLabelText('Briefing hour +'));
+    expect(view.getByLabelText('Briefing time').props.children).toBe('09:00');
+    await fireEvent.press(view.getByLabelText('Save briefing routine'));
+    expect(onSaveBriefingRoutine).toHaveBeenCalledWith({
+      enabled: true, hour: 9, minute: 0, timezone: 'Asia/Kolkata',
+    });
+    await fireEvent.press(view.getByLabelText('Deadline threshold 48 hours'));
+    expect(onSaveDeadlineThreshold).toHaveBeenCalledWith(48);
+  });
 });

@@ -1,5 +1,6 @@
 import { Feather } from '@expo/vector-icons';
-import { Pressable, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Pressable, Switch, Text, View } from 'react-native';
 
 import { SettingSwitch } from '@/components/settings/SettingSwitch';
 import type { AssistantSettings } from '@/lib/assistant/types';
@@ -9,6 +10,18 @@ import {
   SCREEN_MONITORING_INTERVAL_OPTIONS_SEC,
   type ScreenMonitoringStatus,
 } from '@/lib/assistant/screenMonitoringCore';
+
+export interface JarvisBriefingSettings {
+  enabled: boolean;
+  hour: number;
+  minute: number;
+  timezone: string;
+}
+
+export interface JarvisRoutineSettings {
+  briefing: JarvisBriefingSettings | null;
+  deadlineHours: number | null;
+}
 
 type Props = {
   colors: any;
@@ -25,6 +38,11 @@ type Props = {
   onStopBubble: () => void;
   /** Optional Phase 1 entry point to the Jarvis Mode panel (additive). */
   onOpenJarvisMode?: () => void;
+  jarvisRoutines?: JarvisRoutineSettings | null;
+  routinesBusy?: boolean;
+  routinesError?: string | null;
+  onSaveBriefingRoutine?: (input: JarvisBriefingSettings) => void;
+  onSaveDeadlineThreshold?: (hours: number) => void;
   onConfigureScreenAwareness: () => void;
   onGrantOverlayPermission: () => void;
   onScreenContextAutoSendChange: (value: boolean) => void;
@@ -51,6 +69,11 @@ export function SettingsJarvisSection({
   onStartBubble,
   onStopBubble,
   onOpenJarvisMode,
+  jarvisRoutines,
+  routinesBusy = false,
+  routinesError,
+  onSaveBriefingRoutine,
+  onSaveDeadlineThreshold,
   onConfigureScreenAwareness,
   onGrantOverlayPermission,
   onScreenContextAutoSendChange,
@@ -66,6 +89,21 @@ export function SettingsJarvisSection({
 }: Props) {
   const monitoringActive = monitoringStatus.active;
   const captureCount = monitoringStatus.captureCount;
+  const [briefingDraft, setBriefingDraft] = useState<JarvisBriefingSettings>(
+    jarvisRoutines?.briefing ?? { enabled: true, hour: 8, minute: 0, timezone: 'Asia/Kolkata' },
+  );
+  useEffect(() => {
+    if (jarvisRoutines?.briefing) setBriefingDraft(jarvisRoutines.briefing);
+  }, [jarvisRoutines?.briefing]);
+
+  const adjustBriefing = (field: 'hour' | 'minute', delta: number) => {
+    setBriefingDraft((current) => {
+      const next = field === 'hour'
+        ? (current.hour + delta + 24) % 24
+        : (current.minute + delta + 60) % 60;
+      return { ...current, [field]: next };
+    });
+  };
   return (
     <View onLayout={recordSettingsSection('jarvis')} style={[styles.section, sectionCard]}>
       <View style={styles.sectionTitleRow}>
@@ -97,6 +135,70 @@ export function SettingsJarvisSection({
           <Text style={[styles.smallNote, { color: colors.mutedForeground }]}>
             Jarvis Mode: on/off ও quiet toggle, ambient/listening/working/result/error phase, orchestrated answer router, briefing ও commitments।
           </Text>
+        </>
+      ) : null}
+      {jarvisRoutines ? (
+        <>
+          <View style={[styles.rule, { backgroundColor: colors.border }]} />
+          <Text style={[styles.label, { color: colors.foreground }]}>Jarvis Proactive Routines</Text>
+          <Text style={[styles.smallNote, { color: colors.mutedForeground }]}>
+            Local window &amp; deadline threshold live in jarvis_routines.config_json. Off/quiet mode stays silent.
+          </Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 8 }}>
+            <Text style={[styles.label, { color: colors.foreground }]}>Morning briefing</Text>
+            <Switch
+              accessibilityLabel="Morning briefing"
+              value={briefingDraft.enabled}
+              disabled={routinesBusy}
+              onValueChange={(enabled) => setBriefingDraft((current) => ({ ...current, enabled }))}
+            />
+          </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6 }}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Briefing hour -" disabled={routinesBusy} onPress={() => adjustBriefing('hour', -1)}>
+              <Text style={{ color: colors.foreground, fontSize: 18 }}>−</Text>
+            </Pressable>
+            <Text accessibilityLabel="Briefing time" style={[styles.body, { color: colors.foreground }]}>
+              {`${String(briefingDraft.hour).padStart(2, '0')}:${String(briefingDraft.minute).padStart(2, '0')}`}
+            </Text>
+            <Pressable accessibilityRole="button" accessibilityLabel="Briefing hour +" disabled={routinesBusy} onPress={() => adjustBriefing('hour', 1)}>
+              <Text style={{ color: colors.foreground, fontSize: 18 }}>+</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Briefing minute +15" disabled={routinesBusy} onPress={() => adjustBriefing('minute', 15)}>
+              <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700' }}>+15m</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Save briefing routine"
+              disabled={routinesBusy || !onSaveBriefingRoutine}
+              onPress={() => onSaveBriefingRoutine?.(briefingDraft)}
+              style={[styles.secondaryButton, { backgroundColor: colors.secondary }]}
+            >
+              <Text style={{ color: colors.secondaryForeground, fontWeight: '700' }}>Save briefing</Text>
+            </Pressable>
+          </View>
+          <Text style={[styles.smallNote, { color: colors.mutedForeground }]}>
+            {`Timezone: ${briefingDraft.timezone}`}
+          </Text>
+          <Text style={[styles.label, { color: colors.foreground, marginTop: 10 }]}>
+            {`Deadline threshold · ${jarvisRoutines.deadlineHours ?? 24}h`}
+          </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+            {[12, 24, 48, 72].map((hours) => (
+              <Pressable
+                key={hours}
+                accessibilityRole="button"
+                accessibilityLabel={`Deadline threshold ${hours} hours`}
+                disabled={routinesBusy || !onSaveDeadlineThreshold}
+                onPress={() => onSaveDeadlineThreshold?.(hours)}
+                style={[styles.secondaryButton, { backgroundColor: jarvisRoutines.deadlineHours === hours ? colors.primary : colors.secondary }]}
+              >
+                <Text style={{ color: jarvisRoutines.deadlineHours === hours ? colors.primaryForeground : colors.secondaryForeground, fontWeight: '700' }}>
+                  {`${hours}h`}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          {routinesError ? <Text style={{ color: colors.destructive ?? colors.foreground, fontSize: 12, marginTop: 6 }}>{routinesError}</Text> : null}
         </>
       ) : null}
       <View style={[styles.rule, { backgroundColor: colors.border }]} />
